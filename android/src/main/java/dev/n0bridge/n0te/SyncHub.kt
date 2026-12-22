@@ -29,6 +29,8 @@ object SyncHub : SyncListener {
     private var attempts = 0
     /** Paired devices (Compose state: the LAPTOP chip and the settings follow it). */
     var devices by mutableStateOf<List<FfiDevice>>(emptyList())
+    /** Whether the engine has told its devices yet (before that nothing says "none paired"). */
+    var devicesKnown by mutableStateOf(false)
         private set
     /** The paired laptop (first paired device), connected or not. */
     val laptop: FfiDevice? get() = devices.firstOrNull { it.online } ?: devices.firstOrNull()
@@ -200,8 +202,9 @@ object SyncHub : SyncListener {
     fun refreshDevices() {
         val e = engine ?: return
         N0te.io.execute {
-            val list = runCatching { e.devices() }.getOrDefault(emptyList())
-            N0te.main.post { devices = list }
+            // (Not told: what was known stays.)
+            val list = runCatching { e.devices() }.getOrNull() ?: return@execute
+            N0te.main.post { devices = list; devicesKnown = true }
         }
     }
 

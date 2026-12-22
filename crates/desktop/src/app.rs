@@ -57,7 +57,8 @@ const BIG_SHEET_BYTES: u64 = 512 * 1024;
 /// The sync service's answers of the background poll ([`Message::Polled`]).
 #[derive(Debug, Clone)]
 pub struct Polled {
-    pub devices: Vec<live::Device>,
+    /// None: the service didn't say.
+    pub devices: Option<Vec<live::Device>>,
     pub guests: Vec<live::Guest>,
     /// Every notebook joined, also revoked ones ([`App::shared_with_me`]).
     pub joined: Vec<live::SharedNb>,
@@ -609,6 +610,8 @@ pub struct App {
     /// The window, for test mode's pictures.
     pub diag_window: Option<iced::window::Id>,
     pub devices: Vec<live::Device>,
+    /// The service has told the paired devices (before that nothing says "none paired").
+    pub devices_known: bool,
     devices_at: Option<Instant>,
     /// Per notebook how far it got to the other devices and the cloud (the library's marks).
     pub sync_marks: HashMap<String, live::SyncMark>,
@@ -863,6 +866,7 @@ impl App {
             me: Default::default(),
             diag_window: None,
             devices: Vec::new(),
+            devices_known: false,
             devices_at: None,
             sync_marks: HashMap::new(),
             live_session: None,
@@ -2150,7 +2154,7 @@ impl App {
                 return Task::batch([poll, self.index_tick(), together, friends]);
             }
             Message::Polled(p) => {
-                self.devices = p.devices;
+                self.know_devices(p.devices);
                 if let Some(m) = p.marks.filter(|_| self.sync.is_some()) {
                     self.sync_marks = m;
                 }
@@ -2269,7 +2273,7 @@ impl App {
                     self.pair_enter.clear();
                     // The service says "Gekoppelt mit <name> (<id>)".
                     self.say(if name.trim().is_empty() { tr("Gekoppelt").to_string() } else { name.trim().to_string() });
-                    self.devices = live::devices();
+                    self.know_devices(live::devices());
                 }
                 Err(e) => self.say(trf("Koppeln: {}", &[&e])),
             },
@@ -3314,10 +3318,18 @@ impl App {
         o.pages.flash = Some(pages::Flash { sheet_id: sheet.to_string(), rect: n0te_core::ink::Rect::new(r[0], r[1], r[2], r[3]), at: Instant::now() });
     }
 
+    /// What the service said about the paired devices (None: nothing, what was known stays).
+    pub(crate) fn know_devices(&mut self, told: Option<Vec<live::Device>>) {
+        if let Some(d) = told {
+            self.devices = d;
+            self.devices_known = true;
+        }
+    }
+
     fn connect_sync(&mut self) {
         if let Some(s) = live::Session::connect() {
             self.sync = Some(Arc::new(s));
-            self.devices = live::devices();
+            self.know_devices(live::devices());
                 self.refresh_guests();
             self.devices_at = Some(Instant::now());
         }
@@ -3378,7 +3390,7 @@ impl App {
                     self.pair_qr = None;
                     self.say(trf("Gekoppelt mit {}", &[&name]));
                 }
-                self.devices = live::devices();
+                self.know_devices(live::devices());
                 self.refresh_guests();
                 self.devices_at = Some(Instant::now());
             }

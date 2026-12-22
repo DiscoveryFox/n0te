@@ -502,11 +502,12 @@ fn card<'a>(app: &'a App, e: &'a Entry, show_folder: bool, width: f32, small: bo
             container(r).padding(6).width(cw).into()
         }
     };
-    let title_chars = (cw / if small { 7.2 } else { 8.2 }).max(4.0) as usize;
     // The title, and at its end whether the notebook reached the other devices.
     let mark = sync_mark(app, &e.id);
-    let title_text = text(fit(&e.title, title_chars.saturating_sub(if mark.is_some() { 2 } else { 0 }))).font(theme::title_font()).size(if small { 13.0 } else { 15.0 }).color(theme::p().text).wrapping(text::Wrapping::None);
-    let mut title_line = row![title_text, Space::new().width(Length::Fill)].align_y(Alignment::Center);
+    // (Shortened to the room there is: counted letters ran over the card's edge in wide faces.)
+    let title_text = widgets::shorten(&e.title, "", move |t| text(t).font(theme::title_font()).size(if small { 13.0 } else { 15.0 }).color(theme::p().text).wrapping(text::Wrapping::None).into());
+    let title_room = widgets::leave_room_right(title_text, if mark.is_some() { 20.0 } else { 0.0 });
+    let mut title_line = row![title_room, Space::new().width(Length::Fill)].align_y(Alignment::Center);
     if let Some(m) = mark {
         title_line = title_line.push(m);
     }

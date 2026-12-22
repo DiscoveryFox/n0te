@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -147,13 +150,14 @@ fun handleSpan(spacing: Float): Int = (240f / (Formats.mm(spacing) * PAGE_MM_DP)
 fun NewNotebookDialog(folder: String, folders: List<LibraryOrg.Node>, knownTags: List<String>, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, onCreate: (NewNotebook) -> Unit) {
     val s = remember { NewNotebookState(folder) }
     val create = { if (s.keep) s.remember(); onCreate(s.result()) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         N0teType {
+            // (Room for the on-screen keyboard: the notebook gets smaller, tabs and strip stay in sight.)
             // A tap beside the notebook closes it (the dialog fills the screen to centre it).
-            BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } }, contentAlignment = Alignment.Center) {
+            BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } }.systemBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
                 val narrow = maxWidth < 640.dp
                 val w = if (narrow) maxWidth else minOf(1000.dp, maxWidth - 32.dp)
-                val h = if (narrow) maxHeight else minOf(700.dp, maxHeight - 32.dp).coerceAtLeast(420.dp)
+                val h = if (narrow) maxHeight else minOf(700.dp, maxHeight - 32.dp).coerceAtLeast(minOf(420.dp, maxHeight))
                 val shape = RoundedCornerShape(if (narrow) 0.dp else Ui.theme.style.panel.dp)
                 Box(Modifier.size(w, h).then(if (narrow) Modifier.background(Ui.Surface) else Modifier.panel()).clip(shape).pointerInput(Unit) { detectTapGestures { } }) {
                     if (s.open) OpenNotebook(s, folders, w, h, narrow, onMakeFolder, onDismiss, create)
@@ -162,6 +166,14 @@ fun NewNotebookDialog(folder: String, folders: List<LibraryOrg.Node>, knownTags:
             }
         }
     }
+}
+
+/** The title is ready to type with real keys attached; without them the keyboard comes up only when it is tapped. */
+@Composable
+private fun FocusForKeys(focus: FocusRequester) {
+    val c = androidx.compose.ui.platform.LocalConfiguration.current
+    val keys = c.keyboard == android.content.res.Configuration.KEYBOARD_QWERTY && c.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (keys) runCatching { focus.requestFocus() } }
 }
 
 /** The desk's wood (the design's backdrop when it is wood) or its background; the words on it. */
@@ -234,17 +246,20 @@ private fun ExactBox(on: Boolean, h: Dp) {
 @Composable
 private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, knownTags: List<String>, w: Dp, h: Dp, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, create: () -> Unit) {
     val look = deskLook()
-    val stripH = minOf(236.dp, h * 0.36f)
-    val deskH = (h - stripH - 59.dp).coerceAtLeast(200.dp)
-    val bh = minOf(328.dp, deskH - 70.dp).coerceAtLeast(150.dp)
+    // (Low, as over the on-screen keyboard: the strip keeps room for its pictures and their names,
+    // the notebook goes on under the tabs, its title stays big enough to read while typing.)
+    val stripH = minOf(236.dp, maxOf(h * 0.36f, minOf(130.dp, h * 0.4f)))
+    val pic = ((stripH - 32.dp) / 126.dp).coerceIn(0.5f, 1f)
+    val deskH = (h - stripH - 59.dp).coerceAtLeast(120.dp)
+    val bh = minOf(328.dp, deskH - 70.dp).coerceAtLeast(240.dp)
     val bw = bh * 0.72f
     val bx = (w - bw) / 2 - bw * 0.1f
     val by = ((deskH - bh) / 2).coerceIn(22.dp, 36.dp)
     val k = bw / 236.dp
     val focus = remember { FocusRequester() }
-    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    FocusForKeys(focus)
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().height(deskH)) {
+        Box(Modifier.fillMaxWidth().height(deskH).clipToBounds()) {
             val shape = RoundedCornerShape(topStart = Ui.theme.style.panel.dp, topEnd = Ui.theme.style.panel.dp)
             Canvas(Modifier.fillMaxSize().clip(shape)) {
                 val wood = look.wood
@@ -303,10 +318,10 @@ private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, knownTags:
         Box(Modifier.fillMaxWidth().height(stripH).padding(horizontal = if (w < 640.dp) 16.dp else 34.dp), contentAlignment = Alignment.CenterStart) {
             when (s.tab) {
                 "cover" -> CoverStrip(s)
-                "format" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { FormatStrip(s); ExactSize(s) }
+                "format" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { FormatStrip(s, pic); ExactSize(s) }
                 "folder" -> FolderChips(s, folders, onMakeFolder, big = true)
                 "extras" -> ExtrasStrip(s, knownTags)
-                else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { PaperStrip(s); ExactPaper(s) }
+                else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { PaperStrip(s, pic); ExactPaper(s) }
             }
         }
     }
@@ -340,15 +355,15 @@ private fun NewTabs(s: NewNotebookState, narrow: Boolean) {
 
 /** The papers at a glance (Kästchen 4 … Leer) and "Genau". */
 @Composable
-private fun PaperStrip(s: NewNotebookState) {
+private fun PaperStrip(s: NewNotebookState, k: Float = 1f) {
     val presets = remember { runCatching { uniffi.n0te_ffi.paperPresets() }.getOrDefault(emptyList()) }
     val chosen = uniffi.n0te_ffi.paperPresetOf(s.bg, s.spacing)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
         presets.forEach { p ->
             val spacing = if (p.mm > 0f) Formats.pt(p.mm) else Settings.spacingFor(p.background)
-            Pick(p.name, chosen == p.id && !s.exact, { s.bg = p.background; s.spacing = spacing; s.exact = false }) { Sheet(p.background, spacing, 2.2f, 92.dp, 118.dp, 9.dp) }
+            Pick(p.name, chosen == p.id && !s.exact, { s.bg = p.background; s.spacing = spacing; s.exact = false }) { Sheet(p.background, spacing, 2.2f, 92.dp * k, 118.dp * k, 9.dp) }
         }
-        Pick("Genau", false, { s.exact = !s.exact }) { ExactBox(s.exact || chosen.isEmpty(), 118.dp) }
+        Pick("Genau", false, { s.exact = !s.exact }) { ExactBox(s.exact || chosen.isEmpty(), 118.dp * k) }
     }
 }
 
@@ -389,19 +404,19 @@ private fun CoverStrip(s: NewNotebookState) {
 
 /** The formats as their shapes (in proportion, the way round chosen), "Hoch"/"Quer", "Genau". */
 @Composable
-private fun FormatStrip(s: NewNotebookState) {
+private fun FormatStrip(s: NewNotebookState, pic: Float = 1f) {
     val (w, h) = s.size
     val landscape = w > h
     val id = Formats.idOf(w, h)
     val custom = s.exactFormat || id.isEmpty()
-    val k = 100f / 1191f
+    val k = 100f / 1191f * pic
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Bottom) {
         Formats.all.forEach { f ->
             val (a, b) = Formats.oriented(f.width, f.height, f.id == "slide" || landscape)
             val on = !custom && id == f.id
             // (The shape itself carries the accent: no frame around the empty space above it.)
             Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = f.name) { s.size = a to b; s.exactFormat = false }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.height(110.dp), contentAlignment = Alignment.BottomCenter) {
+                Box(Modifier.height(110.dp * pic), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.size((a * k).dp, (b * k).dp).clip(RoundedCornerShape(3.dp)).background(Ui.Paper.copy(alpha = if (on) 1f else 0.85f))
                         .border(if (on) 2.5.dp else 1.dp, if (on) Ui.Red else Ui.Muted.copy(alpha = 0.8f), RoundedCornerShape(3.dp)))
                 }
@@ -414,7 +429,7 @@ private fun FormatStrip(s: NewNotebookState) {
                 SmallChoice(label, l == landscape, enabled = !square && l != landscape) { s.size = Formats.oriented(w, h, l) }
             }
         }
-        Pick("Genau", false, { s.exactFormat = !s.exactFormat }) { ExactBox(custom, 104.dp) }
+        Pick("Genau", false, { s.exactFormat = !s.exactFormat }) { ExactBox(custom, 104.dp * pic) }
     }
 }
 
@@ -558,7 +573,7 @@ private fun InsideChip(label: String, on: Boolean, onClick: () -> Unit) {
 private fun InsideCover(s: NewNotebookState, folders: List<LibraryOrg.Node>, onMakeFolder: (String) -> Unit, w: Dp, h: Dp) {
     val paper = labelPaper
     val focus = remember { FocusRequester() }
-    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    FocusForKeys(focus)
     // Tall enough: "merken" at the page's foot; else it all scrolls.
     val tall = h >= 520.dp
     Column(Modifier.size(w, h).clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))

@@ -652,11 +652,18 @@ fn count<'a>(n: Option<usize>) -> Element<'a, Message> {
     text(n.map(|n| n.to_string()).unwrap_or_default()).font(theme::meta_font()).size(12).color(theme::p().muted).into()
 }
 
+/// A name in the sidebar, in the design's face (as on the tablet), shortened to its room.
+fn side_name<'a>(name: &str, on: bool) -> Element<'a, Message> {
+    let body = theme::look().fonts.body;
+    let line = move |t: String| -> Element<'a, Message> { text(t).font(theme::face(body, on)).size(theme::sized(body, 14.0)).color(theme::p().text).wrapping(text::Wrapping::None).into() };
+    container(widgets::shorten(name, "", line)).width(Length::Fill).into()
+}
+
 /// A row of the sidebar (SideRow): icon, name, how many.
 fn side_row<'a>(g: Glyph, label: &str, n: Option<usize>, on: bool, over: bool, msg: Msg) -> button::Button<'a, Message> {
     let content = row![
         ui::glyph(g, if on { theme::p().text } else { theme::p().muted }, 18.0),
-        text(fit(label, 20)).font(if on { theme::SANS_MEDIUM } else { theme::SANS }).size(14).color(theme::p().text).wrapping(text::Wrapping::None).width(Length::Fill),
+        side_name(label, on),
         count(n),
     ]
     .spacing(12)
@@ -726,7 +733,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             arrow,
             ui::glyph(Glyph::Folder, if on { theme::p().text } else { muted }, 18.0),
             Space::new().width(10),
-            text(fit(&r.name, 18)).size(14).color(theme::p().text).wrapping(text::Wrapping::None).width(Length::Fill),
+            side_name(&r.name, false),
             count((r.count > 0).then_some(r.count)),
         ]
         .align_y(Alignment::Center);
@@ -744,7 +751,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             let on = s.query.trim().is_empty() && matches!(&s.pick, Pick::Tag(p) if p.to_lowercase() == t.to_lowercase());
             let content = row![
                 dot(tag_colour(&t), 10.0),
-                text(fit(&t, 20)).size(14).color(theme::p().text).wrapping(text::Wrapping::None).width(Length::Fill),
+                side_name(&t, false),
                 count(Some(n)),
             ]
             .spacing(12)
@@ -998,7 +1005,7 @@ pub fn select_bar(app: &App) -> Option<Element<'_, Message>> {
             return container(ui::bar_btn(g, &label, None)).id(bar_id(key)).into();
         }
         // The bar button's look (BarBtn); the anchor says where it is.
-        let look = container(column![ui::glyph(g, theme::p().text, 20.0), text(label).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center)).padding([2, 8]);
+        let look = container(column![ui::glyph(g, theme::p().text, 20.0), crate::rows::words(label, 10.5).color(theme::p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center)).padding([2, 8]);
         let target = Target::Notebooks(ids.clone());
         container(widgets::anchored(look, move |r| sm(Msg::MenuAbove(target.clone(), sub, r)))).id(bar_id(key)).into()
     };
@@ -1031,7 +1038,7 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
     let content = row![
         ui::glyph(Glyph::Folder, theme::p().text, 26.0),
         column![
-            text(fit(&r.name, chars)).font(theme::SANS_MEDIUM).size(15).color(theme::p().text).wrapping(text::Wrapping::None),
+            text(fit(&r.name, chars)).font(theme::face(theme::look().fonts.body, true)).size(theme::sized(theme::look().fonts.body, 15.0)).color(theme::p().text).wrapping(text::Wrapping::None),
             text(theme::cased(&count)).font(theme::meta_font()).size(12).color(theme::p().muted).wrapping(text::Wrapping::None),
         ],
     ]
@@ -1057,7 +1064,7 @@ pub fn new_folder_tile<'a>(app: &'a App, width: f32, parent: &str) -> Element<'a
     let label = if parent.is_empty() { theme::word("new_folder") } else { tr("Neuer Unterordner").to_string() };
     let drop = Drop::NewFolder(parent.to_string());
     let over = app.shelf.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&drop));
-    let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
+    let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).font(theme::face(theme::look().fonts.body, false)).size(theme::sized(theme::look().fonts.body, 14.0)).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
     let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(move |_, status| {
         let hovered = over || matches!(status, button::Status::Hovered | button::Status::Pressed);
         let border = if over { theme::p().accent } else if app.shelf.drag.is_some() { lit_line() } else { theme::p().border };

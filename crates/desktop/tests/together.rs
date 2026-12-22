@@ -443,6 +443,35 @@ fn folder_designs_travel_between_own_devices() {
     h.message(Message::SetTheme("nothing"));
 }
 
+/// A device in a notebook with a long title: the title is shortened, the page stays; and before
+/// the service has told the paired devices nothing says there are none.
+#[test]
+fn a_long_title_leaves_the_page_and_no_devices_is_said_only_when_told() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, id) = start("long");
+    let sheet = pages(&h, &id)[0].clone();
+    let mut at = place(&id, &sheet, 12, 5);
+    at.title = "Mathematische Methoden der Quantenmechanik II".into();
+    live(&mut h, LiveEvent::Now { device: "tab".into(), now: Now { kind: "tablet".into(), place: Some(at.clone()), ..Now::default() } });
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(S::Section(Area::Devices)));
+    h.frame();
+    shot(&mut h, "geraete-langer-titel");
+    assert!(h.find(format!("{}, Seite 12", at.title).as_str()).is_none(), "too long for the tile");
+    let cut = (4..at.title.chars().count()).map(|n| format!("{}…, Seite 12", at.title.chars().take(n).collect::<String>().trim_end())).find_map(|t| h.find(t.as_str()));
+    let cut = cut.expect("shortened, with its page");
+    // (Four tiles beside the list: none is wider than a quarter of the window.)
+    assert!(cut.width > 60.0 && cut.width < 1500.0 / 4.0, "{cut:?}");
+    let none = "Noch kein Tablet gekoppelt: „Gerät dazu“, dann auf dem Tablet den QR-Code scannen.";
+    h.app.devices.clear();
+    h.app.devices_known = false;
+    h.frame();
+    assert!(h.find(none).is_none(), "not told yet");
+    h.app.devices_known = true;
+    h.frame();
+    assert!(h.find(none).is_some());
+}
+
 /// The devices' screens wear the design: pictures with N0TE_TOGETHER_SHOTS, one set per world.
 #[test]
 fn the_devices_screens_wear_every_world() {

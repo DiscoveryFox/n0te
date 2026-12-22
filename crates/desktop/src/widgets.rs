@@ -385,6 +385,71 @@ impl<'a, Message: 'a> From<LeaveRoom<'a, Message>> for Element<'a, Message> {
     }
 }
 
+/// A line of text that ends in "…" where its room does, before `tail` ("Mathematische Met…,
+/// Seite 12"): iced has no ellipsis, and cutting by letters fits no face and no width.
+pub struct Shorten<'a, Message> {
+    title: String,
+    tail: String,
+    line: Box<dyn Fn(String) -> Element<'a, Message> + 'a>,
+    shown: Element<'a, Message>,
+}
+
+/// `title` and `tail` in one line made by `line`, the title shortened to the room there is.
+pub fn shorten<'a, Message>(title: &str, tail: &str, line: impl Fn(String) -> Element<'a, Message> + 'a) -> Shorten<'a, Message> {
+    let shown = line(format!("{title}{tail}"));
+    Shorten { title: title.to_string(), tail: tail.to_string(), line: Box::new(line), shown }
+}
+
+impl<Message> Widget<Message, Theme, iced::Renderer> for Shorten<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.shown)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.shown));
+    }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let room = limits.max().width;
+        let loose = layout::Limits::new(Size::ZERO, Size::new(f32::INFINITY, limits.max().height));
+        let chars: Vec<char> = self.title.chars().collect();
+        // (The whole line first; then how many letters of the title fit, halving.)
+        self.shown = (self.line)(format!("{}{}", self.title, self.tail));
+        let mut node = self.shown.as_widget_mut().layout(&mut tree.children[0], renderer, &loose);
+        if node.size().width <= room {
+            return node;
+        }
+        let (mut low, mut high) = (0, chars.len());
+        while low < high {
+            let n = (low + high).div_ceil(2);
+            let mut e = (self.line)(self.cut(&chars, n));
+            if e.as_widget_mut().layout(&mut tree.children[0], renderer, &loose).size().width <= room { low = n } else { high = n - 1 }
+        }
+        self.shown = (self.line)(self.cut(&chars, low));
+        node = self.shown.as_widget_mut().layout(&mut tree.children[0], renderer, &loose);
+        node
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.shown.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        self.shown.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+}
+
+impl<Message> Shorten<'_, Message> {
+    fn cut(&self, chars: &[char], n: usize) -> String {
+        format!("{}…{}", chars[..n].iter().collect::<String>().trim_end(), self.tail)
+    }
+}
+
+impl<'a, Message: 'a> From<Shorten<'a, Message>> for Element<'a, Message> {
+    fn from(w: Shorten<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}
+
 /// What dragging a library card reports: it started (past a few pixels), the pointer moved,
 /// it ended (positions in the window).
 #[derive(Debug, Clone, Copy, PartialEq)]

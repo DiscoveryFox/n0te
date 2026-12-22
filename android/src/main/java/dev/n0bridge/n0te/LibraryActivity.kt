@@ -62,12 +62,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.graphics.asImageBitmap
 import uniffi.n0te_ffi.FfiBackground
 import uniffi.n0te_ffi.FfiSheetSpec
 
 /** How tall a folder tile and "Neuer Ordner" are (dp; the same: one clean row of them). */
 private const val FOLDER_TILE_H = 74
+
+/** How wide the sidebar is (dp). */
+private const val SIDE_W = 240
 
 /** The library: notebooks grouped by folder. Opens a notebook, creates one. */
 class LibraryActivity : ComponentActivity() {
@@ -85,7 +91,7 @@ class LibraryActivity : ComponentActivity() {
     /** Where the library looks; the folder is remembered for "Wohin?" (ShareActivity preselects it). */
     private var place: LibraryOrg.Place
         get() = placeState.value
-        set(v) { placeState.value = v; Settings.set("lib_last_folder", (v as? LibraryOrg.Place.Folder)?.path ?: "") }
+        set(v) { placeState.value = v; sideOpen = false; Settings.set("lib_last_folder", (v as? LibraryOrg.Place.Folder)?.path ?: "") }
     /** Notebooks as tiles with their cover, or as a compact list. */
     private var asList by mutableStateOf(Settings.str("lib_view", "grid") == "list")
     /** Notebooks being dragged (onto a folder, a tag, "pinned"), where the finger is, what lies under it. */
@@ -93,6 +99,10 @@ class LibraryActivity : ComponentActivity() {
     private var dragAt by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     private var dropOn by mutableStateOf<String?>(null)
     private val targets = HashMap<String, androidx.compose.ui.geometry.Rect>()
+    /** A narrow window: the sidebar is folded away, ☰ brings it out over the notebooks (as on the laptop); a choice, a tap beside or "back" puts it away. */
+    private var sideOpen by mutableStateOf(false)
+    /** ☰ (a notebook dragged onto it brings the sidebar out too). */
+    private var sideButton = androidx.compose.ui.geometry.Rect.Zero
     /** The finger (or pen, mouse) that drags: once a drag starts the whole screen follows it (1.0), so it goes on when its card is gone (a folder opened under it). */
     private var dragPointer: androidx.compose.ui.input.pointer.PointerId? = null
     /** What was just done, with "Rückgängig" when it can be taken back (a move, a drop). */
@@ -553,6 +563,10 @@ class LibraryActivity : ComponentActivity() {
         }
         // A toast goes by itself: longer when it can be taken back.
         androidx.compose.runtime.LaunchedEffect(toast) { val t = toast ?: return@LaunchedEffect; kotlinx.coroutines.delay(if (t.before != null) 6_000 else 3_500); if (toast == t) toast = null }
+        val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < LibraryOrg.NARROW_DP
+        androidx.compose.runtime.LaunchedEffect(narrow) { if (!narrow) sideOpen = false }
+        androidx.activity.compose.BackHandler(enabled = narrow && sideOpen) { sideOpen = false }
+        val sideWidth by androidx.compose.runtime.rememberUpdatedState(if (!narrow) null else with(androidx.compose.ui.platform.LocalDensity.current) { SIDE_W.dp.toPx() })
         Box(Modifier.fillMaxSize().pointerInput(Unit) {
             // A drag, once begun on a card: followed here before anything under the finger sees it.
             awaitPointerEventScope {
@@ -560,15 +574,38 @@ class LibraryActivity : ComponentActivity() {
                     val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                     val g = dragging ?: continue
                     val ch = ev.changes.firstOrNull { it.id == dragPointer } ?: continue
-                    if (ch.pressed) { dragAt = ch.position; dropOn = targets.entries.firstOrNull { it.value.contains(ch.position) }?.key; ch.consume() }
-                    else { val on = dropOn; ch.consume(); dragging = null; dropOn = null; dragPointer = null; on?.let { dropTo(it, g) } }
+                    if (ch.pressed) {
+                        dragAt = ch.position
+                        val side = sideWidth
+                        if (side != null && !sideOpen && (ch.position.x < side / 12 || sideButton.contains(ch.position))) sideOpen = true
+                        dropOn = LibraryOrg.targetAt(targets, ch.position, if (sideOpen) side else null)
+                        ch.consume()
+                    }
+                    else { val on = dropOn; ch.consume(); dragging = null; dropOn = null; dragPointer = null; sideOpen = false; on?.let { dropTo(it, g) } }
                 }
             }
         }) {
         // Clear of the system bars (as Settings and Share are; Android 15 draws the app under them).
         Backdrop(Modifier.matchParentSize())
         Column(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, top = 16.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            // A narrow window: the mark and the settings on top, the buttons in a line of their own.
+            if (narrow) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (list == null || list.isNotEmpty()) Box(Modifier.onGloballyPositioned { sideButton = it.boundsInRoot() }) { IconBtn(Glyph.MENU, "Ordner und Tags") { sideOpen = !sideOpen } }
+                    Wordmark(cell = 3.dp)
+                    Spacer(Modifier.weight(1f))
+                    // (The laptop's chip up here when there is one: the buttons then fit one line in most designs.)
+                    if (SyncHub.laptop != null) SyncChip() else Btn("Einladung") { joining = clipboardInvite() }
+                    if (list?.isEmpty() == true && Friends.shipped) IconBtn(Glyph.PEOPLE) { openFriends() }
+                    IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
+                }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY) { creating = true }
+                    Btn("Importieren") { importAsk = true }
+                    if (SyncHub.laptop != null) Btn("Einladung") { joining = clipboardInvite() }
+                    UpdateButton()
+                }
+            } else Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, top = 16.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Wordmark(cell = 4.dp)
                 Spacer(Modifier.width(16.dp))
                 // Upright (or in a narrow window) the buttons wrap onto a second line instead of
@@ -599,12 +636,20 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
             Row(Modifier.fillMaxSize()) {
-                if (!list.isNullOrEmpty()) Sidebar(list)
+                // (Its place is kept while the library is read: the page doesn't jump to the side.)
+                if (!narrow) { if (list == null) Spacer(Modifier.width(SIDE_W.dp)) else if (list.isNotEmpty()) Sidebar(list) }
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     // The design's decorations (snow, stars, …) behind the notebooks.
                     if (Settings.decorShow) DecorLayer(Ui.theme, Modifier.matchParentSize())
                     Main(list) { creating = true }
-                    picked?.let { p -> SelectBar(p, list.orEmpty(), Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp)) }
+                    picked?.let { p -> SelectBar(p, list.orEmpty(), narrow, Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp)) }
+                    if (narrow && sideOpen && !list.isNullOrEmpty()) {
+                        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = if (dragging != null) 0.2f else 0.45f)).pointerInput(Unit) { detectTapGestures { sideOpen = false } })
+                        Box(Modifier.fillMaxHeight().background(Ui.Black).pointerInput(Unit) { detectTapGestures { } }) {
+                            Sidebar(list)
+                            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(1.dp).background(Ui.Border))
+                        }
+                    }
                 }
             }
         }
@@ -685,7 +730,7 @@ class LibraryActivity : ComponentActivity() {
         val pins = list.count { it.pinned }
         // The rows only shown while dragging sit at the sidebar's foot (1.0): the folder list
         // doesn't slip down under the finger when a drag starts.
-        Column(Modifier.width(240.dp).fillMaxSize()) {
+        Column(Modifier.width(SIDE_W.dp).fillMaxHeight()) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 6.dp, top = 18.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp)) {
             SideRow(Glyph.HOME, "Start", null, place == LibraryOrg.Place.Home && query.isBlank()) { place = LibraryOrg.Place.Home; query = "" }
@@ -751,7 +796,7 @@ class LibraryActivity : ComponentActivity() {
         else -> this
     }
 
-    private fun openFriends() = startActivity(Intent(this, FriendsActivity::class.java))
+    private fun openFriends() { sideOpen = false; startActivity(Intent(this, FriendsActivity::class.java)) }
 
     @Composable
     private fun SideRow(g: Glyph, label: String, count: Int?, on: Boolean, key: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
@@ -793,20 +838,25 @@ class LibraryActivity : ComponentActivity() {
         }.sortedWith(order)
         val subfolders = if (!searching && p is LibraryOrg.Place.Folder) LibraryOrg.allFolders(all.orEmpty().map { it.folder }, extraFolders).filter { LibraryOrg.parent(it) == p.path } else emptyList()
         val home = p == LibraryOrg.Place.Home && !searching
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Room for the title beside the search and the order? Else they take lines of their own.
+        val wide = maxWidth >= 820.dp
+        val slim = maxWidth < 480.dp
+        val pad = if (slim) 16.dp else 32.dp
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 24.dp, top = 20.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = pad, end = if (wide) 24.dp else pad, top = if (slim) 14.dp else 20.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     // Where we are: Start › Uni › WS26, the folder shown at its end (1.0).
                     if (!searching && p is LibraryOrg.Place.Folder) PathRow(p.path)
                     val title = when {
                         searching -> "Suche"
-                        p == LibraryOrg.Place.Home -> Ui.libraryTitle(list?.size ?: 0)
+                        p == LibraryOrg.Place.Home -> Ui.libraryTitle(list?.size)
                         p == LibraryOrg.Place.All -> "Alle Notizbücher"
                         p == LibraryOrg.Place.Pinned -> "Angeheftet"
                         p is LibraryOrg.Place.Folder -> LibraryOrg.name(p.path)
                         p is LibraryOrg.Place.Tag -> p.name
                         p == LibraryOrg.Place.Shared -> "Geteilt mit mir"
-                        else -> Ui.libraryTitle(list?.size ?: 0)
+                        else -> Ui.libraryTitle(list?.size)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!searching && p is LibraryOrg.Place.Tag) Box(Modifier.padding(end = 12.dp).size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(p.name))))
@@ -829,22 +879,26 @@ class LibraryActivity : ComponentActivity() {
                     }
                     busy?.let { Text(it, color = Ui.Red, fontFamily = Voice.metaFont, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
                 }
-                if (!all.isNullOrEmpty()) {
+                if (!all.isNullOrEmpty() && wide) {
                     SearchBox(Modifier.width(230.dp))
                     Spacer(Modifier.width(10.dp))
-                    SmallChoice("Zuletzt", !byName) { byName = false; Settings.set("lib_sort", "modified") }
-                    Spacer(Modifier.width(4.dp))
-                    SmallChoice("Name", byName) { byName = true; Settings.set("lib_sort", "name") }
-                    Spacer(Modifier.width(8.dp))
-                    ViewBtn(Glyph.GRID, !asList) { asList = false; Settings.set("lib_view", "grid") }
-                    ViewBtn(Glyph.LIST, asList) { asList = true; Settings.set("lib_view", "list") }
+                    OrderAndView()
                     Spacer(Modifier.width(6.dp))
-                    Btn(if (picked != null) Ui.word("done", "Fertig") else Ui.word("select", "Auswählen"), BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
+                    SelectButton()
                 }
             }
+            if (!all.isNullOrEmpty() && !wide) Column(Modifier.fillMaxWidth().padding(start = pad, end = if (slim) 4.dp else pad, top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SearchBox(Modifier.weight(1f))
+                    if (!slim) { Spacer(Modifier.width(10.dp)); OrderAndView() }
+                    Spacer(Modifier.width(6.dp))
+                    SelectButton()
+                }
+                if (slim) Row(verticalAlignment = Alignment.CenterVertically) { OrderAndView() }
+            }
             when {
-                all == null -> Text("Lade …", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(32.dp))
-                all.isEmpty() -> Box(Modifier.padding(32.dp)) { EmptyState(onCreate) }
+                all == null -> Text("Lade …", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(pad))
+                all.isEmpty() -> Box(Modifier.padding(pad)) { EmptyState(onCreate) }
                 else -> {
                   val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
                   // A new place starts at its top; the recent pages (loaded after the list) don't push it down.
@@ -852,9 +906,9 @@ class LibraryActivity : ComponentActivity() {
                   androidx.compose.runtime.LaunchedEffect(recentPages.size) { if (p is LibraryOrg.Place.Home && !searching && grid.firstVisibleItemIndex <= 3) grid.scrollToItem(0) }
                   LazyVerticalGrid(
                     state = grid,
-                    columns = if (asList) GridCells.Fixed(1) else GridCells.Adaptive(190.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 32.dp, end = 32.dp, top = 14.dp, bottom = 110.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(if (asList) 6.dp else 20.dp),
+                    columns = if (asList) GridCells.Fixed(1) else GridCells.Adaptive(if (slim) 148.dp else 190.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = pad, end = pad, top = 14.dp, bottom = 110.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (slim) 14.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(if (asList) 6.dp else 20.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (home) homeItems(all, order)
@@ -876,7 +930,23 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
         }
+        }
     }
+
+    /** "Zuletzt"/"Name" and tiles or list. */
+    @Composable
+    private fun OrderAndView() {
+        SmallChoice("Zuletzt", !byName) { byName = false; Settings.set("lib_sort", "modified") }
+        Spacer(Modifier.width(4.dp))
+        SmallChoice("Name", byName) { byName = true; Settings.set("lib_sort", "name") }
+        Spacer(Modifier.width(8.dp))
+        ViewBtn(Glyph.GRID, !asList) { asList = false; Settings.set("lib_view", "grid") }
+        ViewBtn(Glyph.LIST, asList) { asList = true; Settings.set("lib_view", "list") }
+    }
+
+    @Composable
+    private fun SelectButton() =
+        Btn(if (picked != null) Ui.word("done", "Fertig") else Ui.word("select", "Auswählen"), BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
 
     /**
      * The way to the folder shown: small links, the folder itself at the end; while a notebook is
@@ -888,7 +958,7 @@ class LibraryActivity : ComponentActivity() {
         val steps = listOf("Start" to "") + parts.mapIndexed { i, part -> part to parts.take(i + 1).joinToString("/") }
         fun go(to: String) { place = if (to.isEmpty()) LibraryOrg.Place.Home else LibraryOrg.Place.Folder(to); query = "" }
         if (dragging == null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 steps.forEachIndexed { i, (label, to) ->
                     if (i > 0) Text(" › ", color = Ui.Muted, fontSize = 12.sp)
                     if (i == steps.lastIndex) Text(label, color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(2.dp))
@@ -898,7 +968,7 @@ class LibraryActivity : ComponentActivity() {
             return
         }
         val shape = RoundedCornerShape(minOf(Ui.theme.style.button, 12f).dp)
-        Row(Modifier.padding(top = 2.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             steps.forEachIndexed { i, (label, to) ->
                 if (i > 0) GlyphIcon(Glyph.FORWARD, Ui.Muted, 13.dp)
                 val key = "crumb:$to"
@@ -1241,13 +1311,17 @@ class LibraryActivity : ComponentActivity() {
 
     /** Picking several notebooks: what to do with all of them. */
     @Composable
-    private fun SelectBar(sel: Set<String>, list: List<Entry>, modifier: Modifier) {
+    private fun SelectBar(sel: Set<String>, list: List<Entry>, narrow: Boolean, modifier: Modifier) {
         val chosen = list.filter { it.id in sel }
         // Asked again whenever the picking changes (a "Wirklich?" left standing deleted what was picked later).
         var sure by remember(sel) { mutableStateOf(false) }
-        Row(modifier.bar(24f).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // (Narrow: how many above the buttons.)
+        Column(modifier.bar(24f).padding(horizontal = if (narrow) 8.dp else 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        val count = Voice.cased("${chosen.size} ausgewählt")
+        if (narrow) Text(count, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(bottom = 4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 6.dp)) {
             // The ones still there (one removed by sync meanwhile isn't counted).
-            Text(Voice.cased("${chosen.size} ausgewählt"), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(end = 8.dp))
+            if (!narrow) Text(Voice.cased("${chosen.size} ausgewählt"), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(end = 8.dp))
             val any = chosen.isNotEmpty()
             // 1.0: their small menus above the button (no windows).
             var moveAt by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -1259,8 +1333,9 @@ class LibraryActivity : ComponentActivity() {
             BarBtn(Glyph.TRASH, if (sure) "Wirklich?" else Ui.word("delete", "Löschen"), any) {
                 if (!sure) sure = true else { sure = false; trashAll(chosen); picked = emptySet() }
             }
-            Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(Ui.Border))
+            Box(Modifier.padding(horizontal = if (narrow) 2.dp else 6.dp).width(1.dp).height(22.dp).background(Ui.Border))
             BarBtn(Glyph.CLOSE, Ui.word("done", "Fertig"), true) { picked = null }
+        }
         }
     }
 
@@ -1567,13 +1642,13 @@ class LibraryActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun IconBtn(g: Glyph, onClick: () -> Unit) {
+    private fun IconBtn(g: Glyph, label: String? = null, onClick: () -> Unit) {
         val st = Ui.theme.style
         val shape = RoundedCornerShape(minOf(st.button, 21f).dp)
         Box(
             Modifier.size(42.dp).clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Color.Transparent)
                 .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.5f) else Ui.Border, shape) else Modifier)
-                .clickable(onClick = onClick),
+                .clickable(onClickLabel = label, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(g, Ui.Chalk, 20.dp) }
     }
@@ -1719,12 +1794,13 @@ class LibraryActivity : ComponentActivity() {
     }
 
 
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     @Composable
     private fun EmptyState(onCreate: () -> Unit) {
         Column(Modifier.widthIn(max = 620.dp).group().padding(28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Heading("Noch leer", 24.sp)
             Text("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.", color = Ui.Muted, fontSize = 14.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY, onClick = onCreate)
                 Btn("PDF importieren") { pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) }
             }

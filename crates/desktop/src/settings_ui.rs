@@ -408,7 +408,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 Ok(name) => app.say(trf("{} entfernt", &[&name])),
                 Err(e) => app.say(trf("Entfernen ging nicht: {}", &[&e])),
             }
-            app.devices = crate::live::devices();
+            app.know_devices(crate::live::devices());
         }
         Msg::Readings(on) => app.settings_page.readings = on,
         Msg::Ai(on) => app.settings_page.ai = on,
@@ -1285,7 +1285,7 @@ fn start_page(app: &App) -> Vec<Element<'_, Message>> {
     let (dev, dev_state) = match (app.sync.is_some(), app.devices.iter().any(|d| d.online), app.devices.is_empty()) {
         (false, _, _) => (tr("Sync läuft nicht"), Lamp::Look),
         (true, true, _) => (tr("Verbunden"), Lamp::Good),
-        (true, false, true) => (tr("Noch keins gekoppelt"), Lamp::Off),
+        (true, false, true) => (if app.devices_known { tr("Noch keins gekoppelt") } else { "…" }, Lamp::Off),
         (true, false, false) => (tr("Nicht erreichbar"), Lamp::Off),
     };
     let last_backup = app.cloud.status.as_ref().and_then(|s| s["accounts"].as_array().map(|a| a.iter().filter_map(|a| a["last_backup"].as_u64()).max().unwrap_or(0)));
@@ -1469,7 +1469,7 @@ fn devices_grid(app: &App) -> Element<'_, Message> {
         grid = grid.push(r);
     }
     let mut col = column![grid].spacing(10);
-    if app.devices.is_empty() {
+    if app.devices.is_empty() && app.devices_known {
         col = col.push(rows::words(if crate::mode() == crate::Mode::Laptop { tr("Noch kein Tablet gekoppelt: „Gerät dazu“, dann auf dem Tablet den QR-Code scannen.") } else { tr("Noch kein Gerät gekoppelt: „Gerät dazu“ zeigt einen Code für dein anderes Gerät.") }, 13.0).color(p().muted));
     }
     col.into()
@@ -1486,7 +1486,7 @@ fn device_tile<'a>(name: String, kind: &'static str, line1: String, line2: Strin
     let body = column![
         screen,
         row![rows::strong(name, 16.0).color(p().text).wrapping(Wrapping::None).width(Length::Fill), dot(9.0, c)].align_y(Alignment::Center),
-        column![rows::words(line1, 13.0).color(alpha(p().text, 0.75)).wrapping(Wrapping::None), rows::words(line2, 13.0).color(p().muted).wrapping(Wrapping::None)].spacing(2),
+        column![place_words(&line1), rows::words(line2, 13.0).color(p().muted).wrapping(Wrapping::None)].spacing(2),
     ]
     .spacing(7);
     button(container(body).padding(Padding { top: 13.0, right: 17.0, bottom: 17.0, left: 17.0 }))
@@ -1507,6 +1507,19 @@ fn device_tile<'a>(name: String, kind: &'static str, line1: String, line2: Strin
             }
         })
         .into()
+}
+
+/// "Analysis, Seite 4" in its title and its page (", Seite 4"; "" when the line names none).
+fn place_parts(line: &str) -> (&str, &str) {
+    let page = [", Seite ", ", page "].iter().filter_map(|w| line.rfind(w).map(|i| (i, line[i + w.len()..].to_string()))).find(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    page.map_or((line, ""), |(i, _)| line.split_at(i))
+}
+
+/// A device's first line: a long title is shortened, its page stays ("Mathematische Met…, Seite 12").
+fn place_words<'a>(line: &str) -> Element<'a, Message> {
+    let one = |t: String| -> Element<'a, Message> { rows::words(t, 13.0).color(alpha(p().text, 0.75)).wrapping(Wrapping::None).into() };
+    let (title, page) = place_parts(line);
+    crate::widgets::shorten(title, page, one).into()
 }
 
 /// Between a device picture's dots (Geraete6), closer in a narrow tile.
