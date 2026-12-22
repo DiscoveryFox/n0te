@@ -1480,7 +1480,9 @@ pub fn lifted_id() -> iced::widget::Id {
 fn drop_hint<'a>(app: &'a App, d: &'a Dragging) -> Element<'a, Message> {
     let Some(words) = d.over.as_ref().map(|o| drop_words(app, &d.ids, o)) else { return Space::new().into() };
     let pill = container(text(words).size(13).font(theme::meta_font()).color(theme::p().text).wrapping(text::Wrapping::None)).padding([10, 18]).style(ui::bar_style(20.0));
-    container(container(pill).id(drop_hint_id())).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: 22.0, ..Padding::ZERO }).into()
+    // Above the "Auswählen" bar while that is out (as the toast).
+    let lift = if app.shelf.selected.is_some() { 92.0 } else { 22.0 };
+    container(container(pill).id(drop_hint_id())).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: lift, ..Padding::ZERO }).into()
 }
 
 /// The words of the hint while over `over`.
@@ -1798,6 +1800,8 @@ impl App {
                             _ => vec![id],
                         };
                         self.shelf.drag = Some(Dragging { ids, at, over: None });
+                        // The hint takes the toast's place at the bottom (a new thing is done now).
+                        self.status = None;
                     }
                 }
                 Drag::Move(at) => {
