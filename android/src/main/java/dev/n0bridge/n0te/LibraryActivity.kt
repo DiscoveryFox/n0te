@@ -571,12 +571,12 @@ class LibraryActivity : ComponentActivity() {
                 // squeezing the last ones (the settings) to nothing.
                 androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-                    SyncChip()
+                    SyncChip(Modifier.align(Alignment.CenterVertically))
                     UpdateButton()
                     Btn("Einladung") { joining = clipboardInvite() }
                     // Like pictures: the PDFs taken in lately (and the newest in Downloads) first, "Datei wählen …" beside them.
                     Btn("Importieren") { importAsk = true }
-                    Btn("+ Neues Notizbuch", BtnKind.PRIMARY) { creating = true }
+                    Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY) { creating = true }
                     IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 }
             }
@@ -826,7 +826,7 @@ class LibraryActivity : ComponentActivity() {
                     ViewBtn(Glyph.GRID, !asList) { asList = false; Settings.set("lib_view", "grid") }
                     ViewBtn(Glyph.LIST, asList) { asList = true; Settings.set("lib_view", "list") }
                     Spacer(Modifier.width(6.dp))
-                    Btn(if (picked != null) Ui.word("done", "Fertig") else "Auswählen", BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
+                    Btn(if (picked != null) Ui.word("done", "Fertig") else Ui.word("select", "Auswählen"), BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
                 }
             }
             when {
@@ -1019,7 +1019,7 @@ class LibraryActivity : ComponentActivity() {
         }
         val h = 170.dp
         val w = (h / p.aspect).coerceIn(110.dp, 260.dp)
-        Column(Modifier.width(w).clip(RoundedCornerShape(12.dp)).clickable { open(p.notebook, p.sheet) }) {
+        Column(Modifier.width(w).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).clickable { open(p.notebook, p.sheet) }) {
             Box(Modifier.size(w, h).clip(RoundedCornerShape(10.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(10.dp))) {
                 img?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter) }
             }
@@ -1534,12 +1534,12 @@ class LibraryActivity : ComponentActivity() {
 
     /** "● Laptop verbunden" once a laptop is paired. */
     @Composable
-    private fun SyncChip() {
+    private fun SyncChip(modifier: Modifier = Modifier) {
         val l = SyncHub.laptop ?: return
         val st = Ui.theme.style
         val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
         Row(
-            Modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
+            modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
                 .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, Voice.line, shape) else Modifier)
                 .clickable { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1710,7 +1710,7 @@ class LibraryActivity : ComponentActivity() {
             Heading("Noch leer", 24.sp)
             Text("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.", color = Ui.Muted, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Btn("+ Neues Notizbuch", BtnKind.PRIMARY, onClick = onCreate)
+                Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY, onClick = onCreate)
                 Btn("PDF importieren") { pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) }
             }
         }

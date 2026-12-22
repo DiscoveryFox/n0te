@@ -722,7 +722,7 @@ pub fn hold_settings<'a>(app: &'a App) -> Element<'a, Message> {
         let c = column![canvas(Picture { style: s }).width(Length::Fill).height(96), head, text(tr(sub)).size(12).color(p().muted).wrapping(text::Wrapping::None)].spacing(6);
         named(
             button(c).padding(12).width(Length::Fill).on_press(hm(Msg::Style(s))).style(move |_, status| button::Style {
-                background: Some(if matches!(status, button::Status::Hovered) { theme::alpha(p().text, 0.05) } else { p().surface }.into()),
+                background: Some(if matches!(status, button::Status::Hovered) { theme::tint(0.05) } else { p().surface }.into()),
                 border: Border { color: if on { p().accent } else { p().border }, width: if on { 2.0 } else { 1.0 }, radius: theme::s().card.min(16.0).into() },
                 ..Default::default()
             })

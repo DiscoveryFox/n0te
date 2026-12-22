@@ -115,7 +115,8 @@ fun Modifier.lookBox(fill: Color, line: Color, radius: Float, seed: UInt = 0u, e
     val shape = Chrome.shape(radius, seed)
     var m = this
     if (l.shadow == "hard") {
-        m = m.drawBehind {
+        // (Only what is filled casts one: it would show black through an outlined button.)
+        if (fill.alpha > 0.5f) m = m.drawBehind {
             translate(l.shadowDx.dp.toPx(), l.shadowDy.dp.toPx()) { drawOutline(shape.createOutline(size, layoutDirection, this), Color(l.shadowColor)) }
         }
     } else if (elevation.value > 0f) {

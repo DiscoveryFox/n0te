@@ -511,8 +511,8 @@ object Together {
                 .onFailure { Log.w(N0te.TAG, "pair: ${it.message}") }
         }
         lostAt = 0L
+        // (The chip says it: "Schreibfläche für Laptop".)
         pair = Pair(device, name, notebook, role)
-        toast(when (role) { SCREEN -> "$name wird dein Stift: dort schreiben, hier groß"; PEN -> "Schreibfläche für $name: hier schreiben, dort groß"; else -> "Mit $name: ihr folgt einander" })
     }
 
     fun endPair(tell: Boolean) {
@@ -539,7 +539,6 @@ object Together {
             lostAt = 0L
             pair = Pair(e.device, name, e.notebook, role)
             if (e.notebook !in SyncHub.openNotebooks) openPlace(FfiPlace(e.notebook, "", "", 0u, listOf(0f, 0f, 0f, 0f), 0f, 0uL))
-            toast(when (role) { PEN -> "Schreibfläche für $name: hier schreiben, dort groß"; SCREEN -> "$name ist jetzt dein Stift"; else -> "Mit $name: ihr folgt einander" })
         }
     }
 
