@@ -584,7 +584,7 @@ private fun Drawer(st: BarEdit, r: FfiArea, v: FfiBarView, root: Array<LayoutCoo
                 specials.forEach { t ->
                     Row(Modifier.weight(1f, fill = false).height(126.dp).fillMaxWidth().clip(Rows.shape(20f)).background(Ui.Elevated).grabTile(st, t, v, root, false).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Box(Modifier.size(52.dp).clip(Rows.shape(17f)).background(Ui.Border), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(52.dp).clip(Rows.shape(17f)).background(puck), contentAlignment = Alignment.Center) {
                             if (t.kind == "fach") Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Bars.INSTRUMENTS.chunked(2).forEach { two -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { two.forEach { BarIcon(Bars.plain(it), Ui.Chalk, 16.dp) } } } }
                             else GlyphIcon(Glyph.PLAY, Ui.Chalk, 26.dp)
                         }
@@ -598,6 +598,9 @@ private fun Drawer(st: BarEdit, r: FfiArea, v: FfiBarView, root: Array<LayoutCoo
         }
     }
 }
+
+/** The small faces behind an icon or a number (Fach, Ablauf, a step). Never the border colour: some designs draw their lines as dark as their text. */
+private val puck: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, 0.12f)
 
 private fun Modifier.grabTile(st: BarEdit, t: FfiBarTile, v: FfiBarView, root: Array<LayoutCoordinates?>, scrolls: Boolean) =
     grab(t.kind + t.name, root, scrolls, { st.tap(t) }, { st.start(FfiDragged("", t.kind, t.pen), t.name, it) }, { st.at = it }, { st.drop(v) })
@@ -796,7 +799,7 @@ private fun MainPage(st: BarEdit, b: FfiButton) = Column(verticalArrangement = A
                             BarIcon(Bars.button(i), Ui.Chalk, 24.dp)
                             Text(i.name, color = Ui.Chalk, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 3.dp))
                         }
-                        Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape).background(Ui.Border).clickable { st.set(uniffi.n0te_ffi.barsRemoveInner(st.json, st.bar, b.id, i.id)) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Chalk, 11.dp) }
+                        Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape).background(puck).clickable { st.set(uniffi.n0te_ffi.barsRemoveInner(st.json, st.bar, b.id, i.id)) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Chalk, 11.dp) }
                     }
                 }
             }
@@ -805,7 +808,7 @@ private fun MainPage(st: BarEdit, b: FfiButton) = Column(verticalArrangement = A
         "flow" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             b.steps.forEachIndexed { i, s ->
                 Row(Modifier.fillMaxWidth().height(42.dp).clip(Rows.shape(14f)).background(Ui.Elevated).clickable { st.sub = "step:$i" }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(24.dp).clip(CircleShape).background(Ui.Border), contentAlignment = Alignment.Center) { Text("${i + 1}", color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    Box(Modifier.size(24.dp).clip(CircleShape).background(puck), contentAlignment = Alignment.Center) { Text("${i + 1}", color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     Text(s.name, color = Ui.Chalk, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     GlyphIcon(Bars.glyph(s.glyph), Ui.Muted, 17.dp)
                 }

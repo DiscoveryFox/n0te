@@ -163,7 +163,7 @@ fun Workshop(onClose: (Theme?) -> Unit) {
             Spacer(Modifier.height(14.dp))
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().group(91u)) {
                 if (maxWidth >= 900.dp) Row {
-                    Column(Modifier.width(216.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.width(236.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Heading("Werkstatt", 22.sp, Modifier.padding(start = 12.dp, bottom = 10.dp))
                         uniffi.n0te_ffi.workshopParts(false).forEach { p -> SideRow(glyphNamed(p.glyph), p.name, st.part == p.id) { st.part = p.id; st.open = null; st.focus = null } }
                         Spacer(Modifier.height(16.dp))

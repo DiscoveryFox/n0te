@@ -5806,8 +5806,8 @@ class NotebookActivity : ComponentActivity() {
                         modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
                 }
                 "colors" -> barSkin().Tray { Colors(lk.def, lk.upright) }
-                "widths" -> barSkin().Tray { Widths(lk.def) }
-                "favourites" -> barSkin().Tray { Favourites(lk.upright) }
+                "widths" -> barSkin().Tray { BarLine(lk.upright, barSkin().gap) { Widths(lk.def) } }
+                "favourites" -> barSkin().Tray { BarLine(lk.upright, barSkin().gap) { Favourites(lk.upright) } }
                 "settings" -> { Downloads(); BarButton(b, lk) }
                 else -> BarButton(b, lk)
             }

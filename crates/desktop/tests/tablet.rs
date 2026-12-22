@@ -922,8 +922,16 @@ fn a_deleted_picture_goes_from_the_screen_at_once() {
     let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
     let (p0, p1) = (win(&h, page.x0 + pic.x, page.y0 + pic.y), win(&h, page.x0 + pic.x + pic.w, page.y0 + pic.y + pic.h));
     let area = Rectangle::new(p0, Size::new(p1.x - p0.x, p1.y - p0.y));
-    h.frame();
-    let before = red_pixels(&mut h, area);
+    // (It is decoded beside the frames: on a busy machine it comes a little later.)
+    let mut before = 0;
+    for _ in 0..200 {
+        h.frame();
+        before = red_pixels(&mut h, area);
+        if before as f32 > area.width * area.height * 0.5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     assert!(before as f32 > area.width * area.height * 0.5, "the picture shows: {before} red pixels in {area:?}");
     // Selected with the rectangle and deleted: gone from the screen at once (it stayed until
     // the notebook was opened again: the page kept the pictures it had read).

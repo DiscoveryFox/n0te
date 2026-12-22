@@ -571,12 +571,12 @@ class LibraryActivity : ComponentActivity() {
                 // squeezing the last ones (the settings) to nothing.
                 androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-                    SyncChip()
+                    SyncChip(Modifier.align(Alignment.CenterVertically))
                     UpdateButton()
                     Btn("Einladung") { joining = clipboardInvite() }
                     // Like pictures: the PDFs taken in lately (and the newest in Downloads) first, "Datei wählen …" beside them.
                     Btn("Importieren") { importAsk = true }
-                    Btn("+ Neues Notizbuch", BtnKind.PRIMARY) { creating = true }
+                    Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY) { creating = true }
                     IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 }
             }
@@ -1534,12 +1534,12 @@ class LibraryActivity : ComponentActivity() {
 
     /** "● Laptop verbunden" once a laptop is paired. */
     @Composable
-    private fun SyncChip() {
+    private fun SyncChip(modifier: Modifier = Modifier) {
         val l = SyncHub.laptop ?: return
         val st = Ui.theme.style
         val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
         Row(
-            Modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
+            modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
                 .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, Voice.line, shape) else Modifier)
                 .clickable { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1710,7 +1710,7 @@ class LibraryActivity : ComponentActivity() {
             Heading("Noch leer", 24.sp)
             Text("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.", color = Ui.Muted, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Btn("+ Neues Notizbuch", BtnKind.PRIMARY, onClick = onCreate)
+                Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY, onClick = onCreate)
                 Btn("PDF importieren") { pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) }
             }
         }

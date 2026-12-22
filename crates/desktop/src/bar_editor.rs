@@ -976,11 +976,15 @@ fn tile<'a>(app: &'a App, t: Tile, scrolls: bool) -> Element<'a, Message> {
     Grabbed { content: content.into(), on: Box::new(move |g| msg(Msg::Grab(what.clone(), g))), scrolls }.into()
 }
 
+/// How much text colour the small round faces take on (Fach, Ablauf, a step's number). Never the
+/// border colour: some designs draw their lines as dark as their text.
+const PUCK: f32 = 0.12;
+
 /// Fach and Ablauf: what each is.
 fn special<'a>(app: &'a App, t: Tile) -> Element<'a, Message> {
     let b = t.button(map::platform(), en());
     let about = if t.kind == "fach" { tr("Mehrere Knöpfe hinter einem") } else { tr("Mehrere Schritte mit einem Tipp") };
-    let icon = container(bar::icon(app, &b, p().text, 28.0)).center(52).style(|_: &Theme| container::Style { background: Some(p().border.into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() });
+    let icon = container(bar::icon(app, &b, p().text, 28.0)).center(52).style(|_: &Theme| container::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() });
     let words = column![text(t.name(en()).to_string()).size(14.5).font(theme::SANS_BOLD).color(p().text), text(about).size(12).color(p().muted)].spacing(2);
     let face = container(row![icon, words].spacing(14).align_y(Alignment::Center)).padding([0, 16]).width(Length::Fill).center_y(Length::Fill).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().card.min(20.0).into(), ..Default::default() }, ..Default::default() });
     let kind = t.kind;
@@ -1179,7 +1183,7 @@ fn pop_main<'a>(app: &'a App, b: &'a Button) -> Element<'a, Message> {
             for i in &b.inner {
                 let words = text(crate::library::fit(&i.name(en()), 11)).size(10.5).color(p().text).wrapping(text::Wrapping::None);
                 let face = container(column![container(big_icon(app, i, p().text, 24.0)).center_y(30), words].spacing(4).align_x(Alignment::Center)).center_x(76).center_y(74).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() });
-                let out = button(container(ui::glyph(Glyph::Close, p().text, 11.0)).center(22)).padding(0).on_press(msg(Msg::InnerOut(i.id.clone()))).style(|_, _| button::Style { background: Some(p().border.into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
+                let out = button(container(ui::glyph(Glyph::Close, p().text, 11.0)).center(22)).padding(0).on_press(msg(Msg::InnerOut(i.id.clone()))).style(|_, _| button::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
                 cells = cells.push(iced::widget::stack![face, container(out).align_right(Length::Fill).padding(2)].width(76).height(74));
             }
             let full = b.inner.len() >= bars::MAX_INNER;
@@ -1188,7 +1192,7 @@ fn pop_main<'a>(app: &'a App, b: &'a Button) -> Element<'a, Message> {
         "flow" => {
             let mut list = Column::new().spacing(8);
             for (i, s) in b.steps.iter().enumerate() {
-                let n = container(text((i + 1).to_string()).size(12).font(theme::SANS_BOLD).color(p().text)).center(24).style(|_: &Theme| container::Style { background: Some(p().border.into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() });
+                let n = container(text((i + 1).to_string()).size(12).font(theme::SANS_BOLD).color(p().text)).center(24).style(|_: &Theme| container::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() });
                 let r = row![n, text(s.name(&app.settings.bars, en())).size(13.5).color(p().text).width(Length::Fill).wrapping(text::Wrapping::None), ui::glyph(s.glyph(), p().muted, 17.0)].spacing(12).align_y(Alignment::Center);
                 list = list.push(container(button(container(r).center_y(42)).padding([0, 12]).width(Length::Fill).on_press(msg(Msg::Sub(Sub::Step(i)))).style(|_, status| button::Style { background: Some(if matches!(status, button::Status::Hovered) { p().border } else { p().surface_2 }.into()), border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })).id(id(&format!("step-{i}"))));
             }
