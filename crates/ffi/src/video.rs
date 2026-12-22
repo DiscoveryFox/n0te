@@ -872,6 +872,13 @@ impl NotebookHandle {
     /// `export_pdf_to_file` with videos as `videos` says. Returns the number of pages.
     pub fn export_pdf_to_file_videos(&self, pdf: Arc<crate::pdf::PdfService>, sheet_ids: Option<Vec<String>>, sides_at_end: bool, path: String, videos: FfiVideoExport) -> R<u32> {
         let order = if sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
+        self.export_videos_by(pdf, sheet_ids, order, path, videos)
+    }
+}
+
+impl NotebookHandle {
+    /// `export_pdf_to_file_videos` in any order (1.0: "Seiten teilen" as listed).
+    pub(crate) fn export_videos_by(&self, pdf: Arc<crate::pdf::PdfService>, sheet_ids: Option<Vec<String>>, order: n0te_pdf::notebook::ExportOrder, path: String, videos: FfiVideoExport) -> R<u32> {
         // A copy of the index (the notebook stays free for the UI meanwhile).
         let nb = n0te_core::notebook::Notebook::load(0, &lock(&self.nb).snapshot()?)?;
         let id = nb.id();
@@ -903,7 +910,10 @@ impl NotebookHandle {
         n0te_core::store::write_atomic(std::path::Path::new(&path), &bytes)?;
         Ok(pages.len() as u32)
     }
+}
 
+#[uniffi::export]
+impl NotebookHandle {
     /// The bytes of the local video copies the pages `sheet_ids` (null: all) point at: what
     /// "Video als Anhang" adds to the PDF (0: none to attach).
     pub fn video_attach_bytes(&self, sheet_ids: Option<Vec<String>>) -> u64 {

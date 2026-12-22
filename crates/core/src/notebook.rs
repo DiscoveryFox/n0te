@@ -363,6 +363,9 @@ pub enum ExportOrder {
     Inline,
     /// All main sheets first, then the side sheets in their main sheets' order.
     SidesAtEnd,
+    /// Exactly as the selection lists them, each once (the order dragged by hand in "Seiten
+    /// teilen", `page_map`); without a selection as [`ExportOrder::Inline`].
+    AsListed,
 }
 
 impl Side {
@@ -1056,7 +1059,7 @@ impl Notebook {
                 let left = left.into_iter().rev().map(|s| s.sheet_id);
                 let right = right.into_iter().map(|s| s.sheet_id);
                 match order {
-                    ExportOrder::Inline => {
+                    ExportOrder::Inline | ExportOrder::AsListed => {
                         out.extend(left);
                         out.push(sheet_id);
                         out.extend(right);

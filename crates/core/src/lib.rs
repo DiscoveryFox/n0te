@@ -26,6 +26,8 @@ pub mod look;
 pub mod lookup;
 pub mod notebook;
 pub mod outline_drop;
+// 1.0: "Seiten teilen" as a map of the notebook.
+pub mod page_map;
 pub mod paper;
 pub mod panes;
 pub mod pens;

@@ -262,6 +262,11 @@ impl NotebookHandle {
 
     pub(crate) fn export_bytes(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, sides_at_end: bool) -> R<(Vec<u8>, u32)> {
         let order = if sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
+        self.export_bytes_by(pdf, sheet_ids, order)
+    }
+
+    /// [`NotebookHandle::export_bytes`] in any order (1.0: "Seiten teilen" as listed).
+    pub(crate) fn export_bytes_by(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, order: n0te_pdf::notebook::ExportOrder) -> R<(Vec<u8>, u32)> {
         let pages = {
             // A copy of the index: reading every sheet takes a while, and the notebook stays
             // free for the UI meanwhile (outline, saves) instead of waiting on its lock.
