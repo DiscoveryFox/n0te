@@ -125,6 +125,8 @@ class NotebookActivity : ComponentActivity() {
         const val EXTRA_SHEET = "sheet_id"
         /** Opened by the laptop's LIVE button (the device id). */
         const val EXTRA_LIVE = "live_device"
+        /** pkg G: what that page shows (x0, y0, x1, y1 in sheet points): Weitermachen, "Dort öffnen". */
+        const val EXTRA_VIEW = "sheet_view"
         /** Shared pictures/PDF (content URIs) to put in once the notebook is open. */
         const val EXTRA_SHARE = "shared_items"
         private val PAPERS = listOf(FfiBackground.BLANK to "Leer", FfiBackground.LINES to "Linien", FfiBackground.GRID to "Kästchen", FfiBackground.DOTS to "Punkte", FfiBackground.CORNELL to "Cornell")
@@ -523,6 +525,7 @@ class NotebookActivity : ComponentActivity() {
             active = panes.getOrNull(saved.active) ?: panes.first()
         } else {
             val first = Pane(id, intent.getStringExtra(EXTRA_SHEET), intent.getStringArrayListExtra(EXTRA_SHARE), intent.getStringExtra(EXTRA_LIVE), null)
+            first.startView = intent.getFloatArrayExtra(EXTRA_VIEW)
             addPane(first)
             mainPane = first
             active = first
@@ -533,6 +536,7 @@ class NotebookActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_SHEET)
         intent.removeExtra(EXTRA_SHARE)
         intent.removeExtra(EXTRA_LIVE)
+        intent.removeExtra(EXTRA_VIEW)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -603,6 +607,7 @@ class NotebookActivity : ComponentActivity() {
         seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
+        togetherHere(true)
         // Changed elsewhere while paused (nobody listened): read it now, not only at the next change.
         for (m in panes.mapNotNull { it.model }.distinct()) {
             val id = panes.first { it.model === m }.nbId
@@ -617,15 +622,55 @@ class NotebookActivity : ComponentActivity() {
         if (settingsOpen) {
             // Back from the settings: apply what changed.
             settingsOpen = false
-            keepToolsInBar()
-            Pencil.refresh()
-            // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
-            if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
-            panes.mapNotNull { it.model }.distinct().forEach { it.relayout() }
-            applyTools()
-            tick++
-            panes.forEach { it.view.invalidate() }
+            settingsTaken()
         }
+    }
+
+    /** Settings changed in Einstellungen, or on another device (pkg G): taken over here. */
+    private fun settingsTaken() {
+        keepToolsInBar()
+        Pencil.refresh()
+        // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
+        if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
+        panes.mapNotNull { it.model }.distinct().forEach { it.relayout() }
+        applyTools()
+        tick++
+        panes.forEach { it.view.invalidate() }
+    }
+
+    // --- pkg G: own devices working together (Together.kt) ------------------------------------
+
+    override fun onUserInteraction() { super.onUserInteraction(); Together.touched() }
+
+    /** In front ([on]): where this tablet is, places to show, settings and copies from other devices. */
+    private fun togetherHere(on: Boolean) {
+        Together.where = if (on) ({ mainPane?.place() }) else null
+        Together.showHere = if (on) ({ p -> showPlace(p) }) else null
+        Together.applied = if (on) ({ settingsTaken(); paperBeforeSettings = Settings.defaultPaper; web?.applyPrefs(webDarkNow(), Settings.webDesktop) }) else null
+        if (on && Together.missed && !settingsOpen) { Together.missed = false; Together.applied?.invoke() }
+        Together.writing = if (on) ({ panes.any { it.view.penBusy } }) else null
+        Together.pasted = if (on) ({ canPaste = N0te.clip != null }) else null
+    }
+
+    /** Shows a place of a notebook open here (or, with two panes, opens it in the main one). */
+    private fun showPlace(p: uniffi.n0te_ffi.FfiPlace): Boolean {
+        val open = panes.firstOrNull { it.nbId == p.notebook }
+        if (open != null) { showAlone(maxed?.let { open }); open.goTo(p.sheet, p.viewport.toFloatArray()); return true }
+        val m = mainPane?.takeIf { panes.size > 1 } ?: return false
+        replacePane(m, p.notebook, p.sheet.ifEmpty { null })
+        mainPane?.startView = p.viewport.toFloatArray()
+        showAlone(null)
+        return true
+    }
+
+    /** Two views together began or ended: following one way ends; the big page and the writing surface fold their outline. */
+    private var outlineWas = false
+    private fun pairChanged(now: Together.Pair?) {
+        if (now != null) { following = null; laptopFollows = false; panes.forEach { it.view.followDevice = it.ledBy } }
+        val p = panes.firstOrNull { it.nbId == now?.notebook } ?: mainPane ?: return
+        if (now != null && now.role != Together.MUTUAL) { outlineWas = outlineWas || p.sidebar; p.sidebar = false }
+        else if (outlineWas) { outlineWas = false; p.sidebar = true }
+        p.view.pushPresence()
     }
 
     /** A tool whose button was taken out of the bar isn't kept on: the pen instead. */
@@ -644,6 +689,7 @@ class NotebookActivity : ComponentActivity() {
             laptopFollows = false
         }
         SyncHub.unlisten(syncListener)
+        togetherHere(false)
         web?.pause()
         player?.pause() // pkg2 V
         // Away: no pictures of a shared page meanwhile (they come again with the newest).
@@ -2083,6 +2129,9 @@ class NotebookActivity : ComponentActivity() {
                     }
                 }
             }
+            // pkg G: Weitermachen, two views together, "Gilt auf 4 Geräten".
+            androidx.compose.runtime.LaunchedEffect(Together.pair) { pairChanged(Together.pair) }
+            TogetherLayer(Modifier.align(Alignment.BottomCenter).padding(bottom = if (panes.any { it.selection != null }) 98.dp else 18.dp), panes.map { it.nbId })
             // As a guest, a shared page that isn't beside the notebook: offered.
             if (seen == null) panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }?.let { e ->
                 SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)) { showShares(open = true) }
@@ -2341,6 +2390,75 @@ class NotebookActivity : ComponentActivity() {
     private inner class Pane(val nbId: String, var startSheet: String?, var shareItems: ArrayList<String>?, val liveDevice: String?, var startCamera: String?) : NotebookView.Listener {
         /** Names the pane in the cuts (more than two panes). */
         val key: Long = paneKeys++
+
+        /** pkg G: what [startSheet] shows at first (x0, y0, x1, y1). */
+        var startView: FloatArray? = null
+
+        /** Where this pane is, for the own devices. */
+        fun place(): uniffi.n0te_ffi.FfiPlace? {
+            val (sheet, v) = view.currentView() ?: return null
+            return uniffi.n0te_ffi.FfiPlace(nbId, title, sheet, currentPage.coerceAtLeast(0).toUInt(), v.toList(), view.scale, 0uL)
+        }
+
+        /** Shows [r] of page [sheet] (nothing known about it: the page as it opens). */
+        fun goTo(sheet: String, r: FloatArray?) {
+            if (sheet.isEmpty()) return
+            if (r == null || r.size < 4 || r[2] - r[0] <= 1f || !view.lookAt(sheet, android.graphics.RectF(r[0], r[1], r[2], r[3]))) view.showPage(sheet)
+        }
+
+        /** Where the pair's other view is ([v] of page [sheet]): this one goes along as its role says (core `pair_view`). */
+        private fun pairGo(role: Int, sheet: String, v: List<Float>) {
+            val p = model?.placed?.firstOrNull { it.sheetId == sheet } ?: return
+            val (mySheet, mine) = view.currentView() ?: return
+            if (view.penBusy || view.height == 0) return
+            uniffi.n0te_ffi.togetherPairView(role.toUByte(), mySheet, mine.toList(), sheet, v, p.rect.width(), p.rect.height(), view.width.toFloat() / view.height, view.handAt.toULong(), System.currentTimeMillis().toULong())
+                ?.let { view.followTo(sheet, android.graphics.RectF(it[0], it[1], it[2], it[3])) }
+        }
+
+        /** The pair's pen writes on page [sheet]: this big view shows it when it is out of sight. */
+        private fun pairInk(sheet: String, samples: ByteArray) {
+            if (samples.size < 16 || System.currentTimeMillis() - view.handAt < 1200) return
+            val p = model?.placed?.firstOrNull { it.sheetId == sheet } ?: return
+            val y = java.nio.ByteBuffer.wrap(samples).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat(samples.size - 12)
+            val mine = view.currentView()?.takeIf { it.first == sheet }?.second?.toList()
+            uniffi.n0te_ffi.togetherPairInk(mine, y, p.rect.width(), p.rect.height(), view.width.toFloat() / view.height.coerceAtLeast(1))
+                ?.let { view.followTo(sheet, android.graphics.RectF(it[0], it[1], it[2], it[3])) }
+        }
+
+        /** "Kopieren" / "Ausschneiden": into n0te's paste, and to the other devices (picture, words, ink). */
+        fun copySelected(cut: Boolean, then: () -> Unit) {
+            val sel = selection
+            val m = model
+            if (sel == null || m == null || !Together.sharesCopies()) return view.copySelection(cut, then)
+            var png: ByteArray? = null
+            var done = false
+            val words = ArrayList<String>()
+            // The words first (a cut takes the strokes away; all on the one I/O thread, in order).
+            sel.parts.forEach { p -> m.copiedText(p.sheetId, p.ids, null) { t -> if (t.isNotEmpty()) words += t } }
+            fun send() {
+                val c = N0te.clip
+                val bytes = png ?: return
+                if (!done || c == null) return
+                val ink = c.data.map { view.moved(it, -c.bounds.left, -c.bounds.top) }
+                Together.copied(bytes, words.joinToString("\n"), ink, c.bounds.width(), c.bounds.height())
+            }
+            view.selectionPng { b -> png = b ?: ByteArray(0); send() }
+            view.copySelection(cut) { done = true; then(); send() }
+        }
+
+        /** A cut-out was taken: to the other devices as a picture, with the words in it. */
+        private fun shareSnip() {
+            val img = N0te.clip?.image ?: return
+            val (sheet, r) = view.snipped ?: return
+            if (!Together.sharesCopies()) return
+            model?.copiedText(sheet, emptyList(), r) { text ->
+                N0te.aside("n0te-snip", {
+                    val out = java.io.ByteArrayOutputStream()
+                    android.graphics.BitmapFactory.decodeFile(N0te.library.blobPath(img.blob))?.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    out.toByteArray()
+                }) { res -> res.getOrNull()?.takeIf { it.isNotEmpty() }?.let { Together.copied(it, text, emptyList(), img.w, img.h) } }
+            }
+        }
 
         val view = NotebookView(this@NotebookActivity)
         val inkOverlay = InkOverlay(this@NotebookActivity)
@@ -2996,7 +3114,7 @@ class NotebookActivity : ComponentActivity() {
                 startCamera = null
                 view.post {
                     val at = startSheet?.also { startSheet = null }?.takeIf { sid -> m.placed.any { it.sheetId == sid } }
-                    if (at != null) view.showPage(at, animate = false)
+                    if (at != null) { view.showPage(at, animate = false); startView?.let { v -> startView = null; view.post { goTo(at, v) } } }
                     else if (last.isEmpty() || !view.restoreCamera(last)) {
                         if (Settings.pageScale != "width") m.placed.firstOrNull { it.side == 0 }?.let { view.showPage(it.sheetId, animate = false) }
                     }
@@ -3349,6 +3467,13 @@ class NotebookActivity : ComponentActivity() {
                 Text("Gerade nicht erreichbar", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                 return
             }
+            // pkg G: two views together with it: what they do, and apart again.
+            Together.pair?.takeIf { it.device == laptop.id }?.let { p ->
+                MenuSection("${laptop.name} · " + when (p.role) { Together.PEN -> "hier ist seine Schreibfläche"; Together.SCREEN -> "ist gerade dein Stift"; else -> "ihr folgt einander" })
+                MenuRow(Glyph.CLOSE, "Trennen", danger = true) { Together.endPair(tell = true); menu = null }
+                MenuSwitch(Glyph.PAGE, "Rahmen des Laptops", Settings.remoteFrame) { on -> Settings.set("remote_frame", on); view.invalidate(); tick++ }
+                return
+            }
             MenuSection("${laptop.name} · verbunden")
             MenuRow(Glyph.LAPTOP, "Am Laptop öffnen") {
                 SyncHub.requestOpen(laptop.id, id)
@@ -3380,6 +3505,9 @@ class NotebookActivity : ComponentActivity() {
                     flash("Der Laptop folgt dir")
                 }
             }
+            // pkg G: "Ein Heft, zwei Fenster" (whoever moves leads) and this tablet as the laptop's pen.
+            MenuRow(Glyph.SWAP, "Einander folgen") { Together.startPair(laptop.id, laptop.name, id, Together.MUTUAL); menu = null }
+            MenuRow(Glyph.PEN, "Als Stift für ${laptop.name}") { Together.startPair(laptop.id, laptop.name, id, Together.PEN); menu = null }
             MenuSwitch(Glyph.PAGE, "Rahmen des Laptops", Settings.remoteFrame) { on ->
                 Settings.set("remote_frame", on)
                 view.invalidate()
@@ -3553,6 +3681,7 @@ class NotebookActivity : ComponentActivity() {
             status = if (then != null) "Ausschnitt eingefügt" else "Ausschnitt kopiert · zum Einfügen den Finger auf die Stelle halten"
             N0te.main.removeCallbacks(clearStatus)
             N0te.main.postDelayed(clearStatus, 3500)
+            if (then == null) shareSnip()
             // A cut-out kept on the clipboard can be saved as a picture too (for 8 s).
             if (then == null) { snipBar = true; N0te.main.removeCallbacks(clearSnipBar); N0te.main.postDelayed(clearSnipBar, 8000) }
         }
@@ -3587,6 +3716,8 @@ class NotebookActivity : ComponentActivity() {
                     val v = e.viewport
                     if (v.size < 4) return
                     lastViews[e.device] = sheet to android.graphics.RectF(v[0], v[1], v[2], v[3])
+                    // pkg G: two views together.
+                    Together.pair?.takeIf { it.device == e.device && it.notebook == id && presenceOwner(id) === this }?.let { pairGo(it.role, sheet, v) }
                     // Guests' (and, as a guest, the owner's) frames only when wanted; everyone named.
                     val own = SyncHub.devices.any { it.id == e.device }
                     if (SyncHub.isGuest(e.device)) guestPages = guestPages + (e.device to sheet)
@@ -3597,7 +3728,10 @@ class NotebookActivity : ComponentActivity() {
                     val name = SyncHub.nameOf(e.device)
                     view.showRemote(e.device, NotebookView.RemoteView(name, sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]), e.laser?.takeIf { it.size >= 2 }?.let { android.graphics.PointF(it[0], it[1]) }, own))
                 }
-                is uniffi.n0te_ffi.FfiSyncEvent.LiveStroke -> if (e.notebook == id) view.remoteSamples(e.device, e.stroke.toLong(), e.sheet, e.brush, e.samples, e.done)
+                is uniffi.n0te_ffi.FfiSyncEvent.LiveStroke -> if (e.notebook == id) {
+                    view.remoteSamples(e.device, e.stroke.toLong(), e.sheet, e.brush, e.samples, e.done)
+                    if (Together.pair?.let { it.role == Together.SCREEN && it.device == e.device && it.notebook == id } == true && presenceOwner(id) === this) pairInk(e.sheet, e.samples)
+                }
                 is uniffi.n0te_ffi.FfiSyncEvent.RoleChanged -> if (e.notebook == id) {
                     applyReadOnly()
                     if (leads) flash(if (e.write) "Du darfst jetzt mitschreiben" else "Ab jetzt nur noch lesen")
@@ -3630,7 +3764,7 @@ class NotebookActivity : ComponentActivity() {
                 // Pointers: own devices', the owner's and guests' (each in its colour).
                 is uniffi.n0te_ffi.FfiSyncEvent.LiveCancel -> if (e.notebook == id) view.remoteCancel(e.device, e.stroke.toLong())
                 is uniffi.n0te_ffi.FfiSyncEvent.Laser -> if (e.notebook == id) view.remoteLaser(e.who, e.sheet, e.samples.toFloatArray(), e.down, e.guest)
-                is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest -> {
+                is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest -> if (Together.pair?.device != e.device) {
                     following = if (e.on) e.device else null
                     view.followDevice = ledBy ?: following
                     // The laptop leads now: it stopped following this view when it asked.
@@ -6681,8 +6815,8 @@ class NotebookActivity : ComponentActivity() {
                 Tools.inks.forEach { c -> Box(Modifier.size(22.dp).clip(CircleShape).background(Color(c)).clickable { view.recolorSelection(c) }) }
                 Divider()
                 // Copied: the bar closes; pasting is a finger held on the spot (hold menu).
-                LabeledBtn(Glyph.COPY, "Kopieren") { view.copySelection(cut = false) { canPaste = true; view.clearSelection(); flash("Kopiert · zum Einfügen den Finger auf die Stelle halten") } }
-                LabeledBtn(Glyph.CUT, "Ausschneiden") { view.copySelection(cut = true) { canPaste = true; flash("Ausgeschnitten · zum Einfügen den Finger auf die Stelle halten") } }
+                LabeledBtn(Glyph.COPY, "Kopieren") { copySelected(cut = false) { canPaste = true; view.clearSelection(); flash("Kopiert · zum Einfügen den Finger auf die Stelle halten") } }
+                LabeledBtn(Glyph.CUT, "Ausschneiden") { copySelected(cut = true) { canPaste = true; flash("Ausgeschnitten · zum Einfügen den Finger auf die Stelle halten") } }
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                 // The selection's area as a picture: Bilder/n0te, then the share sheet.
                 LabeledBtn(Glyph.PICTURE, "Als Bild") { view.pictureOfSelection { bmp -> if (bmp == null) flash("Hier ist nichts für ein Bild") else savePicture({ SavePicture.png(bmp) }, "image/png") } }

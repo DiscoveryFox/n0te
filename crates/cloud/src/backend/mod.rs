@@ -343,23 +343,9 @@ impl Backend for Folder {
     }
 }
 
-#[cfg(unix)]
 fn free_space(p: &std::path::Path) -> Option<Quota> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
-    // SAFETY: statvfs fills the struct we pass; the path is a valid C string.
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return None;
-    }
-    let total = s.f_blocks as u64 * s.f_frsize as u64;
-    let free = s.f_bavail as u64 * s.f_frsize as u64;
+    let (total, free) = n0te_platform::paths::disk_space(p)?;
     Some(Quota { used: total.saturating_sub(free), total })
-}
-
-#[cfg(not(unix))]
-fn free_space(_p: &std::path::Path) -> Option<Quota> {
-    None
 }
 
 #[cfg(test)]

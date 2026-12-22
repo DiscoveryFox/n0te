@@ -2834,3 +2834,42 @@ fn rows_too_wide_slide_sideways_when_chosen() {
     assert!((w.center_y() - pen.center_y()).abs() < 4.0, "one row that slides: {pen:?} {w:?}");
     assert!(open(&h).camera.origin.y < flowing_top - 20.0, "the pages higher up");
 }
+
+/// pkg G on n0te Tablet: as the laptop's writing surface it keeps its own zoom and turns the
+/// page with the big screen; the pen on the chip taps it instead of writing.
+#[test]
+fn the_laptops_writing_surface_turns_the_page_with_it() {
+    use n0te_core::together::Role;
+    use n0te_desktop::live::{Device, LiveEvent};
+    let mut h = opened("schreibflaeche");
+    h.app.devices = vec![Device { id: "lap".into(), name: "Laptop".into(), online: true }];
+    let (nb, first, _) = first_page(&h, 0.5, 0.5);
+    let other = open(&h).pages.pages.iter().filter(|p| p.placed.side == 0 && !p.placed.is_board()).map(|p| p.placed.sheet_id.clone()).find(|s| *s != first).expect("a second page");
+    h.message(Message::Live(LiveEvent::Together { device: "lap".into(), notebook: nb.clone(), mode: Role::Screen.mode(), on: true }));
+    h.frame();
+    assert_eq!(h.app.together.pair.as_ref().map(|p| p.role), Some(Role::Pen));
+    assert!(!open(&h).sidebar, "the page has the room");
+    let label = h.find("Trennen").or_else(|| h.find(n0te_desktop::theme::cased("Trennen").as_str())).expect("the pair's chip");
+    let chips = n0te_desktop::together::rects(&h.app, Size::new(1400.0, 900.0));
+    assert!(chips.iter().any(|r| r.contains(label.center())), "the pen's taps count there: {chips:?}");
+    h.screenshot(shots().join("schreibflaeche.png"));
+    let zoom = open(&h).camera.zoom;
+    // Its page, scrolled: this one stays. Another page: along, at this one's own zoom.
+    let there = |sheet: &str, y: f32| LiveEvent::Presence { device: "lap".into(), notebook: nb.clone(), sheet: Some(sheet.into()), viewport: [0.0, y, 595.0, y + 370.0], zoom: 2.0, laser: None };
+    h.message(Message::Live(there(&first, 300.0)));
+    assert!(h.app.follow_anim.is_none(), "the big screen scrolled on the same page");
+    h.message(Message::Live(there(&other, 0.0)));
+    for _ in 0..200 {
+        if h.app.follow_anim.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        h.message(Message::Glide(std::time::Instant::now()));
+    }
+    h.frame();
+    let o = open(&h);
+    let v = o.camera.view_rect();
+    let on = o.pages.sheet_at((v.x0 + v.x1) / 2.0, (v.y0 + v.y1) / 2.0).map(|p| p.sheet_id.clone());
+    assert_eq!(on.as_deref(), Some(other.as_str()));
+    assert!((o.camera.zoom - zoom).abs() < 0.02, "its own zoom: {zoom} → {}", o.camera.zoom);
+}
