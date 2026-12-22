@@ -79,7 +79,7 @@ fn the_library_and_its_dialogs_speak_english() {
     // Joining with an invite.
     h.message(Message::StartJoin);
     h.frame();
-    assert_shows(&mut h, &["Open an invite", "Join"]);
+    assert_shows(&mut h, &["Invite", "Paste a link"]);
     h.message(Message::CancelJoin);
     // The shortcuts.
     h.message(Message::ShowHelp(true));

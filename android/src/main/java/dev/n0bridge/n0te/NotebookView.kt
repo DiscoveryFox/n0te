@@ -96,6 +96,8 @@ class NotebookView(context: Context) : View(context) {
          * to be pasted, so the hold didn't pick it up).
          */
         fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {}
+        /** 1.0 (pkg M): the finger (or pen) that opened the hold menu moved on to screen (x, y), or lifted there ([up]): the ring picks by it. */
+        fun onHoldDrag(x: Float, y: Float, up: Boolean) {}
         /** A link to page [sheetId] of this notebook was followed: true if the pane opened it (beside); else the view jumps there. */
         fun onPageLink(sheetId: String): Boolean = false
         /** A web link was followed: true if the pane shows it beside (in n0te); else the browser opens it. */
@@ -1458,8 +1460,39 @@ class NotebookView(context: Context) : View(context) {
         // the finger carries it on. On an empty spot: the menu (paste here, text here, …).
         // Something copied waiting to be pasted: the menu also on something (pasting onto
         // writing used to pick the writing up instead), with "Auswählen" in it.
-        if (N0te.pasteWaiting() && holdPick(f.x, f.y) != null) listener?.onFingerHold(f.x, f.y, onSomething = true)
-        else if (!holdSelect(f)) listener?.onFingerHold(f.x, f.y, onSomething = false)
+        if (N0te.pasteWaiting() && holdPick(f.x, f.y) != null) { holdFinger = f.id; listener?.onFingerHold(f.x, f.y, onSomething = true) }
+        else if (!holdSelect(f)) { holdFinger = f.id; listener?.onFingerHold(f.x, f.y, onSomething = false) }
+    }
+
+    /** 1.0 (pkg M): the pointer that opened the hold menu (its moves go to [Listener.onHoldDrag]), or -1. */
+    private var holdFinger = -1
+
+    /** Tells the hold menu where its finger is now; never takes the event (the view's own handling goes on). */
+    private fun reportHoldDrag(ev: MotionEvent) {
+        val i = ev.findPointerIndex(holdFinger)
+        if (i < 0) { holdFinger = -1; return }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> listener?.onHoldDrag(ev.getX(i), ev.getY(i), up = false)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (ev.getPointerId(ev.actionIndex) == holdFinger) {
+                listener?.onHoldDrag(ev.getX(i), ev.getY(i), up = true)
+                holdFinger = -1
+            }
+            MotionEvent.ACTION_CANCEL -> holdFinger = -1
+        }
+    }
+
+    /** 1.0 (pkg M, "Auch mit dem Stift halten"): the pen resting where it came down opens the hold menu. */
+    private var penHoldId = -1
+    private var penHoldX = 0f
+    private var penHoldY = 0f
+    private val penHold = Runnable {
+        if (penHoldId == -1 || penId != penHoldId || action != Action.INK) return@Runnable
+        val (x, y) = penHoldX to penHoldY
+        cancelInk()
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        holdFinger = penHoldId
+        penHoldId = -1
+        listener?.onFingerHold(x, y, onSomething = false)
     }
 
     /** What a held finger picks up: [strokes] (a word, or a straight line on its own), [image] (a picture, a graph) or [text] (a typed text box) on [p]. */
@@ -4195,6 +4228,7 @@ class NotebookView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (holdFinger != -1) reportHoldDrag(ev)
         if (graphTouch(ev)) return true
         if (interactiveTouch(ev)) return true
         if (webTouch(ev)) return true
@@ -4237,6 +4271,11 @@ class NotebookView(context: Context) : View(context) {
             val erasing = tool == Tool.ERASER || act == "erase"
             if (!erasing) lendFor(act)?.takeIf { it != tool }?.let { lend -> lentFrom = tool; tool = lend }
             beginAction(id, stylus = true, ev.getX(idx), ev.getY(idx), ev.getPressure(idx), now, erasing)
+            removeCallbacks(penHold)
+            if (Settings.holdPen && action == Action.INK && lentFrom == null) {
+                penHoldId = id; penHoldX = ev.getX(idx); penHoldY = ev.getY(idx)
+                postDelayed(penHold, HOLD_MS + 300)
+            }
             return
         }
         if (loupeOpen && !penNear(now) && !isPalm(ev, idx) && (padGrip().contains(ev.getX(idx), ev.getY(idx)) || padSizer().contains(ev.getX(idx), ev.getY(idx))) &&
@@ -4536,6 +4575,9 @@ class NotebookView(context: Context) : View(context) {
     private fun move(ev: MotionEvent) {
         val now = ev.eventTime
         velocity?.addMovement(ev)
+        if (penHoldId != -1) ev.findPointerIndex(penHoldId).takeIf { it >= 0 }?.let { i ->
+            if (hypot(ev.getX(i) - penHoldX, ev.getY(i) - penHoldY) >= touchSlop) { removeCallbacks(penHold); penHoldId = -1 }
+        }
         // The active action's pointer.
         if (action != Action.NONE && actionId != -1) {
             val idx = ev.findPointerIndex(actionId)
@@ -4809,6 +4851,7 @@ class NotebookView(context: Context) : View(context) {
             endAction(now, commit = !canceled || actionStylus)
         }
         if (id == penId) {
+            if (penHoldId == id) { removeCallbacks(penHold); penHoldId = -1 }
             penId = -1
             videoHooks?.penUp()
             penUpAt = SystemClock.uptimeMillis()

@@ -15,6 +15,9 @@ pub mod dialogs;
 pub mod editor;
 pub mod formula_ui;
 pub mod gestures;
+// 1.0 pkg M: guests and invite menus, the join dialog; the hold menu (card, bar, ring).
+pub mod guests;
+pub mod hold;
 pub mod handover;
 pub mod i18n;
 pub mod importer;

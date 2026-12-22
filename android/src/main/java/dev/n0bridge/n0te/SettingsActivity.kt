@@ -164,6 +164,8 @@ class SettingsActivity : ComponentActivity() {
                             Card("Sprung aus der Gliederung", "Weit herausgezoomt zoomt ein Tippen auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt den Bildschirm). Das Beispiel zeigt es.") {
                                 JumpZoomSetting()
                             }
+                            // 1.0 (pkg M): the hold menu; package E moves it to Finger & Gesten.
+                            Card("Finger halten", "Ausprobieren geht direkt auf der Vorschau", boxed = false) { HoldSettings() }
                             Card("Bilder einer Seite") {
                                 Toggle("snip_paper", "Ausschnitt mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)", Settings.snipPaper)
                                 Toggle("picture_paper", "„Als Bild“ mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl", Settings.picturePaper)

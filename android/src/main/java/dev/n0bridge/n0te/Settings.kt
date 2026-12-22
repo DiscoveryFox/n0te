@@ -56,6 +56,11 @@ object Settings {
     val decorShow get() = b("decor_show", true)
     /** Decorations move (snow falls, stars twinkle); off: they hold still. */
     val decorMotion get() = b("decor_motion", true)
+    // 1.0 (pkg M): the hold menu (core `hold`): "card", "bar" or "ring"; the tiles in their order
+    // ("": the standard eight); the pen held still opens it too.
+    val holdMenu get() = str("hold_menu", "card")
+    val holdTiles get() = str("hold_tiles", "")
+    val holdPen get() = b("hold_pen", false)
     fun set(key: String, v: Boolean) { p?.edit()?.putBoolean(key, v)?.apply() }
     fun set(key: String, v: Float) { p?.edit()?.putFloat(key, v)?.apply() }
     fun set(key: String, v: String) { p?.edit()?.putString(key, v)?.apply() }
