@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -139,7 +138,8 @@ class FriendsActivity : ComponentActivity() {
         setContent {
             N0teType {
                 BackHandler { nav.back() }
-                Box(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding().imePadding()) { FriendsFrame(nav, host) }
+                Backdrop()
+                Box(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding().imePadding()) { FriendsFrame(nav, host) }
             }
         }
     }

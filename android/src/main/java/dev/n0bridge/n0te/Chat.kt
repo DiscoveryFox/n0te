@@ -81,7 +81,7 @@ fun rememberPicture(bytes: ByteArray?, path: String = "", px: Int = 900): ImageB
 
 /** The shape of a message: the design's corners, the sender's lower one small. */
 private fun bubble(mine: Boolean, last: Boolean): androidx.compose.ui.graphics.Shape {
-    val r = when (Ui.look.corner) { "square" -> 0f; "cut" -> return Rows.shape(8f); else -> 18f }
+    val r = when (Ui.look.corner) { "square" -> 0f; "cut", "hand" -> return Chrome.shape(if (Ui.look.corner == "cut") 8f else 16f, if (mine) 7u else 11u); else -> 18f }
     val small = if (last) minOf(r, 5f) else r
     return if (mine) RoundedCornerShape(r.dp, r.dp, small.dp, r.dp) else RoundedCornerShape(r.dp, r.dp, r.dp, small.dp)
 }
