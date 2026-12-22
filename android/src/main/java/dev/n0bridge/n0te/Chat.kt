@@ -261,7 +261,7 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
                     }
                 }
             }
-            if (menu) UnderMenu({ menu = false }) {
+            if (menu) UnderMenu({ menu = false }, fromStart = !m.mine) {
                 if (!m.deleted) {
                     MenuRow(Glyph.RETURN, "Antworten") { menu = false; talk.editing = null; talk.reply = m }
                     val text = FriendsLogic.text(m)
@@ -286,11 +286,12 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
 
 /** A card inside a conversation: a picture or glyph at the left, two lines, then its buttons. */
 @Composable
-private fun ThingCard(lead: @Composable () -> Unit, title: String, sub: String, onClick: (() -> Unit)? = null, more: (@Composable () -> Unit)? = null) =
+private fun ThingCard(lead: @Composable () -> Unit, title: String, sub: String, onClick: (() -> Unit)? = null, top: (@Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit)? = null, more: (@Composable () -> Unit)? = null) =
     Column(Modifier.widthIn(min = 220.dp).settingsBox().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(11.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        top?.invoke(this)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             lead()
-            Column(Modifier.weight(1f, fill = false).padding(start = 12.dp)) {
+            Column(Modifier.weight(1f, fill = false)) {
                 Text(title, color = Ui.Chalk, fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (sub.isNotEmpty()) Text(sub, color = Ui.Muted, fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -310,10 +311,10 @@ private fun PartView(m: FriendMessage, p: FriendPart, host: FriendsHost, shape: 
         is FriendPart.Place -> {
             val pic = rememberPicture(p.picture.takeIf { it.isNotEmpty() })
             val spot = p.at.size >= 2
-            ThingCard({
-                if (pic != null) Image(pic, null, Modifier.width(if (spot) 96.dp else 58.dp).heightIn(max = 78.dp).clip(Rows.shape(6f)).background(Color.White), contentScale = ContentScale.Fit)
-                else GlyphIcon(Glyph.PAGE, Ui.Muted, 26.dp)
-            }, listOf(p.title, p.label).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { "Seite" }, if (p.here) "Antippen springt hin" else "Diese Seite hast du hier nicht",
+            ThingCard({ if (pic == null) GlyphIcon(Glyph.PAGE, Ui.Muted, 26.dp) }, top = {
+                // Large enough to see which page it is; a cutting as wide as the card.
+                if (pic != null) Image(pic, null, Modifier.align(Alignment.CenterHorizontally).then(if (spot) Modifier.width(260.dp).heightIn(max = 200.dp) else Modifier.heightIn(max = 190.dp).widthIn(max = 260.dp)).clip(Rows.shape(6f)).background(Color.White), contentScale = ContentScale.Fit)
+            }, title = listOf(p.title, p.label).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { "Seite" }, sub = if (p.here) "Antippen springt hin" else "Diese Seite hast du hier nicht",
                 onClick = { if (!p.here) { if (p.picture.isNotEmpty()) enlarge(p) } else if (!host.openNotebook(p.notebook, p.sheet, p.at)) Friends.toast("Die Stelle gibt es nicht mehr") })
         }
         is FriendPart.File -> FileCard(m, p, host)
@@ -457,7 +458,7 @@ private fun Composer(host: FriendsHost, talk: Friends.Talk, title: String) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (editing == null) Box {
                 RoundBtn(Glyph.PLUS, "Schicken", size = 42.dp) { plus = true }
-                if (plus) UnderMenu({ plus = false }) { PlusMenu(host, talk, { plus = false }) { asBook = true } }
+                if (plus) UnderMenu({ plus = false }, fromStart = true) { PlusMenu(host, talk, { plus = false }) { asBook = true } }
             }
             LinesField(talk.draft, "Nachricht", Modifier.weight(1f)) { talk.draft = it.take(20_000); if (it.isNotBlank()) wrote() }
             if (editing == null) {

@@ -52,6 +52,8 @@ import uniffi.n0te_ffi.FriendsOverview
 sealed interface FriendsPage {
     data object Home : FriendsPage
     data object Add : FriendsPage
+    /** The four words once more with somebody who is a friend already. */
+    data class Again(val person: String) : FriendsPage
     data class Compare(val person: String) : FriendsPage
     data class Talk(val chat: String) : FriendsPage
     data class About(val person: String) : FriendsPage
@@ -165,8 +167,8 @@ fun RoundBtn(g: Glyph, label: String, accent: Boolean = false, on: Boolean = fal
 
 /** A small menu under its button. */
 @Composable
-fun UnderMenu(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) =
-    Popup(popupPositionProvider = remember { UnderEnd(6) }, onDismissRequest = close, properties = PopupProperties(focusable = true)) { MenuPanel(content = content) }
+fun UnderMenu(close: () -> Unit, fromStart: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    Popup(popupPositionProvider = remember(fromStart) { if (fromStart) UnderStart(6) else UnderEnd(6) }, onDismissRequest = close, properties = PopupProperties(focusable = true)) { MenuPanel(content = content) }
 
 /** Closes the conversation beside a notebook (its head shows a ✕); null on a screen of its own. */
 val LocalFriendsClose = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
@@ -255,11 +257,13 @@ fun FriendsFrame(nav: FriendsNav, host: FriendsHost, wide: Boolean = true) {
                 Plain(if (SyncHub.engine == null) (SyncHub.startError ?: "n0te startet …") else "…", Modifier.align(Alignment.Center).padding(24.dp), muted = true, align = TextAlign.Center)
             }
             !o.ready -> StartPage(nav, o)
+            // Nobody there yet: one page in the middle, not a list beside nothing.
+            two && FriendsLogic.empty(o) -> Page(nav, host, o, two = false)
             two -> Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(if (all >= 1100.dp) 360.dp else 300.dp).fillMaxHeight()) { HomePage(nav, host, o, nav.now) }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Ui.Border))
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    if (nav.now == FriendsPage.Home) Plain(if (FriendsLogic.empty(o)) "" else "Wähle ein Gespräch.", Modifier.align(Alignment.Center).padding(24.dp), muted = true, align = TextAlign.Center)
+                    if (nav.now == FriendsPage.Home) Plain("Wähle ein Gespräch.", Modifier.align(Alignment.Center).padding(24.dp), muted = true, align = TextAlign.Center)
                     else Page(nav, host, o, two = true)
                 }
             }
@@ -275,6 +279,7 @@ private fun Page(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, two: Bo
         when (val p = nav.now) {
             FriendsPage.Home -> HomePage(nav, host, o, null)
             FriendsPage.Add -> AddPage(nav, host, o)
+            is FriendsPage.Again -> AddPage(nav, host, o, again = o.friends.firstOrNull { it.person == p.person }?.name)
             is FriendsPage.Compare -> ComparePage(nav, o, p.person)
             is FriendsPage.Talk -> TalkPage(nav, host, o, p.chat, two)
             is FriendsPage.About -> AboutPage(nav, host, o, p.person)

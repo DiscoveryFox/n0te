@@ -186,6 +186,8 @@ fun SharePicker(
     pick: SharePick,
     upload: Boolean,
     laptop: Boolean,
+    /** For a conversation with friends (an [upload] too). */
+    friends: Boolean = false,
     picture: @Composable (sheetId: String, px: Int, key: String) -> ImageBitmap?,
     onShare: (order: List<String>, toLaptop: Boolean) -> Unit,
     onClose: () -> Unit,
@@ -202,7 +204,7 @@ fun SharePicker(
                 val wide = maxWidth >= 760.dp
                 val sheetH = (maxHeight * 0.45f).coerceIn(200.dp, 300.dp)
                 Column(Modifier.fillMaxSize().panel()) {
-                    TopBar(pick, upload, picked, repick, onClose, wide)
+                    TopBar(pick, upload, friends, picked, repick, onClose, wide)
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
                     val pane: @Composable (Modifier) -> Unit = { m ->
                         if (asList) PageList(pick, picked, order, toggle, m) else PageMapPane(pick, picked, order, toggle, picture, m)
@@ -216,7 +218,7 @@ fun SharePicker(
                             Settings.set("export_sides_at_end", on)
                             // The order as the notebook has it then (a hand-made one starts over).
                             order = pick.map.order(picked, on)
-                        }, upload, laptop, narrow, m, onShare)
+                        }, upload, laptop, friends, narrow, m, onShare)
                     }
                     if (wide) Row(Modifier.weight(1f)) {
                         Box(Modifier.weight(1f).fillMaxHeight()) { pane(Modifier.fillMaxSize()) }
@@ -235,7 +237,7 @@ fun SharePicker(
 
 /** "seiten teilen", the presets as chips (the chosen one filled), ✕; narrow: the chips in a row under the title. */
 @Composable
-private fun TopBar(pick: SharePick, upload: Boolean, picked: List<String>, repick: (List<String>) -> Unit, onClose: () -> Unit, wide: Boolean) {
+private fun TopBar(pick: SharePick, upload: Boolean, friends: Boolean, picked: List<String>, repick: (List<String>) -> Unit, onClose: () -> Unit, wide: Boolean) {
     val chips = @Composable { m: Modifier ->
         Row(m.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val now = picked.toSet()
@@ -251,7 +253,7 @@ private fun TopBar(pick: SharePick, upload: Boolean, picked: List<String>, repic
             GlyphIcon(Glyph.CLOSE, Ui.Muted, 18.dp)
         }
     }
-    val title = if (upload) "Seiten für die Webseite" else "Seiten teilen"
+    val title = if (friends) "Seiten auswählen" else if (upload) "Seiten für die Webseite" else "Seiten teilen"
     if (wide) Row(Modifier.fillMaxWidth().height(62.dp).padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Heading(title, 21.sp, Modifier.weight(1f).padding(end = 8.dp), oneLine = true)
         chips(Modifier)
@@ -650,7 +652,7 @@ private fun PageList(pick: SharePick, picked: List<String>, order: List<String>,
 private fun OrderPanel(
     pick: SharePick, order: List<String>, setOrder: (List<String>) -> Unit, picture: @Composable (String, Int) -> ImageBitmap?,
     sidesAtEnd: Boolean, setSides: (Boolean) -> Unit,
-    upload: Boolean, laptop: Boolean, narrow: Boolean, modifier: Modifier, onShare: (List<String>, Boolean) -> Unit,
+    upload: Boolean, laptop: Boolean, friends: Boolean, narrow: Boolean, modifier: Modifier, onShare: (List<String>, Boolean) -> Unit,
 ) {
     val n = order.size
     val formats = SharePicks.showFormats(order, pick.tiles)
@@ -708,7 +710,7 @@ private fun OrderPanel(
         val buttons = @Composable {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (laptop && !upload) IconBtn(Glyph.LAPTOP, "Laptop", primary = false, enabled = n > 0) { onShare(order, true) }
-                IconBtn(if (upload) Glyph.SEND else Glyph.SHARE, if (upload) "An die Seite geben" else SharePicks.shareLabel(n, Ui.word("share", "Teilen")), primary = true, enabled = n > 0) { onShare(order, false) }
+                IconBtn(if (upload) Glyph.SEND else Glyph.SHARE, if (friends) (if (n == 0) "Anhängen" else "$n anhängen") else if (upload) "An die Seite geben" else SharePicks.shareLabel(n, Ui.word("share", "Teilen")), primary = true, enabled = n > 0) { onShare(order, false) }
             }
         }
         if (narrow) {

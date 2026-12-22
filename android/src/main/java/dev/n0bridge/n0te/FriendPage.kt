@@ -52,7 +52,7 @@ private fun Deed(g: Glyph, label: String, enabled: Boolean = true, on: Boolean =
 fun DoubtCard(f: FriendInfo, nav: FriendsNav) {
     val id = FriendsLogic.doubt(f) ?: return
     val w = remember(id, f.name) { Friends.words.doubt(id, f.name) }
-    NoticeCard(w.first, w.second, warn = true) { Btn("Wörter vergleichen", BtnKind.PRIMARY) { nav.go(FriendsPage.Add) } }
+    NoticeCard(w.first, w.second, warn = true) { Btn("Wörter vergleichen", BtnKind.PRIMARY) { nav.go(FriendsPage.Again(f.person)) } }
 }
 
 /** "Über Lea". */
@@ -66,7 +66,8 @@ fun AboutPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, person: St
     FriendsColumn("Über ${f.name}", { nav.back() }) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Face(f.name, f.colour.toInt(), 88.dp, online = f.online, ground = Ui.Black)
-            Heading(f.name, 24.sp, oneLine = true)
+            // A name stays as it is written (some designs set titles in small letters).
+            Text(f.name, color = Ui.Chalk, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Plain(FriendsLogic.presence(f, now), size = 14f, muted = true)
         }
         DoubtCard(f, nav)
@@ -103,7 +104,7 @@ fun AboutPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, person: St
         SettingCard("", rows = listOfNotNull(
             { SettingRow("Was ${f.name} darf", onPick = { nav.go(FriendsPage.May(person)) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } },
             { SettingRow("Verbindung") { Text(FriendsLogic.line(f.line), color = Ui.Muted, fontSize = 14.sp, maxLines = 1) } },
-            { SettingRow("Wörter noch einmal vergleichen", onPick = { nav.go(FriendsPage.Add) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } },
+            { SettingRow("Wörter noch einmal vergleichen", onPick = { nav.go(FriendsPage.Again(person)) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } },
         ))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (f.blocked) Btn("Aufheben", BtnKind.SECONDARY) { Friends.call({ it.friendsBlock(person, false) }) { Friends.refresh() } }
@@ -116,11 +117,11 @@ fun AboutPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, person: St
             Btn("Abbrechen", BtnKind.QUIET) { ask = "" }
             Btn("Blockieren", BtnKind.PRIMARY) { ask = ""; Friends.call({ it.friendsBlock(person, true) }) { Friends.refresh() } }
         }
-        "remove" -> AskDialog("${f.name} entfernen?", "Gespräch auch löschen?", { ask = "" }) {
+        "remove" -> AskDialog("${f.name} entfernen?", "Euer Gespräch kann hier bleiben oder gleich mit gelöscht werden.", { ask = "" }) {
             fun remove(all: Boolean) { ask = ""; Friends.call({ it.friendsRemove(person, all) }) { Friends.refresh(); nav.open(FriendsPage.Home) } }
             Btn("Abbrechen", BtnKind.QUIET) { ask = "" }
-            Btn("Mit Gespräch löschen", BtnKind.DANGER) { remove(true) }
-            Btn("Behalten", BtnKind.PRIMARY) { remove(false) }
+            Btn("Mit Gespräch", BtnKind.DANGER) { remove(true) }
+            Btn("Nur entfernen", BtnKind.PRIMARY) { remove(false) }
         }
     }
 }

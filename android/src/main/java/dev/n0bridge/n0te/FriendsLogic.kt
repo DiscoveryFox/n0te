@@ -407,6 +407,24 @@ object FriendsLogic {
         return (x ?: (w - NOTE_W - 14f)).coerceIn(0f, maxOf(0f, w - NOTE_W)) to (y ?: (14f + (k * (NOTE_H + 12f)) % free)).coerceIn(0f, maxOf(0f, h - NOTE_H))
     }
 
+    /** Where a page's notes lie ([ats]: their spots, the oldest first): none hides another, a later one at the same spot hangs a line lower. */
+    fun notePlaces(ats: List<List<Float>>, w: Float, h: Float): List<Pair<Float, Float>> {
+        val out = ArrayList<Pair<Float, Float>>()
+        ats.forEachIndexed { k, at ->
+            val first = notePlace(at, w, h, k)
+            var p = first
+            var n = 0
+            while (n < 60 && out.any { kotlin.math.abs(it.first - p.first) < 24f && kotlin.math.abs(it.second - p.second) < 30f }) {
+                n++
+                val y = p.second + 32f
+                // At the foot of the page the next pile begins, a bit to the left.
+                p = if (h > 0f && y > h - NOTE_H) (if (p.first >= 44f) p.first - 44f else maxOf(0f, w - NOTE_W)) to maxOf(0f, first.second - 32f * (n % 7)) else p.first to y
+            }
+            out += p
+        }
+        return out
+    }
+
     /** A note leans a little, each its own way, always the same (degrees). */
     fun lean(id: String): Float = ((id.hashCode() and 0xFF) / 255f - 0.5f) * 5f
 

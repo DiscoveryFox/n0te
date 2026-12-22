@@ -325,10 +325,11 @@ class LibraryActivity : ComponentActivity() {
         if (uri.scheme == "content" || uri.scheme == "file") importFile(uri, pdfToo = false)
     }
 
-    /** A tapped n0te://invite/… link: the join dialog with it filled in. */
+    /** A tapped n0te://invite/… link: the join dialog with it filled in; n0te://friend/…: "Freund hinzufügen" with it read. */
     private fun inviteFrom(i: Intent?) {
         if (i?.action != Intent.ACTION_VIEW) return
         LibraryOrg.inviteIn(i.dataString)?.let { joining = it }
+        FriendsLink.find(i.dataString)?.let { FriendsLink.given = it; startActivity(Intent(this, FriendsActivity::class.java).putExtra(FriendsActivity.EXTRA_PAGE, "add")) }
     }
 
     /** "Einladung": an invite link in the clipboard is filled in already. */

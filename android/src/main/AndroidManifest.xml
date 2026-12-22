@@ -50,6 +50,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="n0te" android:host="invite" />
+                <data android:scheme="n0te" android:host="friend" />
             </intent-filter>
             <!-- Their web form (https://discoveryfox.github.io/n0te/j#…): Android offers n0te for it. -->
             <intent-filter>

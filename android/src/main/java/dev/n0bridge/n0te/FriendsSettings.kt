@@ -23,6 +23,13 @@ import androidx.compose.ui.unit.sp
 import uniffi.n0te_ffi.FriendsOverview
 import uniffi.n0te_ffi.FriendsSettings
 
+/** A row's glyph, as in the other cards. */
+private fun glyphOf(id: String) = when (id) {
+    "on" -> Glyph.SYNCED; "online" -> Glyph.EYE; "read_marks" -> Glyph.CHECK; "relays" -> Glyph.GLOBE
+    "drive" -> Glyph.CLOUD; "carry" -> Glyph.SWAP; "carriers" -> Glyph.GROUP; else -> Glyph.BELL
+}
+private fun lead(g: Glyph): @Composable () -> Unit = { GlyphIcon(g, Ui.Muted, 20.dp) }
+
 private fun switchOf(s: FriendsSettings, id: String) = when (id) {
     "on" -> s.on; "online" -> s.online; "read_marks" -> s.readMarks; "relays" -> s.relays
     "drive" -> s.drive; "carry" -> s.carry; "carriers" -> s.carriers; "instant" -> s.instant; else -> false
@@ -40,18 +47,20 @@ fun FriendsBlock(a: SettingsActivity) {
     fun open(page: String = "") = a.startActivity(Intent(a, FriendsActivity::class.java).putExtra(FriendsActivity.EXTRA_PAGE, page))
     val n = o?.friends?.count { !it.blocked } ?: 0
     val rows = ArrayList<@Composable () -> Unit>()
-    rows += { SettingRow(Ui.word("friends", "Freunde"), onPick = { open() }) { RowNext(if (n == 0) "Noch keine" else "$n") } }
+    rows += { SettingRow(Ui.word("friends", "Freunde"), lead = lead(Glyph.PEOPLE), onPick = { open() }) { RowNext(if (n == 0) "Noch keine" else "$n") } }
     if (o != null && o.ready) {
         // After a device was removed: whoever doesn't know yet can still be read along by it.
         val missing = o.friends.count { !it.blocked && !it.heard }
-        rows += { SettingRow("Du bei Freunden", onPick = { open("me") }) { if (missing > 0) RowNext(if (missing == 1) "Einer weiß es noch nicht" else "$missing wissen es noch nicht", dot = Ui.Red) else RowNext(o.me.name.take(24)) } }
+        rows += { SettingRow("Du bei Freunden", lead = lead(Glyph.PERSON), onPick = { open("me") }) { if (missing > 0) RowNext(if (missing == 1) "Einer weiß es noch nicht" else "$missing wissen es noch nicht", dot = Ui.Red) else RowNext(o.me.name.take(24)) } }
         uniffi.n0te_ffi.friendsSwitches().forEach { id ->
             rows += {
                 val w = remember(id) { uniffi.n0te_ffi.friendsSwitchWords(id) }
                 val on = switchOf(o.settings, id)
-                val picked = SettingsPick.key == "adhoc:${w.title}"
+                // The row above is already called "Freunde".
+                val name = if (id == "on") "Freunde eingeschaltet" else w.title
+                val picked = SettingsPick.key == "adhoc:$name"
                 Column {
-                    SettingRow(w.title, picked, enabled = id == "on" || o.settings.on, onPick = { SettingsPick.pick(w.title, w.text) }) {
+                    SettingRow(name, picked, lead = lead(glyphOf(id)), enabled = id == "on" || o.settings.on, onPick = { SettingsPick.pick(name, w.text) }) {
                         RowSwitch(on, enabled = id == "on" || o.settings.on) { v -> Friends.call({ it.friendsSet(id, v) }) { Friends.refresh() } }
                     }
                     // No right side here: the explanation stands under its row.
@@ -59,8 +68,8 @@ fun FriendsBlock(a: SettingsActivity) {
                 }
             }
         }
-        rows += { SettingRow("Wege", onPick = { open("ways") }) { RowNext("${FriendsLogic.reachable(o.ways.relays)} erreichbar") } }
-        rows += { SettingRow("Wie sicher ist das?", onPick = { open("safe") }) { RowNext("") } }
+        rows += { SettingRow("Wege", lead = lead(Glyph.LINK), onPick = { open("ways") }) { RowNext("${FriendsLogic.reachable(o.ways.relays)} erreichbar") } }
+        rows += { SettingRow("Wie sicher ist das?", lead = lead(Glyph.SHIELD), onPick = { open("safe") }) { RowNext("") } }
     }
     SettingCard(Ui.word("friends", "Freunde"), rows = rows)
 }

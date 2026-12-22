@@ -84,9 +84,9 @@ fun ZettelLayer(z: ZettelPane, all: List<Placed>, moved: () -> Int) {
     Box(Modifier.fillMaxSize().clipToBounds()) {
         for (p in pages) {
             val list = FriendsLogic.open(notes[p.sheetId].orEmpty())
+            val at = FriendsLogic.notePlaces(list.map { FriendsLogic.place(it)?.at.orEmpty() }, p.rect.width().takeIf { !p.isBoard } ?: 0f, p.rect.height().takeIf { !p.isBoard } ?: 0f)
             list.forEachIndexed { k, m ->
-                val at = FriendsLogic.notePlace(FriendsLogic.place(m)?.at.orEmpty(), p.rect.width().takeIf { !p.isBoard } ?: 0f, p.rect.height().takeIf { !p.isBoard } ?: 0f, k)
-                androidx.compose.runtime.key(m.id) { Sticky(m, z.view, p, at, d, moved) { opened = m } }
+                androidx.compose.runtime.key(m.id) { Sticky(m, z.view, p, at[k], d, moved) { opened = m } }
             }
             questions.filter { q -> FriendsLogic.place(q)?.sheet == p.sheetId }.forEach { q -> androidx.compose.runtime.key(q.id) { Question(q, z, p, d, moved) } }
         }

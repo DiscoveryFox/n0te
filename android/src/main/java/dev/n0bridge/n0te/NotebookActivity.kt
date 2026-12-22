@@ -1275,6 +1275,7 @@ class NotebookActivity : ComponentActivity() {
     private fun uploadPages(a: FileAsk) {
         val p = panes.firstOrNull() ?: return a.answer(null)
         p.uploading = { f -> answerFile(a, f) }
+        p.forFriends = false
         p.openPicker()
     }
 
@@ -3086,6 +3087,8 @@ class NotebookActivity : ComponentActivity() {
         var pagePicker by mutableStateOf<SharePick?>(null)
         /** The picker's PDF goes to a web page's file field ("Aus n0te", pkg2 T): where (null: shared as usual). */
         var uploading: ((File?) -> Unit)? = null
+        /** [uploading] is for a conversation with friends, not for a web page. */
+        var forFriends = false
 
         /** The picker closed without pages: a waiting file field gets nothing. */
         fun pickerClosed() {
@@ -4733,7 +4736,7 @@ class NotebookActivity : ComponentActivity() {
             toText?.let { ToTextDialog(it) }
             pagePicker?.let { pk ->
                 androidx.compose.runtime.DisposableEffect(pk) { onDispose { dropPreviewPictures() } }
-                SharePicker(pk, upload = uploading != null, laptop = SyncHub.laptop?.online == true,
+                SharePicker(pk, upload = uploading != null, laptop = SyncHub.laptop?.online == true, friends = uploading != null && forFriends,
                     picture = { id, px, key -> sheetImage(id, false, px, key) },
                     onShare = { order, toLaptop -> exportPicked(order, toLaptop) }, onClose = { pickerClosed() })
             }
@@ -7847,6 +7850,7 @@ class NotebookActivity : ComponentActivity() {
             }
             override fun pages(done: (uniffi.n0te_ffi.FriendFile) -> Unit) {
                 uploading = { f -> if (f != null) done(side.host.given(f, "pdf", 0)) }
+                forFriends = true
                 openPicker()
             }
             override fun note(chat: String) { view.focusedSheet()?.let { p -> friendNote(p, (p.rect.width() - FriendsLogic.NOTE_W - 14f).coerceAtLeast(0f), 60f, chat) } }

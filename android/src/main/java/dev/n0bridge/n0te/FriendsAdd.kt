@@ -48,18 +48,32 @@ fun QrPlate(link: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Friend links from outside: a tapped n0te://friend/… comes in here, and the words the own one goes out with. */
+object FriendsLink {
+    /** The link just tapped, until the page has read it (nothing is asked without a tap on "Anfragen"). */
+    var given by mutableStateOf<String?>(null)
+
+    private val LINK = Regex("(?i)n0te://friend/[A-Za-z0-9_-]+")
+    fun find(text: String?): String? = text?.let { LINK.find(it)?.value }
+
+    /** Messengers don't make every link a link: how to use it without a tap stands with it. */
+    fun toSend(code: String) = "Werde mein Freund in n0te: Link antippen, oder alles kopieren und in n0te unter Freunde, Freund hinzufügen auf Einfügen tippen.\n\n$code"
+}
+
 /** "Freund hinzufügen": the own code to scan or send, theirs scanned or pasted. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AddPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview) {
+fun AddPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, again: String? = null) {
     var code by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf("") }
     var read by remember { mutableStateOf<Pair<String, FriendCode>?>(null) }
     var pasting by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { Friends.call({ it.friendsCode() }, failed = { wrong = it }) { code = it } }
     fun look(text: String) { if (text.isBlank()) return; wrong = ""; Friends.call({ it.friendsReadCode(text) }, failed = { wrong = it }) { read = text to it; pasting = false } }
-    FriendsColumn("Freund hinzufügen", { nav.back() }) {
+    LaunchedEffect(FriendsLink.given) { FriendsLink.given?.let { FriendsLink.given = null; look(it) } }
+    LaunchedEffect(Unit) { Friends.call({ it.friendsCode() }, failed = { wrong = it }) { code = it } }
+    FriendsColumn(if (again != null) "Wörter vergleichen" else "Freund hinzufügen", { nav.back() }) {
+        if (again != null) Plain("Dafür tauscht ihr noch einmal einen Code: Einer zeigt ihn, der andere scannt ihn. $again bleibt dein Freund, euer Gespräch auch.")
         read?.let { (text, c) ->
             // What was scanned: nobody is asked before "Anfragen".
             val add = { again: Boolean -> Friends.call({ it.friendsAdd(text) }, failed = { wrong = it }) { person ->
@@ -82,12 +96,12 @@ fun AddPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview) {
         }
         if (wrong.isNotEmpty()) NoticeCard(wrong, warn = true)
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            QrPlate(code, Modifier.widthIn(max = 280.dp).fillMaxWidth())
+            QrPlate(code, Modifier.widthIn(max = 340.dp).fillMaxWidth())
             Text("Dein Code · ${o.me.name}", color = Ui.Chalk, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Plain("Für eine Person, 7 Tage gültig.", size = 13f, muted = true)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Btn("Scannen", BtnKind.PRIMARY) { host.scan { look(it) } }
-                Btn("Link schicken", enabled = code.isNotEmpty()) { host.shareText(code) }
+                Btn("Link schicken", enabled = code.isNotEmpty()) { host.shareText(FriendsLink.toSend(code)) }
                 Btn("Einfügen") {
                     // A link on the clipboard is read at once; else a field to paste into.
                     val t = host.clipboard()

@@ -220,6 +220,14 @@ class FriendsLogicTest {
         val col = (0..2).map { FriendsLogic.notePlace(emptyList(), w, h, it).second }
         assertTrue(col[1] - col[0] >= FriendsLogic.NOTE_H && col[2] - col[1] >= FriendsLogic.NOTE_H)
         assertEquals(-3f to 7f, FriendsLogic.notePlace(listOf(-3f, 7f), 0f, 0f, 0))
+        // Several at one spot, also at the foot of the page and on a board: each one can be seen and hit.
+        for ((at, pw, ph) in listOf(Triple(listOf(100f, 200f), w, h), Triple(listOf(9e9f, 9e9f), w, h), Triple(listOf(0f, 0f), 0f, 0f), Triple(emptyList(), w, h))) {
+            val all = FriendsLogic.notePlaces(List(12) { at }, pw, ph)
+            assertEquals("$at", 12, all.size)
+            for (i in all.indices) for (j in 0 until i) assertTrue("$at $i $j ${all[i]} ${all[j]}", kotlin.math.abs(all[i].first - all[j].first) >= 24f || kotlin.math.abs(all[i].second - all[j].second) >= 30f)
+            if (pw > 0f) assertTrue(all.all { it.first in 0f..(pw - FriendsLogic.NOTE_W) && it.second in 0f..(ph - FriendsLogic.NOTE_H) })
+        }
+        assertEquals(listOf(100f to 200f, 300f to 200f), FriendsLogic.notePlaces(listOf(listOf(100f, 200f), listOf(300f, 200f)), w, h))
         assertTrue(listOf("a", "b", "xyz").all { kotlin.math.abs(FriendsLogic.lean(it)) <= 2.5f })
         val n = msg("1", now, note = true)
         assertEquals(1, FriendsLogic.open(listOf(n, n.copy(done = true), n.copy(deleted = true), msg("2", now))).size)
