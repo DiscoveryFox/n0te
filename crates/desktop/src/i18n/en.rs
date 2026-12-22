@@ -2706,7 +2706,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Nicht mehr teilen", "Stop sharing"),
     ("{} behält den Stand von jetzt.", "{} keeps it as it is now."),
     ("{} blockieren?", "Block {}?"),
-    ("Es kommt nichts mehr an und geht nichts mehr hin, geteilte Notizbücher werden zurückgenommen. {} erfährt es nicht.", "Nothing arrives and nothing goes there any more, shared notebooks are taken back. {} isn't told."),
+    ("Solange {} blockiert ist, kommt nichts an und geht nichts hin. Was {} in der Zeit schreibt, kann danach noch kommen. Geteilte Notizbücher werden zurückgenommen. {} erfährt es nicht.", "While {} is blocked, nothing comes in and nothing goes out. What {} writes meanwhile can still arrive afterwards. Shared notebooks are taken back. {} isn't told."),
     ("{} entfernen?", "Remove {}?"),
     ("Euer Gespräch kann hier bleiben oder gleich mit gelöscht werden.", "Your conversation can stay here or be deleted along with it."),
     ("Freunde eingeschaltet", "Friends switched on"),

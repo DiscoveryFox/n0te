@@ -683,7 +683,7 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     let name = |p: &str| f.friend(p).map(|x| x.name.clone()).unwrap_or_default();
     let of = |c: &str, p: &str| f.group(c).and_then(|g| g.members.iter().find(|m| m.person == p)).map(|m| m.name.clone()).unwrap_or_default();
     let (title, text_, yes): (String, String, String) = match s {
-        Sure::Block(p) => (trf("{} blockieren?", &[&name(p)]), trf("Es kommt nichts mehr an und geht nichts mehr hin, geteilte Notizbücher werden zurückgenommen. {} erfährt es nicht.", &[&name(p)]), tr("Blockieren").into()),
+        Sure::Block(p) => (trf("{} blockieren?", &[&name(p)]), trf("Solange {} blockiert ist, kommt nichts an und geht nichts hin. Was {} in der Zeit schreibt, kann danach noch kommen. Geteilte Notizbücher werden zurückgenommen. {} erfährt es nicht.", &[&name(p), &name(p), &name(p)]), tr("Blockieren").into()),
         Sure::Remove(p) => (trf("{} entfernen?", &[&name(p)]), tr("Euer Gespräch kann hier bleiben oder gleich mit gelöscht werden.").into(), tr("Nur entfernen").into()),
         Sure::Leave(c) => (trf("„{}“ verlassen?", &[&f.title(c)]), tr("Bis es alle wissen, kann noch etwas an dich gehen. Lesen kannst du das Gespräch weiter.").into(), tr("Verlassen").into()),
         Sure::DeleteChat(_) => (tr("Gespräch löschen?").into(), tr("Es verschwindet auf allen deinen Geräten.").into(), theme::word("delete")),
