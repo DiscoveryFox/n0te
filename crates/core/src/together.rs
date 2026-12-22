@@ -273,7 +273,17 @@ impl Shared {
 
     /// Whether `other` has something newer than this (it must hear from us otherwise).
     pub fn lacks_from(&self, other: &Shared) -> bool {
-        let lacks = |a: &BTreeMap<String, Value>, b: &BTreeMap<String, Value>| b.iter().any(|(k, v)| a.get(k).is_none_or(|m| v.newer_than(m)));
+        self.lacks(other, 0)
+    }
+
+    /// Whether `other` brings something a person chose (worth telling the apps; what a device
+    /// has out of the box isn't).
+    pub fn chosen_in(&self, other: &Shared) -> bool {
+        self.lacks(other, 1)
+    }
+
+    fn lacks(&self, other: &Shared, from: u64) -> bool {
+        let lacks = |a: &BTreeMap<String, Value>, b: &BTreeMap<String, Value>| b.iter().any(|(k, v)| v.at >= from && a.get(k).is_none_or(|m| v.newer_than(m)));
         lacks(&self.values, &other.values) || lacks(&self.scopes, &other.scopes) || lacks(&self.keys, &other.keys) || lacks(&self.designs, &other.designs)
     }
 
@@ -746,6 +756,88 @@ impl Now {
     }
     pub fn json(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
+    }
+}
+
+/// A device's picture, drawn in dots as the n0te logo (Geraete6): 13 rows of 21 cells, `#` lit
+/// (dim while it is off), `o` its middle (in the accent on this device), `.` faint.
+pub fn device_art(kind: &str) -> [&'static str; 13] {
+    match kind {
+        "laptop" => [
+            ".....................",
+            "....#############....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#....ooo....#....",
+            "....#....ooo....#....",
+            "....#....ooo....#....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#############....",
+            "..#################..",
+            "..#################..",
+            ".....................",
+        ],
+        "pc" => [
+            ".....................",
+            "...###############...",
+            "...#.............#...",
+            "...#.....ooo.....#...",
+            "...#.....ooo.....#...",
+            "...#.....ooo.....#...",
+            "...#.............#...",
+            "...#.............#...",
+            "...###############...",
+            ".........###.........",
+            "......#########......",
+            "......#########......",
+            ".....................",
+        ],
+        "ipad" => [
+            "......#########......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#..ooo..#......",
+            "......#..ooo..#......",
+            "......#..ooo..#......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#.......#......",
+            "......#########......",
+        ],
+        "phone" => [
+            ".......#######.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#.ooo.#.......",
+            ".......#.ooo.#.......",
+            ".......#.ooo.#.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#.....#.......",
+            ".......#######.......",
+        ],
+        _ => [
+            ".....................",
+            "....#############....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#....ooo....#....",
+            "....#....ooo....#....",
+            "....#....ooo....#....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#...........#....",
+            "....#############....",
+            ".....................",
+        ],
     }
 }
 
@@ -1340,6 +1432,27 @@ mod tests {
     }
 
     /// Another device's clock runs a day ahead: a later change here still counts.
+    #[test]
+    fn values_nobody_chose_are_kept_without_a_word() {
+        let v = |v: &str, at| Value { v: v.into(), at, by: "b".into() };
+        let mut a = Shared::default();
+        let mut b = Shared::default();
+        b.values.insert("paper".into(), v("grid", 0));
+        assert!(a.lacks_from(&b) && !a.chosen_in(&b));
+        assert!(a.merge(&b));
+        b.values.insert("paper".into(), v("dots", 5));
+        assert!(a.chosen_in(&b));
+    }
+
+    #[test]
+    fn every_kind_has_its_picture() {
+        for k in ["tablet", "laptop", "pc", "ipad", "phone"] {
+            let art = device_art(k);
+            assert!(art.iter().all(|r| r.len() == 21 && r.bytes().all(|b| b"#o.".contains(&b))), "{k}");
+            assert_eq!(art.concat().matches('o').count(), 9, "{k}");
+        }
+    }
+
     #[test]
     fn a_clock_running_ahead_does_not_win_for_ever() {
         let (mut tablet, mut laptop) = (Book::default(), Book::default());
