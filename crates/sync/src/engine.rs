@@ -564,12 +564,16 @@ fn parse_id(s: &str) -> Result<EndpointId> {
 impl Engine {
     /// Starts the engine for the library at `root` (the notes app's library directory).
     pub fn start(root: impl AsRef<Path>, opts: EngineOptions) -> Result<Engine> {
+        let mut steps = Steps::new();
         let root = root.as_ref().to_path_buf();
         let root_for_synced = root.clone();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("n0te-sync").build()?;
+        steps.did("runtime");
         let lib = Library::open_as(&root, "sync")?;
+        steps.did("library");
         let key = state::load_or_create_key(&root)?;
         let state = State::load(&root)?;
+        steps.did("state");
         let person = state.person();
         let ep = Arc::new(line::Line::new(key.public()));
         let (line, line_key) = (ep.clone(), key.clone());
@@ -628,11 +632,13 @@ impl Engine {
             together: Mutex::new(together::Together::default()),
             friends,
         });
+        steps.did("engine");
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
             let s = inner.lib.change_stamp(&id);
             inner.stamps.lock().expect("stamps").insert(id, s);
         }
+        steps.did("notebooks");
         let weak = Arc::downgrade(&inner);
         let failed = move |e: String| {
             n0te_platform::diag::error("sync", format!("no connections: {e}"));
@@ -653,6 +659,7 @@ impl Engine {
                 i.on_cloud(e);
             }
         });
+        steps.did("tasks");
         let started = match opts.cloud_backends {
             Some(f) => n0te_cloud::Cloud::start_with(&inner.root, &device, &inner.device_name(), on_event, f),
             None => n0te_cloud::Cloud::start(&inner.root, &device, &inner.device_name(), on_event),
@@ -663,7 +670,9 @@ impl Engine {
             }
             Err(e) => (inner.emit)(Event::SyncError { message: format!("Cloud: {e}") }),
         }
+        steps.did("cloud");
         inner.friends.begin(&inner);
+        steps.did("friends");
         let devices: Vec<EndpointId> = inner.state.lock().expect("state").devices.iter().filter_map(|d| parse_id(&d.id).ok()).collect();
         for id in devices {
             spawn_dial(&rt, &inner, id, None);
@@ -685,6 +694,8 @@ impl Engine {
         for invite in joined {
             spawn_host(&rt, &inner, invite, None);
         }
+        steps.did("devices");
+        steps.tell();
         Ok(Engine { rt: Some(rt), inner, events: Mutex::new(Some(events_rx)) })
     }
 
@@ -1547,6 +1558,33 @@ impl Engine {
             rt.shutdown_timeout(Duration::from_secs(1));
         }
         inner.save_synced();
+    }
+}
+
+/// How long the parts of [`Engine::start`] took: written down only when it was slow, nobody
+/// should have to wait for n0te and ask themselves why.
+struct Steps {
+    began: std::time::Instant,
+    last: std::time::Instant,
+    parts: Vec<(&'static str, Duration)>,
+}
+impl Steps {
+    fn new() -> Steps {
+        let now = std::time::Instant::now();
+        Steps { began: now, last: now, parts: Vec::new() }
+    }
+    fn did(&mut self, what: &'static str) {
+        self.parts.push((what, self.last.elapsed()));
+        self.last = std::time::Instant::now();
+    }
+    fn tell(&self) {
+        if self.began.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let parts: Vec<String> = self.parts.iter().filter(|p| p.1 > Duration::from_millis(50)).map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect();
+        let line = format!("slow start: {} ms ({})", self.began.elapsed().as_millis(), parts.join(", "));
+        eprintln!("{line}");
+        n0te_platform::diag::error("sync", line);
     }
 }
 
