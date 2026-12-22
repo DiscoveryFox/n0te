@@ -1,8 +1,9 @@
-//! What letters say: the kinds and their contents. Kinds are only ever added.
+//! What letters say: the kinds and their contents. Kinds are only ever added, and fields only at the
+//! end with `#[serde(default)]` ([`crate::codec`]).
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{ChatId, Have, Known, Marks, MsgId, Record};
+use crate::chat::{ChatId, Check, Have, Known, Marks, MsgId, Record};
 use crate::friends::{Friend, Settings};
 use crate::group::Group;
 use crate::outbox::{ItemId, Rel, Who};
@@ -24,6 +25,8 @@ pub(crate) const FILE_WANT: u16 = 12;
 pub(crate) const FILE_READY: u16 = 13;
 pub(crate) const LIES_AT: u16 = 14;
 pub(crate) const FILE_GOT: u16 = 15;
+/// "I don't know any more which of your devices are yours": nothing in it.
+pub(crate) const DOUBT: u16 = 16;
 pub(crate) const REQUEST: u16 = 20;
 pub(crate) const REVEAL: u16 = 21;
 pub(crate) const CONFIRM: u16 = 22;
@@ -31,6 +34,10 @@ pub(crate) const OWN: u16 = 30;
 pub(crate) const PASS: u16 = 31;
 pub(crate) const OWN_CHAT: u16 = 32;
 pub(crate) const SIGNAL: u16 = 40;
+/// All of these, for "that is from a later n0te".
+pub(crate) const KNOWN: [u16; 23] = [
+    RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_WANT, FILE_READY, LIES_AT, FILE_GOT, DOUBT, REQUEST, REVEAL, CONFIRM, OWN, PASS, OWN_CHAT, SIGNAL,
+];
 /// Only in the outbox: records after which there is more. They travel as [`RECORDS`].
 pub(crate) const RECORDS_MORE: u16 = 1001;
 
@@ -51,7 +58,27 @@ pub(crate) struct Read {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CardNews {
     pub cards: Cards,
-    pub hints: Vec<String>,
+}
+
+/// Out of a group, by the founder's list with that number.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct GroupOut {
+    pub chat: ChatId,
+    pub epoch: u64,
+}
+
+/// "I leave", and the list known then: once taken in again, an old goodbye doesn't count.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Leave {
+    pub chat: ChatId,
+    pub epoch: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FileWant {
+    pub chat: ChatId,
+    pub of: MsgId,
+    pub hash: [u8; 32],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +86,12 @@ pub(crate) struct Summary {
     pub chat: ChatId,
     pub have: Have,
     pub reply: bool,
+    /// Brought before and not believed: not again.
+    pub refused: Have,
+    /// For each of the recipient's devices.
+    pub checks: Vec<Check>,
+    /// The list of the group known here: who has a later one brings it.
+    pub epoch: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,7 +128,6 @@ pub(crate) struct LiesAt {
 pub(crate) struct Reveal {
     pub code: [u8; 16],
     pub nonce: [u8; 32],
-    pub hints: Vec<String>,
 }
 
 /// Between own devices: any part of what they share. Newer parts win, so order doesn't matter.
@@ -106,6 +138,8 @@ pub(crate) struct Own {
     pub removed: Vec<(PersonId, u64)>,
     pub groups: Vec<Group>,
     pub settings: Option<Settings>,
+    /// Groups that are gone for good, up to that list.
+    pub left: Vec<(ChatId, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -123,7 +157,8 @@ pub(crate) struct Pass {
     pub data: Vec<u8>,
     pub msgs: Option<(ChatId, Vec<MsgId>)>,
     pub created: Millis,
-    pub expires: Millis,
+    /// How long it is still tried.
+    pub life: Millis,
 }
 
 /// All a new own device or the vault needs.

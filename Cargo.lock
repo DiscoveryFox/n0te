@@ -5135,7 +5135,6 @@ dependencies = [
  "loro",
  "n0te-core",
  "n0te-platform",
- "postcard",
  "rand 0.9.5",
  "serde",
  "thiserror 2.0.21",
