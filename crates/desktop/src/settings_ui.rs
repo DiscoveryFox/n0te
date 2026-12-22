@@ -416,6 +416,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
     }
+    // 1.0 (pkg M): the hold menu tried on the settings' paper.
+    if let Some(layer) = crate::hold::try_layer(app) {
+        screen = stack![screen, layer].into();
+    }
     match (&app.design_read, &app.design_deleting) {
         (Some(read), _) => ui::modal(screen, read_dialog(read), Message::DesignDiscard),
         (None, Some(id)) => match theme::imported().into_iter().find(|t| &t.id == id) {
@@ -679,6 +683,8 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                 toggle(tr("Schwung"), Some(tr("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
             ));
             v.push(card(tr("Laserpointer"), Some(tr("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")), container(crate::laser_ui::picker(st.laser)).padding([8, 16])));
+            // 1.0 (pkg M): the hold menu; package E moves it to Finger & Gesten.
+            v.push(card(tr("Finger halten"), Some(tr("Ausprobieren geht direkt auf der Vorschau")), container(crate::hold::hold_settings(app)).padding([8, 16])));
             v
         }
         Section::Pages => vec![

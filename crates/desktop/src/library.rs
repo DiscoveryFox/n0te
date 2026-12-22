@@ -1129,11 +1129,9 @@ pub fn dialog(app: &App) -> Option<(Element<'_, Message>, Message)> {
     if app.creating.is_some() {
         return Some((create_dialog(app), Message::CancelCreate));
     }
-    if let (Some(link), Some(pin)) = (&app.joining, &app.join_pin) {
-        return Some((pin_dialog(app, link, pin), Message::CancelJoin));
-    }
-    if let Some(link) = &app.joining {
-        return Some((join_dialog(link), Message::CancelJoin));
+    // 1.0 (pkg M): what the link says, the PIN asked there (guests.rs).
+    if app.joining.is_some() {
+        return Some((crate::guests::join_dialog(app), Message::CancelJoin));
     }
     if app.show_imports {
         return Some((imports_dialog(app), Message::ShowImports(false)));
@@ -1440,36 +1438,6 @@ fn format_picker(app: &App) -> Element<'_, Message> {
         }
     }
     col.into()
-}
-
-/// "Einladung öffnen": the invite link (pasted, or read off a screen with the camera), joined
-/// straight from the device that shared it.
-fn join_dialog(link: &str) -> Element<'_, Message> {
-    let field = widgets::on_escape(ui::field("n0te://invite/…", link).font(theme::MONO).on_input(Message::JoinLink).on_submit(Message::Join), Message::CancelJoin);
-    let mut actions = row![].spacing(8).align_y(Alignment::Center);
-    // The invite's QR code off another screen.
-    if crate::webcam::supported() {
-        actions = actions.push(ui::btn(tr("QR scannen"), Kind::Secondary).on_press(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Join))));
-    }
-    actions = actions
-        .push(Space::new().width(Length::Fill))
-        .push(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::CancelJoin))
-        .push(ui::btn(tr("Beitreten"), Kind::Primary).on_press_maybe((!link.trim().is_empty()).then_some(Message::Join)));
-    panel(
-        480.0,
-        24.0,
-        14.0,
-        vec![theme::heading(tr("Einladung öffnen"), 22.0).into(), text(tr("Das Notizbuch kommt direkt vom Gerät, das es geteilt hat, ohne Server.")).size(13).color(theme::p().muted).into(), field.into(), actions.into()],
-    )
-}
-
-/// The invite needs a PIN (whoever invited you tells it); again if it was wrong.
-fn pin_dialog<'a>(app: &'a App, _link: &'a str, pin: &'a str) -> Element<'a, Message> {
-    let wrong = app.status.as_deref() == Some(tr("Die PIN stimmt nicht"));
-    let said = if wrong { tr("Die PIN stimmt nicht. Frag nochmal nach.") } else { tr("Diese Einladung braucht eine PIN. Wer dich eingeladen hat, sagt sie dir.") };
-    let field = widgets::on_escape(ui::field(tr("z. B. 4821"), pin).font(theme::MONO).on_input(Message::JoinPin).on_submit(Message::Join), Message::CancelJoin);
-    let go = shelf::buttons(vec![ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::CancelJoin).into(), ui::btn(tr("Beitreten"), Kind::Primary).on_press_maybe((!pin.trim().is_empty()).then_some(Message::Join)).into()]);
-    panel(420.0, 24.0, 14.0, vec![theme::heading(tr("PIN eingeben"), 22.0).into(), text(said).size(13).color(if wrong { theme::p().accent } else { theme::p().muted }).into(), field.into(), go])
 }
 
 /// One file to take in: its name, where and when, the button.
