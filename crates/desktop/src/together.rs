@@ -748,12 +748,7 @@ pub fn on_live(app: &mut App, e: crate::live::LiveEvent) -> Task<Message> {
             }
             app.show_settings = false;
             let opening = if app.pane_showing(&notebook).is_none() { open_place(app, &Place { notebook: notebook.clone(), ..Place::default() }) } else { Task::none() };
-            paired(app, Pair { device, name: name.clone(), notebook, role });
-            app.say(match role {
-                Role::Pen => trf("Schreibfläche für {}: hier schreiben, dort groß", &[&name]),
-                Role::Screen => trf("{} ist jetzt dein Stift", &[&name]),
-                Role::Mutual => trf("Mit {}: ihr folgt einander", &[&name]),
-            });
+            paired(app, Pair { device, name, notebook, role });
             return opening;
         }
         _ => {}
@@ -850,13 +845,9 @@ fn start_pair(app: &mut App, device: String, role: Role) -> Task<Message> {
     send(app, &["open", &device, &nb]);
     send(app, &["together", &device, &nb, &role.mode().to_string(), "1"]);
     send(app, &["follow", &device, "1"]);
-    paired(app, Pair { device, name: name.clone(), notebook: nb, role });
+    // (The chip says it: "Tablet ist dein Stift".)
+    paired(app, Pair { device, name, notebook: nb, role });
     app.chrome.menu = None;
-    app.say(match role {
-        Role::Screen => trf("{} wird dein Stift: dort schreiben, hier groß", &[&name]),
-        Role::Pen => trf("Schreibfläche für {}", &[&name]),
-        Role::Mutual => trf("Mit {}: ihr folgt einander", &[&name]),
-    });
     Task::none()
 }
 

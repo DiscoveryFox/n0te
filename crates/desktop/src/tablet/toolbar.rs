@@ -94,8 +94,7 @@ pub(crate) fn select_icon<'a>(tool: Tool, tint: Color, size: f32) -> Element<'a,
 /// A pen of its own (core bars::Pen): the line it draws, `size` px square, as the favourites'.
 pub(crate) fn pen_mark<'a>(pen: &n0te_core::bars::Pen, size: f32) -> Element<'a, Message> {
     // An ink that would vanish on the bar (black on a dark one, white on a light one) gets an edge.
-    let light = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    let edge = ((light(argb(pen.color | 0xFF00_0000)) - light(p().surface)).abs() < 0.16).then(|| theme::alpha(p().text, 0.7));
+    let edge = ui::lost(argb(pen.color | 0xFF00_0000)).then(|| theme::alpha(p().text, 0.7));
     canvas(FavouriteLine { marker: pen.marker(), pen: PenType::from_key(&pen.kind).unwrap_or(PenType::Ballpoint), color: pen.color, width: pen.width, dash: pen.dash, edge }).width(size).height(size).into()
 }
 
@@ -153,7 +152,7 @@ fn favourite<'a>(f: super::Favourite, on: bool, i: usize, k: f32) -> Element<'a,
         .height(32.0 * k)
         .on_press(msg(Msg::Favourite(i)))
         .style(move |_: &Theme, status| iced::widget::button::Style {
-            background: Some((if on { theme::alpha(p().text, 0.18) } else if matches!(status, iced::widget::button::Status::Hovered) { theme::alpha(p().text, 0.08) } else { Color::TRANSPARENT }).into()),
+            background: Some((if on { theme::alpha(p().text, 0.18) } else if matches!(status, iced::widget::button::Status::Hovered) { theme::tint(0.08) } else { Color::TRANSPARENT }).into()),
             border: Border { color: if on { p().text } else { theme::alpha(p().muted, 0.5) }, width: 1.0, radius: (16.0 * k).into() },
             ..Default::default()
         });
@@ -286,7 +285,7 @@ fn pen_menu<'a>(app: &'a App) -> Element<'a, Message> {
                     .on_press(msg(Msg::Pen(pt)))
                     .style(move |_: &Theme, status| {
                         let r = theme::s().button.min(12.0);
-                        let bg = if on { Some(if theme::s().fill == theme::Fill::Tonal { ui::tonal() } else { p().surface_2 }) } else if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::alpha(p().text, 0.06)) } else { None };
+                        let bg = if on { Some(if theme::s().fill == theme::Fill::Tonal { ui::tonal() } else { p().surface_2 }) } else if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::tint(0.06)) } else { None };
                         iced::widget::button::Style { background: bg.map(Into::into), border: Border { color: if on { p().accent } else { Color::TRANSPARENT }, width: if on { 1.5 } else { 0.0 }, radius: r.into() }, ..Default::default() }
                     }),
             )
@@ -303,7 +302,7 @@ fn pen_menu<'a>(app: &'a App) -> Element<'a, Message> {
             let line = canvas(Dash { dash: d, color: if on { p().chrome } else { p().text } }).width(40).height(12);
             dashes = dashes.push(
                 container(iced::widget::button(container(line).center_x(Length::Fill)).padding([9, 4]).width(Length::Fill).on_press(msg(Msg::Dash(d))).style(move |_, status| iced::widget::button::Style {
-                    background: if on { Some(p().text.into()) } else if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::alpha(p().text, 0.08).into()) } else { None },
+                    background: if on { Some(p().text.into()) } else if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::tint(0.08).into()) } else { None },
                     border: Border { radius: 15.0.into(), ..Default::default() },
                     ..Default::default()
                 }))
@@ -606,7 +605,7 @@ fn color_menu<'a>(app: &'a App, slot: usize) -> Element<'a, Message> {
         let dot = container(Space::new()).width(d).height(d).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { color: theme::alpha(p().border, 0.5), width: 1.0, radius: (d / 2.0).into() }, ..Default::default() });
         slots = slots.push(
             container(iced::widget::button(container(dot).center(36)).padding(0).width(36).height(36).on_press(msg(Msg::EditSlot(j))).style(move |_: &Theme, status| iced::widget::button::Style {
-                background: if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::alpha(p().text, 0.08).into()) } else { None },
+                background: if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::tint(0.08).into()) } else { None },
                 border: Border { color: if on { p().text } else { Color::TRANSPARENT }, width: 2.0, radius: 18.0.into() },
                 ..Default::default()
             }))

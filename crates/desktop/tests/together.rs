@@ -379,6 +379,7 @@ fn the_tablet_as_the_laptops_pen_and_apart_again() {
     h.frame();
     assert_eq!(heard("together")[1..], ["tab".to_string(), id.clone(), Role::Screen.mode().to_string(), "1".into()]);
     assert_shows(&mut h, &["Tablet ist dein Stift", "Trennen"]);
+    assert!(h.app.status.is_none(), "said once, by the chip");
     assert!(!outline(&h), "the page has the room");
     settle(&mut h);
     // The page is as wide as the screen.

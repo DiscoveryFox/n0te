@@ -543,12 +543,18 @@ pub fn card(_: &Theme, status: button::Status) -> button::Style {
         Fill::Outline => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(p().border, 1.0, r), ..Default::default() },
         Fill::Tonal => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(Color::TRANSPARENT, 0.0, r), shadow: lift(1.0), ..Default::default() },
         Fill::Rule => button::Style {
-            background: hovered.then(|| Background::Color(alpha(p().text, 0.05))),
+            background: hovered.then(|| Background::Color(self::tint(0.05))),
             text_color: p().text,
             border: border(alpha(p().text, 0.22), 1.0, r),
             ..Default::default()
         },
     }
+}
+
+/// The tint a pointer adds: the text colour at `a` over the design's surface, solid. (See-through
+/// it would be far brighter than on Android: the GPU mixes in linear light.)
+pub fn tint(a: f32) -> Color {
+    mix(p().surface, alpha(p().text, a))
 }
 
 /// `top` (with its alpha) over `base`.
@@ -667,6 +673,20 @@ pub fn slider_style(_: &Theme, _status: slider::Status) -> slider::Style {
 }
 
 // --- scrollables -----------------------------------------------------------------------------
+
+/// A thin scroll bar at the right edge, as on Android.
+pub fn thin() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2))
+}
+
+/// [`thin`]'s look: it shows only while the pointer is over the column.
+pub fn scroll_thin(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut st = scroll_dark(t, status);
+    if matches!(status, scrollable::Status::Active { .. }) {
+        st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
+    }
+    st
+}
 
 pub fn scroll_dark(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let active = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });

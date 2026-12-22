@@ -2752,6 +2752,38 @@ fn always_one_bar_gives_one_row_where_two_were() {
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Share), "share slid into reach");
 }
 
+/// The iPad's keyboard is up while the drawer is searched, and its corners take a little: the
+/// drawer goes up with its tiles, and what is dragged lands where the finger is.
+#[test]
+fn the_bar_editor_keeps_clear_of_the_keyboard() {
+    use n0te_desktop::bar_editor::Msg as B;
+    let mut h = opened("bar-keyboard");
+    h.message(Message::WindowSize(h.size));
+    let size = h.size;
+    h.message(Message::Bar(B::Open(true)));
+    h.app.edges = iced::Padding { top: 24.0, right: 0.0, bottom: 410.0, left: 0.0 };
+    h.message(Message::Bar(B::Query("timer".into())));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-keyboard.png"));
+    let low = size.height - 410.0;
+    let (drawer, tile) = (h.bounds_of(ed("drawer")).unwrap(), h.bounds_of(ed("tile-timer")).unwrap());
+    assert!(drawer.y + drawer.height <= low && tile.y + 60.0 < drawer.y + drawer.height, "{drawer:?} {tile:?}");
+    assert!(!bar_now(&h).holds("timer"));
+    // (No room for both: the bar gives way to the drawer, and is back as soon as a tile is dragged.)
+    let covered = h.bounds_of(ed("button-redo")).is_none();
+    let from = tile.center();
+    h.press_at(from);
+    h.move_to(Point::new(from.x + 6.0, from.y - 12.0));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-keyboard-drag.png"));
+    let redo = h.bounds_of(ed("button-redo")).unwrap_or_else(|| panic!("the bar while a tile is dragged (covered: {covered})"));
+    h.move_to(Point::new(redo.x + 2.0, redo.center_y()));
+    h.release();
+    let ids: Vec<&str> = bar_now(&h).buttons.iter().map(|b| b.kind.as_str()).collect();
+    let at = ids.iter().position(|k| *k == "timer").expect("in the bar");
+    assert_eq!(ids[at + 1], "redo", "where the finger let go: {ids:?}");
+}
+
 #[test]
 fn the_bar_editor_opens_from_the_bar() {
     use n0te_desktop::bar_editor::Msg as B;

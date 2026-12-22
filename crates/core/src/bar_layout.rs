@@ -17,6 +17,8 @@ const EDGE_IN: f32 = 24.0;
 const HEAD: f32 = 92.0;
 /// The settings of a button.
 const POP_W: f32 = 372.0;
+/// Smaller than this no button is drawn: hard to hit.
+const LEAST: f32 = 0.6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Area {
@@ -61,9 +63,12 @@ pub struct Geo {
     pub place: Place,
     /// How much smaller than drawn (the bar fits the window).
     pub k: f32,
-    /// Each row's buttons as they stand on screen, left to right (top to bottom).
+    /// Each line's buttons as they stand on screen, left to right (top to bottom).
     pub rows: Vec<Vec<(String, Area)>>,
-    /// Each row's frame.
+    /// Each line's row in the bar, and how many of that row stand in the lines before it (a row
+    /// is one line, or in a narrow window several).
+    pub lines: Vec<(usize, usize)>,
+    /// Each line's frame.
     pub frames: Vec<Area>,
     pub grips: [Area; 2],
     /// The gap a dragged button would take.
@@ -102,6 +107,8 @@ fn len(d: &BarDef, b: &Button, up: bool, english: bool) -> f32 {
         "title" if !up => 120.0,
         "colors" => f32::from(d.colors) * 38.0 + 4.0,
         "widths" => f32::from(d.widths) * 32.0 + 4.0,
+        // (Filled: it keeps clear of its neighbours, as in the bar.)
+        "fach" => t.max(if b.label && !up { b.name(english).chars().count() as f32 * 6.2 + 8.0 } else { 0.0 }) + 8.0,
         _ if b.label && !up => t.max(b.name(english).chars().count() as f32 * 6.2 + 8.0),
         _ => t,
     }
@@ -132,33 +139,68 @@ pub fn layout(d: &BarDef, v: &View, skip: Option<&str>, gap: Option<(usize, usiz
         _ => 0.0,
     };
     let longest = rows.iter().enumerate().map(|(i, r)| sum(r).max(open_len(i, r))).fold(1.0, f32::max);
-    let k = (avail / longest).clamp(0.2, 1.0);
+    let mut k = (avail / longest).clamp(0.2, 1.0);
     let labels = rows.iter().flatten().any(|b| b.label);
-    let across = (74.0 + if labels { 10.0 } else { 0.0 }) * k.max(0.7);
-    let n = rows.len() as f32;
-    let depth = n * across + (n - 1.0) * 8.0;
-    let drawer_h = 388.0_f32.min((h - HEAD - EDGE_IN - if up { 0.0 } else { depth + 60.0 }).max(180.0));
+    let across_at = |k: f32| (74.0 + if labels { 10.0 } else { 0.0 }) * k.max(0.7);
+    let depth_of = |n: usize, k: f32| n as f32 * across_at(k) + (n as f32 - 1.0) * 8.0;
+    let mut lines: Vec<(usize, Vec<&Button>)> = rows.into_iter().enumerate().collect();
+    if k < LEAST {
+        // A phone, a narrow window beside another: rather more lines than buttons too small to
+        // hit. (Room for the gap is kept, so nothing flows over while something is dragged.)
+        let most = avail / LEAST - 2.0 * GRIP - SPOT;
+        let mut more: Vec<(usize, Vec<&Button>)> = Vec::new();
+        for (i, r) in &lines {
+            let mut at = 0.0;
+            more.push((*i, Vec::new()));
+            for b in r {
+                let l = len(d, b, up, v.english) + GAP;
+                if at > 0.0 && at + l > most && b.kind != "divider" {
+                    more.push((*i, Vec::new()));
+                    at = 0.0;
+                }
+                at += l;
+                if let Some(line) = more.last_mut() {
+                    line.1.push(b);
+                }
+            }
+        }
+        if depth_of(more.len(), LEAST) + if up { 280.0 } else { HEAD + 150.0 } <= if up { w } else { h } {
+            (k, lines) = (LEAST, more);
+        }
+    }
+    let (across, depth) = (across_at(k), depth_of(lines.len(), k));
+    // (A low window, a tablet's keyboard up: all closer together, and the drawer smaller; a row
+    // of its tiles stays in sight.)
+    let low = h < 480.0;
+    let top = if low { HEAD - 8.0 } else { 104.0 };
+    let (roomy, foot) = (h - HEAD - EDGE_IN - if up { 0.0 } else { depth + 60.0 }, if low && !up { 12.0 } else { EDGE_IN });
+    let drawer_h = if up || roomy >= 180.0 { roomy.clamp(180.0, 388.0) } else { (h - top - depth - 12.0 - foot).clamp(110.0, 180.0) };
     // The bar's near side: under the head, over the foot, at the sides, or where it floats.
     let start = match place {
-        Place::Top => 104.0,
-        Place::Bottom => h - EDGE_IN - depth,
+        Place::Top => top,
+        Place::Bottom => h - foot - depth,
         Place::Left => EDGE_IN,
         Place::Right => w - EDGE_IN - depth,
-        Place::Float => (d.at[1] * h - depth / 2.0).clamp(104.0, (h - EDGE_IN - drawer_h - depth - 28.0).max(104.0)),
+        Place::Float => (d.at[1] * h - depth / 2.0).clamp(top, (h - foot - drawer_h - depth - if low { 12.0 } else { 28.0 }).max(top)),
     };
     let drawer = match place {
-        Place::Bottom => Area::new(EDGE_IN, (start - drawer_h - 20.0).max(HEAD), w - 48.0, drawer_h),
+        Place::Bottom => Area::new(EDGE_IN, (start - drawer_h - if low { 12.0 } else { 20.0 }).max(top), w - 48.0, drawer_h),
         Place::Left => Area::new(EDGE_IN + depth + 20.0, h - EDGE_IN - drawer_h, w - 68.0 - depth, drawer_h),
         Place::Right => Area::new(EDGE_IN, h - EDGE_IN - drawer_h, w - 68.0 - depth, drawer_h),
-        _ => Area::new(EDGE_IN, h - EDGE_IN - drawer_h, w - 48.0, drawer_h),
+        _ => Area::new(EDGE_IN, h - foot - drawer_h, w - 48.0, drawer_h),
     };
     let area = |along: f32, l: f32, cross: f32| if up { Area::new(cross, along, across, l) } else { Area::new(along, cross, l, across) };
     let (mut out, mut frames, mut open) = (Vec::new(), Vec::new(), None);
     let mut grips = [Area::default(); 2];
-    for (i, r) in rows.iter().enumerate() {
+    let mut from_line: Vec<(usize, usize)> = Vec::new();
+    for (i, (row, r)) in lines.iter().enumerate() {
         let cross = start + i as f32 * (across + 8.0);
         let mut r: Vec<&Button> = r.iter().copied().filter(|b| Some(b.id.as_str()) != skip).collect();
-        let mut hole = gap.filter(|g| g.0 == i).map(|g| g.1.min(r.len()));
+        // (How many of the row stand before this line.)
+        let before = from_line.last().zip(out.last()).filter(|(l, _)| l.0 == *row).map_or(0, |(l, o): (&(usize, usize), &Vec<(String, Area)>)| l.1 + o.len());
+        let last = lines.get(i + 1).is_none_or(|n| n.0 != *row);
+        from_line.push((*row, before));
+        let mut hole = gap.filter(|g| g.0 == *row && open.is_none() && (last || g.1 <= before + r.len())).map(|g| g.1.saturating_sub(before).min(r.len()));
         if mirrored {
             hole = hole.map(|k| r.len() - k);
             r.reverse();
@@ -190,7 +232,7 @@ pub fn layout(d: &BarDef, v: &View, skip: Option<&str>, gap: Option<(usize, usiz
         frames.push(area(from, l, cross));
         out.push(line);
     }
-    Geo { place, k, rows: out, frames, grips, gap: open, drawer, mirrored }
+    Geo { place, k, rows: out, lines: from_line, frames, grips, gap: open, drawer, mirrored }
 }
 
 impl Geo {
@@ -199,11 +241,19 @@ impl Geo {
         self.rows.iter().flatten().find(|x| x.0 == id).map(|x| x.1)
     }
 
+    /// Where the drawer goes while its search is typed in and the keyboard leaves too little
+    /// beside the bar for a row of tiles: all the room, and the bar isn't drawn. None: both fit.
+    pub fn searching(&self, v: &View) -> Option<Area> {
+        let top = HEAD - 8.0;
+        (!self.place.upright() && self.drawer.h < 170.0).then(|| Area::new(EDGE_IN, top, self.drawer.w, (v.h - top - 12.0).clamp(110.0, 388.0)))
+    }
+
     /// Row `i`'s ids as the bar counts them.
     fn ids(&self, i: usize) -> Vec<String> {
-        let mut v: Vec<String> = self.rows.get(i).map(|r| r.iter().map(|x| x.0.clone()).collect()).unwrap_or_default();
-        if self.mirrored {
-            v.reverse();
+        let mut v = Vec::new();
+        for (line, _) in self.rows.iter().zip(&self.lines).filter(|x| x.1.0 == i) {
+            let ids = line.iter().map(|x| x.0.clone());
+            if self.mirrored { v.extend(ids.rev()) } else { v.extend(ids) }
         }
         v
     }
@@ -284,20 +334,21 @@ pub fn land(d: &BarDef, v: &View, what: &Dragged, open: Option<&str>, x: f32, y:
     let up = g.place.upright();
     let off = |r: &Area| if up { (x - r.mid().0).abs() - r.w / 2.0 } else { (y - r.mid().1).abs() - r.h / 2.0 };
     let past = |r: &Area| if up { (y - r.mid().1).abs() - r.h / 2.0 } else { (x - r.mid().0).abs() - r.w / 2.0 };
-    let Some((row, frame)) = g.frames.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { return Land::Out };
+    let Some((line, frame)) = g.frames.iter().enumerate().min_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { return Land::Out };
     if off(frame) > REACH || past(frame) > REACH * 1.5 {
         return Land::Out;
     }
-    let mids: Vec<f32> = g.rows[row].iter().map(|(_, r)| if up { r.mid().1 } else { r.mid().0 }).collect();
+    let mids: Vec<f32> = g.rows[line].iter().map(|(_, r)| if up { r.mid().1 } else { r.mid().0 }).collect();
     let k = bars::gap_at(&mids, if up { y } else { x });
-    Land::Gap { row, k: if g.mirrored { mids.len() - k } else { k } }
+    let (row, before) = g.lines[line];
+    Land::Gap { row, k: before + if g.mirrored { mids.len() - k } else { k } }
 }
 
 /// Lets `what` go at `to`. Returns the id of a new button in the bar ("" none).
 pub fn drop(d: &mut BarDef, v: &View, what: Dragged, to: &Land) -> String {
     let skip = if let Dragged::Button(id) = &what { Some(id.as_str()) } else { None };
     let g = layout(d, v, skip, None);
-    let two = g.rows.len() > 1;
+    let two = g.lines.iter().any(|l| l.0 > 0);
     match (what, to) {
         (Dragged::Button(id), Land::Gap { row, k }) => {
             let ids = g.ids(*row);
@@ -378,6 +429,66 @@ mod tests {
                 let shown = g.rows.iter().map(Vec::len).sum::<usize>();
                 let all = d.buttons.iter().filter(|b| b.kind().unwrap().exists_on(on::ANDROID)).count();
                 assert_eq!(shown, all - usize::from(place.upright() && d.holds("title")), "{place:?}");
+            }
+        }
+    }
+
+    /// An iPad with its keyboard up leaves little: the drawer still stands clear of the bar. A
+    /// Fach is filled, so it keeps more room beside it than the others.
+    #[test]
+    fn a_low_window_and_the_room_beside_a_fach() {
+        for h in (350..900).step_by(7).map(|h| h as f32) {
+            for (w, rows, place) in [(1180.0, Rows::Two, Place::Top), (1180.0, Rows::One, Place::Top), (1280.0, Rows::Two, Place::Bottom), (1280.0, Rows::One, Place::Bottom), (1280.0, Rows::One, Place::Float), (780.0, Rows::Two, Place::Top)] {
+                let (d, v) = (BarDef { rows, place, ..BarDef::writing() }, view(w, h));
+                let g = layout(&d, &v, None, None);
+                let (first, last) = (g.frames[0], *g.frames.last().unwrap());
+                let clear = if place == Place::Bottom { g.drawer.bottom() < first.y && last.bottom() <= h } else { last.bottom() < g.drawer.y && g.drawer.bottom() <= h };
+                assert!((clear || h < 390.0) && g.drawer.h >= 110.0 && g.drawer.y >= 84.0 && first.y >= 84.0, "{w}x{h} {rows:?} {place:?}: {:?} {:?}", g.frames, g.drawer);
+                // Typing in its search it always shows a row of tiles.
+                let d = g.searching(&v).unwrap_or(g.drawer);
+                assert!(d.h >= 170.0 && d.bottom() <= h, "{w}x{h} {rows:?} {place:?}: {d:?}");
+            }
+        }
+        let mut d = BarDef { rows: Rows::One, ..BarDef::writing() };
+        let fach = tap_tile(&mut d, bars::fresh("fach", None, on::ANDROID, false), None);
+        let g = layout(&d, &view(2400.0, 900.0), None, None);
+        assert_eq!((g.button(&fach).unwrap().w, g.button("undo").unwrap().w), (60.0 * g.k, 52.0 * g.k));
+    }
+
+    /// As wide as a phone: more lines, not buttons too small to hit; and what is let go in one of
+    /// them stands there.
+    #[test]
+    fn a_narrow_window_breaks_the_rows() {
+        for left_handed in [false, true] {
+            let v = View { left_handed, ..view(400.0, 776.0) };
+            for (n, rows) in [(1, Rows::One), (2, Rows::Two)] {
+                let d = BarDef { rows, ..BarDef::writing() };
+                let g = layout(&d, &v, None, None);
+                assert!(g.k >= LEAST && g.rows.len() > n && g.lines.len() == g.rows.len() && g.lines.last().unwrap().0 == n - 1, "{} lines at {}", g.rows.len(), g.k);
+                assert!(g.frames.iter().all(|f| f.x >= 0.0 && f.right() <= 400.0) && g.frames.last().unwrap().bottom() < g.drawer.y, "{:?} {:?}", g.frames, g.drawer);
+                let all: Vec<String> = (0..n).flat_map(|i| g.ids(i)).collect();
+                let kept: Vec<String> = d.buttons.iter().filter(|b| g.button(&b.id).is_some()).map(|b| b.id.clone()).collect();
+                assert_eq!({ let mut a = all.clone(); a.sort(); a }, { let mut k = kept.clone(); k.sort(); k });
+                // Between two buttons of the second line, and one of the first line taken there.
+                let line = &g.rows[1];
+                let (a, b) = (line[1].0.clone(), line[2].0.clone());
+                let (x, y) = ((line[1].1.right() + line[2].1.x) / 2.0, line[1].1.mid().1);
+                for what in [Dragged::New(bars::fresh("timer", None, on::ANDROID, false)), Dragged::Button("undo".into())] {
+                    let mut d = d.clone();
+                    let to = land(&d, &v, &what, None, x, y);
+                    let skip = if let Dragged::Button(id) = &what { Some(id.as_str()) } else { None };
+                    let Land::Gap { row, k } = to.clone() else { panic!("{to:?}") };
+                    let open = layout(&d, &v, skip, Some((row, k))).gap.expect("a gap");
+                    assert!((open.mid().1 - y).abs() < 1.0, "in that line: {open:?} {y}");
+                    let new = drop(&mut d, &v, what.clone(), &to);
+                    let id = if new.is_empty() { "undo".to_string() } else { new };
+                    let ids: Vec<&str> = d.buttons.iter().map(|b| b.id.as_str()).collect();
+                    let at = |x: &str| ids.iter().position(|i| *i == x).unwrap();
+                    let (first, second) = if left_handed { (&b, &a) } else { (&a, &b) };
+                    if a != "undo" && b != "undo" {
+                        assert!(at(first) < at(&id) && at(&id) < at(second), "{first} {id} {second}: {ids:?}");
+                    }
+                }
             }
         }
     }

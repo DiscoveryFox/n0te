@@ -3232,7 +3232,7 @@ class NotebookActivity : ComponentActivity() {
                     val at = startSheet?.also { startSheet = null }?.takeIf { sid -> m.placed.any { it.sheetId == sid } }
                     if (at != null) { view.showPage(at, animate = false); startView?.let { v -> startView = null; view.post { goTo(at, v) } } }
                     else if (last.isEmpty() || !view.restoreCamera(last)) {
-                        if (Settings.pageScale != "width") m.placed.firstOrNull { it.side == 0 }?.let { view.showPage(it.sheetId, animate = false) }
+                        if (Settings.pageScale != "width") m.placed.firstOrNull { it.side == 0 }?.let { view.showPage(it.sheetId, animate = false) } else view.fitWidth()
                     }
                     // Shared from another app ("Teilen → n0te"): onto the page in view, once.
                     shareItems?.takeIf { it.isNotEmpty() }?.let { items ->
@@ -4495,6 +4495,13 @@ class NotebookActivity : ComponentActivity() {
                 with(dens) { PaddingValues(start = (barRoom.first - r.left).coerceIn(0f, r.width() / 2f).toDp(), end = (barRoom.second - (root.width - r.right)).coerceIn(0f, r.width() / 2f).toDp(),
                     bottom = (barRoom.third - (root.height - r.bottom)).coerceIn(0f, r.height() / 2f).toDp()) }
             } ?: PaddingValues()
+            // … and so do its pages.
+            if (graph == null && slides?.present != true) {
+                val head = if (headUp) with(dens) { 48.dp.toPx() } else 0f
+                val ltr = androidx.compose.ui.unit.LayoutDirection.Ltr
+                val (l, e, f) = with(dens) { Triple(room.calculateLeftPadding(ltr).toPx(), room.calculateRightPadding(ltr).toPx(), room.calculateBottomPadding().toPx()) }
+                androidx.compose.runtime.SideEffect { view.barRoom(l, if (barSpace > 0f) barSpace + head else 0f, e, f) }
+            }
             Box(Modifier.fillMaxSize().padding(room)) {
                 // Slide mode (Slides.kt): presenting shows only its controls.
                 slides?.let { s ->
@@ -4602,7 +4609,8 @@ class NotebookActivity : ComponentActivity() {
                     else -> 18.dp
                 }
                 // While a graph is edited only its own controls show.
-                if (graph == null) Row(Modifier.align(Alignment.BottomEnd).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = chipsBottom),
+                // (Under the bar's editor they would show at its drawer's edge.)
+                if (graph == null && !barEditing) Row(Modifier.align(Alignment.BottomEnd).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = chipsBottom),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
                     if (onTextPage && textEdit == null) ModeSwitch()
@@ -5807,7 +5815,9 @@ class NotebookActivity : ComponentActivity() {
             val key = lk.fach ?: "bar:${b.id}"
             val tint = sk.tint(on && !ring, enabled)
             val icon = s * 22f / 38f
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // (A Fach is filled: it keeps clear of its neighbours, open or not.)
+            val air = if (fach) (if (lk.upright) Modifier.padding(vertical = 4.dp) else Modifier.padding(horizontal = 4.dp)) else Modifier
+            Column(air, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     // (Its kind too: a menu opened another way hangs from it.)
                     Modifier.then(if (lk.fach == null) Modifier.anchor(key).anchor(if (b.kind == "share") "export" else b.kind) else Modifier).size(width = if (b.kind == "eraser" || b.kind == "select") s * 44f / 38f else s, height = s).clip(shape)
@@ -6093,7 +6103,7 @@ class NotebookActivity : ComponentActivity() {
                         }, contentAlignment = Alignment.Center) {
                         val on = colorIdx == i && freeInk == null
                         Box(Modifier.size(if (on) 24.dp else 18.dp).clip(CircleShape).background(Color(c))
-                            .border(2.dp, if (on) Ui.Chalk else Color.Transparent, CircleShape))
+                            .border(if (on) 2.dp else 1.dp, if (on) Ui.Chalk else if (Bars.lost(c)) Ui.Chalk.copy(alpha = 0.35f) else Color.Transparent, CircleShape))
                     }
                 }
             }

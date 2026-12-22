@@ -214,6 +214,10 @@ impl Look<'_> {
     }
 }
 
+/// The room beside a Fach in the bar, more than between other buttons (core `bar_layout` has the
+/// same in the editor).
+const FACH_AIR: f32 = 4.0;
+
 /// A button's size (px).
 fn size_of(b: &Button, k: f32) -> f32 {
     bar_skin().tool * b.size.scale() * k
@@ -227,6 +231,7 @@ fn button_w(app: &App, lk: &Look<'_>, b: &Button) -> f32 {
         "space" => d * 0.7,
         "title" => lk.title_px + 12.0,
         "eraser" | "select" => d * 44.0 / 38.0,
+        "fach" => d + 2.0 * FACH_AIR,
         kind => tablet::toolbar::group_w(&app.tablet, lk.def, kind).map_or(d, |w| w * lk.k),
     };
     if b.label && !matches!(b.kind.as_str(), "divider" | "space" | "title" | "colors" | "widths" | "favourites") { w.max(b.name(en()).chars().count() as f32 * 5.4 + 6.0) } else { w }
@@ -402,7 +407,9 @@ fn item<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
         "colors" | "widths" | "favourites" => return tablet::toolbar::group_item(app, lk.def, &b.kind, lk.k, lk.upright()),
         _ => {}
     }
-    vec![face(app, s, o, b, lk, d)]
+    let f = face(app, s, o, b, lk, d);
+    // (A Fach is filled: it keeps clear of its neighbours, open or not.)
+    vec![if b.kind == "fach" { container(f).padding(if lk.upright() { [FACH_AIR, 0.0] } else { [0.0, FACH_AIR] }).into() } else { f }]
 }
 
 /// How a button looks now: its icon, whether it is picked, whether it can be used; None: its
