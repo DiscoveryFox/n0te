@@ -49,8 +49,17 @@ pub fn friends_alone(root: &Path, opts: &FriendsOptions, budget: Duration) -> Ro
         });
         rt.shutdown_timeout(Duration::from_secs(1));
         let f = lock(&friends);
+        let muted = Notes::read(&part.dir.join("notes.json")).muted;
         // (What only matters while somebody looks is left out.)
-        let news = rx.try_iter().filter_map(|e| api::news(&f, &e)).filter(|n| !matches!(n, News::Chat { .. } | News::Typing { .. })).collect();
+        let news: Vec<News> = rx.try_iter().filter_map(|e| api::news(&f, &e)).filter(|n| !matches!(n, News::Chat { .. } | News::Typing { .. })).collect();
+        let news = Vec::into_iter(news)
+            .map(|mut n| {
+                if let News::Message { chat, quiet, .. } = &mut n {
+                    *quiet |= muted.contains(chat);
+                }
+                n
+            })
+            .collect();
         let round = round.unwrap_or_default();
         Round { news, waiting: round.waiting as u32, finished: round.finished, again }
     };

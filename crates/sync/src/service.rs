@@ -172,6 +172,14 @@ pub fn run_in_app(device_name: &str) -> Res<()> {
     service()
 }
 
+/// The app the service runs in is in front, or not (iOS): behind, friends' connections are closed,
+/// iOS stops them within seconds anyway. Never waits.
+pub fn friends_awake(on: bool) {
+    if let Some(e) = ENGINE.get() {
+        e.friends_awake(on);
+    }
+}
+
 pub(crate) fn log(msg: &str) {
     eprintln!("{msg}");
     log_file(msg);
