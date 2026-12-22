@@ -125,9 +125,9 @@ object SyncHub : SyncListener {
     fun start(ctx: Context) {
         app = ctx.applicationContext
         (app as? android.app.Application)?.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-            override fun onActivityResumed(a: android.app.Activity) { front = java.lang.ref.WeakReference(a); Together.resumed() }
-            override fun onActivityPaused(a: android.app.Activity) { if (front?.get() === a) front = null; Together.paused() }
-            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
+            override fun onActivityResumed(a: android.app.Activity) { front = java.lang.ref.WeakReference(a); Together.resumed(); FriendsWake.resumed() }
+            override fun onActivityPaused(a: android.app.Activity) { if (front?.get() === a) front = null; Together.paused(); FriendsWake.paused() }
+            override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) = begin()
             override fun onActivityStarted(a: android.app.Activity) {}
             override fun onActivityStopped(a: android.app.Activity) {}
             override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
@@ -135,6 +135,15 @@ object SyncHub : SyncListener {
         })
         NativeContext.init(app)
         Together.init(app)
+        FriendsWake.init(app)
+    }
+
+    /** The engine is wanted: from the first screen on (or "Sofort"). A process Android only woke for a look at friends' messages does without. */
+    @Volatile var wanted = false
+        private set
+    fun begin() {
+        if (wanted) return
+        wanted = true
         tryStart()
     }
 
@@ -149,7 +158,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started(); Friends.started() }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started(); Friends.started(); FriendsWake.started() }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -288,6 +297,7 @@ object SyncHub : SyncListener {
             }
             // pkg G: own devices working together (news, settings, copies, two views together).
             Together.onEvent(event)
+            FriendsWake.onEvent(event)
             listeners.forEach { it(event) }
         }
     }

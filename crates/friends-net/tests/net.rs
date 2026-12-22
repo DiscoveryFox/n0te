@@ -599,7 +599,14 @@ fn a_file_for_a_friend() {
     assert_eq!(place.split(',').count(), 3, "in parts of 8 MB");
     let here = b.dir.join("Mathe von Alex.pdf");
     b.net().take_file(ia, offer.clone(), &place, &here);
-    until("here", || b.ears.files.lock().unwrap().iter().any(|n| matches!(n, FileNote::Here { .. })));
+    let began = Instant::now();
+    // (20 MB opened and checked by a build without optimisation: up to 23 s on two busy cores.)
+    until_in(120, "fetched", || {
+        let files = b.ears.files.lock().unwrap();
+        assert!(!files.iter().any(|n| matches!(n, FileNote::Failed { .. })), "after {:?}: {files:?}", began.elapsed());
+        files.iter().any(|n| matches!(n, FileNote::Here { .. }))
+    });
+    println!("fetched in {:?}", began.elapsed());
     assert!(std::fs::read(&here).unwrap() == data);
     until("cleared up", || t.cloud.names().is_empty());
     // It is gone: they are told to ask again, and nothing half remains.

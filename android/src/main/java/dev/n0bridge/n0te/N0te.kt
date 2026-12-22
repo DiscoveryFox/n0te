@@ -20,6 +20,8 @@ class N0teApp : Application() {
         CrashLog.install(this)
         // Test mode's record (before anything else, so it sees the start).
         Diag.init(this)
+        // Before the start: a look while n0te is closed has something to tell at once.
+        FriendsWake.show = { ctx, news -> FriendsNotify.show(ctx, news) }
         N0te.init(this)
     }
 }
