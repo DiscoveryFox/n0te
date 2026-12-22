@@ -177,4 +177,24 @@ pub enum Event {
     /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook
     /// (already made safe: `Watch::clamped`).
     Watch { device: String, guest: bool, watch: n0te_core::video::player::Watch },
+    // pkg G: own devices working together.
+    /// An own device told what it is doing (core `together::Now` JSON): where it is, its battery.
+    Now { device: String, data: Vec<u8> },
+    /// The shared settings changed through an own device: hand over the app's own again
+    /// ([`Engine::settings_put`]) and apply what comes back.
+    Settings,
+    /// An own device knocks ("Anklopfen"): show a short notice.
+    Knock { device: String, name: String },
+    /// Own device `by` gave this device the name `name`: keep it (the engine uses it already).
+    Renamed { device: String, by: String, name: String },
+    /// An own device asks to open `notebook` at page `sheet` showing `viewport` (sheet points;
+    /// all 0: wherever it opens) at `zoom` ("Dort öffnen", "Weitermachen").
+    OpenAt { device: String, notebook: String, sheet: String, viewport: [f32; 4], zoom: f32 },
+    /// Something copied on an own device: for the clipboard (where "Kopiertes auf allen Geräten
+    /// einfügen" is on) and n0te's own paste.
+    Copied { device: String, name: String, copied: n0te_core::together::Copied },
+    /// An own device works together with this one in `notebook` (`on`) or no more: `mode`
+    /// [`proto::MUTUAL`], [`proto::BE_MY_PEN`] (this one becomes its writing surface) or
+    /// [`proto::I_AM_YOUR_PEN`] (it is this one's writing surface).
+    Together { device: String, notebook: String, mode: u8, on: bool },
 }
