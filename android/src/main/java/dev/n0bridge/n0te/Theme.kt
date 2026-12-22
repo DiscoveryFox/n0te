@@ -46,9 +46,18 @@ data class Look(
     val backdrop: String = "", val backdropColors: List<Long> = emptyList(), val backdropStep: Float = 24f,
     val motion: String = "normal", val sounds: String = "none",
     val barForm: String = "pill", val barLabels: String = "icons", val pen: String = "dots", val choices: String = "fields",
+    val greeting: Boolean = false, val glass: Float = 0f,
 ) {
     /** What the design calls [key] (a key of core look::WORDS); null: n0te's own word. */
     fun word(key: String, english: Boolean): String? = if (english) wordsEn[key] ?: wordsDe[key] else wordsDe[key]
+
+    /** The library's title (core look::Look::title): the greeting by [hour] or the design's word for it ("{n}": [notebooks]). */
+    fun title(notebooks: Int, hour: Int): String =
+        if (greeting) greetingAt(hour) else (wordsDe["library"] ?: "Bibliothek").replace("{n}", notebooks.toString())
+
+    companion object {
+        fun greetingAt(hour: Int): String = when (hour % 24) { in 5..10 -> "Guten Morgen"; in 11..16 -> "Guten Tag"; in 17..21 -> "Guten Abend"; else -> "Gute Nacht" }
+    }
 }
 
 /** Something drawn behind the library (snow, fairy lights, stars, …); colours 0xAARRGGBB. */
@@ -100,6 +109,9 @@ object Themes {
     /** How many of [builtins] are the classics; the rest are the special ones. */
     var classics = 1
         private set
+    /** How many after the classics are the worlds (1.0). */
+    var worlds = 0
+        private set
     val all: List<Theme> get() = builtins + imported
     private var dir: File? = null
 
@@ -109,6 +121,7 @@ object Themes {
         runCatching {
             builtins = uniffi.n0te_ffi.designBuiltins().map(::fromCore)
             classics = uniffi.n0te_ffi.designClassics().toInt()
+            worlds = uniffi.n0te_ffi.designWorlds().toInt()
         }.onFailure { Log.e(N0te.TAG, "built-in designs unavailable", it) }
         reloadImported()
     }
@@ -133,7 +146,7 @@ object Themes {
         fontBody = l.fontBody, fontHeading = l.fontHeading, fontLabel = l.fontLabel, headingCase = l.headingCase, labelCase = l.labelCase, fontScale = l.fontScale,
         wordsDe = l.wordsDe, wordsEn = l.wordsEn, iconStroke = l.iconStroke, iconStyle = l.iconStyle,
         backdrop = l.backdrop, backdropColors = l.backdropColors.map(::argb), backdropStep = l.backdropStep,
-        motion = l.motion, sounds = l.sounds, barForm = l.barForm, barLabels = l.barLabels, pen = l.pen, choices = l.choices,
+        motion = l.motion, sounds = l.sounds, barForm = l.barForm, barLabels = l.barLabels, pen = l.pen, choices = l.choices, greeting = l.greeting, glass = l.glass,
     )
 
     fun fromCore(d: FfiDesign) = Theme(

@@ -28,6 +28,7 @@ mod formula;
 mod import;
 mod instruments;
 mod laser;
+mod looks;
 // 1.0 pkg M: hold menu, invite facts, QR codes.
 mod menus;
 mod panes;

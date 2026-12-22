@@ -182,11 +182,11 @@ fun PageMenuBody(p: MenuPage, outline: Boolean, readOnly: Boolean, host: PageMen
     var sure by remember(p.node) { mutableStateOf(false) }
     val marked = host.isMarked(p.node)
     MenuIconRow(buildList {
-        if (offer.rename) add(MenuIcon(Glyph.PEN, "Umbenennen") { close(); rename(p.node, outlineTitle(host, p.node)) })
-        if (outline) add(MenuIcon(Glyph.MARK, if (marked) "Gemerkt" else "Merken", selected = marked) { host.mark(p.node, !marked) })
+        if (offer.rename) add(MenuIcon(Glyph.PEN, Ui.word("rename", "Umbenennen")) { close(); rename(p.node, outlineTitle(host, p.node)) })
+        if (outline) add(MenuIcon(Glyph.MARK, if (marked) "Gemerkt" else Ui.word("bookmark", "Merken"), selected = marked) { host.mark(p.node, !marked) })
         if (offer.beside) add(MenuIcon(Glyph.SPLIT, "Daneben") { close(); host.beside(p.sheetId) })
         if (offer.laptop) add(MenuIcon(Glyph.LAPTOP, "Am Laptop") { close(); host.onLaptop(p.sheetId) })
-        add(MenuIcon(Glyph.TRASH, if (sure) "Wirklich löschen?" else "Löschen", selected = sure, danger = true, enabled = offer.delete) {
+        add(MenuIcon(Glyph.TRASH, if (sure) "Wirklich löschen?" else Ui.word("delete", "Löschen"), selected = sure, danger = true, enabled = offer.delete) {
             if (!sure) sure = true else { close(); host.delete(p.node, p.what) }
         })
     })
@@ -195,8 +195,8 @@ fun PageMenuBody(p: MenuPage, outline: Boolean, readOnly: Boolean, host: PageMen
     rows.forEach { s ->
         when (s) {
             PageSub.PAPER -> if (offer.paper) MenuSub(Glyph.PAGE, "Papier & Format") { sub = s }
-            PageSub.TURN -> if (offer.turn) MenuSub(Glyph.RELOAD, "Drehen") { sub = s }
-            PageSub.MOVE -> if (offer.move) MenuSub(Glyph.SWAP, "Verschieben") { sub = s }
+            PageSub.TURN -> if (offer.turn) MenuSub(Glyph.RELOAD, Ui.word("rotate", "Drehen")) { sub = s }
+            PageSub.MOVE -> if (offer.move) MenuSub(Glyph.SWAP, Ui.word("move", "Verschieben")) { sub = s }
         }
     }
     // A board becomes ordinary pages (BoardPages.kt).
@@ -247,7 +247,7 @@ private fun PaperSub(p: MenuPage, host: PageMenuHost, close: () -> Unit, back: (
 /** Drehen: with everything on it (Hoch/Quer only changes the format). */
 @Composable
 private fun TurnSub(p: MenuPage, host: PageMenuHost, back: () -> Unit) {
-    MenuBack("Drehen", back)
+    MenuBack(Ui.word("rotate", "Drehen"), back)
     MenuRow(Glyph.RELOAD, "Nach rechts drehen") { host.turn(listOf(p.node), 1) }
     MenuRow(Glyph.UNDO, "Nach links drehen") { host.turn(listOf(p.node), -1) }
 }
@@ -255,7 +255,7 @@ private fun TurnSub(p: MenuPage, host: PageMenuHost, back: () -> Unit) {
 /** Verschieben: up, down, into the group above, out of its group (only the ways there are). */
 @Composable
 private fun MoveSub(node: String, host: PageMenuHost, back: () -> Unit) {
-    MenuBack("Verschieben", back)
+    MenuBack(Ui.word("move", "Verschieben"), back)
     val ways = PageMenuRules.moves(host.outlineRows, node)
     if (ways.isEmpty()) MenuMuted("Keine andere Stelle")
     ways.forEach { m ->
@@ -279,10 +279,10 @@ fun GroupMenuBody(g: MenuGroup, host: PageMenuHost, rename: (String, String) -> 
     MenuSection(PageMenuRules.groupHeading(g.title))
     var sure by remember(g.node) { mutableStateOf(false) }
     MenuIconRow(listOf(
-        MenuIcon(Glyph.PEN, "Umbenennen") { close(); rename(g.node, g.title) },
-        MenuIcon(Glyph.PAGE, "Neue Seite") { close(); host.newPageIn(g.node) },
+        MenuIcon(Glyph.PEN, Ui.word("rename", "Umbenennen")) { close(); rename(g.node, g.title) },
+        MenuIcon(Glyph.PAGE, Ui.word("new_page", "Neue Seite")) { close(); host.newPageIn(g.node) },
         MenuIcon(Glyph.GROUP, "Untergruppe") { close(); host.newGroupIn(g.node) },
-        MenuIcon(Glyph.TRASH, if (sure) "Wirklich löschen?" else "Löschen", selected = sure, danger = true) {
+        MenuIcon(Glyph.TRASH, if (sure) "Wirklich löschen?" else Ui.word("delete", "Löschen"), selected = sure, danger = true) {
             if (!sure) sure = true else { close(); host.delete(g.node, "Gruppe") }
         },
     ))
@@ -290,7 +290,7 @@ fun GroupMenuBody(g: MenuGroup, host: PageMenuHost, rename: (String, String) -> 
     MenuRow(if (g.collapsed) Glyph.DOWN_ARROW else Glyph.UP_ARROW, if (g.collapsed) "Aufklappen" else "Zuklappen", trailing = { MenuNote("${g.count}") }) {
         close(); host.fold(g.node, !g.collapsed)
     }
-    MenuSub(Glyph.SWAP, "Verschieben") { moving = true }
+    MenuSub(Glyph.SWAP, Ui.word("move", "Verschieben")) { moving = true }
 }
 
 /** A paper to pick, as wide as its place in the row: a little sheet with its lines, its name under it. */
