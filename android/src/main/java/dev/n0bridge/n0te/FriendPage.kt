@@ -113,7 +113,7 @@ fun AboutPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, person: St
         }
     }
     when (ask) {
-        "block" -> AskDialog("${f.name} blockieren?", "Es kommt nichts mehr an und geht nichts mehr hin, geteilte Notizbücher werden zurückgenommen. ${f.name} erfährt es nicht.", { ask = "" }) {
+        "block" -> AskDialog("${f.name} blockieren?", "Solange ${f.name} blockiert ist, kommt nichts an und geht nichts hin. Was ${f.name} in der Zeit schreibt, kann danach noch kommen. Geteilte Notizbücher werden zurückgenommen. ${f.name} erfährt es nicht.", { ask = "" }) {
             Btn("Abbrechen", BtnKind.QUIET) { ask = "" }
             Btn("Blockieren", BtnKind.PRIMARY) { ask = ""; Friends.call({ it.friendsBlock(person, true) }) { Friends.refresh() } }
         }
@@ -233,7 +233,7 @@ fun GroupPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: Stri
                 })
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field(name, "Name der Gruppe", label = Ui.word("rename", "Umbenennen")) { name = it.take(60) }
+                Field(name, "Name der Gruppe", label = "Name der Gruppe") { name = it.take(60) }
                 if (name.trim() != g.name && name.isNotBlank()) Btn("Speichern", BtnKind.PRIMARY) { Friends.call({ it.friendsGroupRename(chat, name.trim()) }) { Friends.refresh() } }
             }
         }

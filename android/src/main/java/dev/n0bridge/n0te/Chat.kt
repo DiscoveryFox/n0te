@@ -321,7 +321,7 @@ private fun PartView(m: FriendMessage, p: FriendPart, host: FriendsHost, shape: 
         is FriendPart.Pen -> {
             val pen = remember(p.json) { FriendsLogic.pen(p.json) }
             if (pen == null) ThingCard({ GlyphIcon(Glyph.PEN, Ui.Muted, 24.dp) }, "Stift", "Dafür braucht n0te ein Update")
-            else ThingCard({ GlyphIcon(if (pen.kind == "MARKER") Glyph.MARKER else Glyph.PEN, Color(0xFF000000.toInt() or pen.color.toInt()), 26.dp) }, FriendsLogic.penName(pen), "") {
+            else ThingCard({ GlyphIcon(if (pen.kind == "MARKER") Glyph.MARKER else Glyph.PEN, Ui.Chalk, 26.dp) }, FriendsLogic.penName(pen), "") {
                 Box(Modifier.clip(Rows.shape(8f)).background(Color.White).padding(horizontal = 8.dp)) {
                     PenSample(runCatching { PenType.valueOf(pen.kind) }.getOrDefault(PenType.BALLPOINT), 0xFF000000.toInt() or pen.color.toInt(), pen.width, Modifier.width(190.dp).height(44.dp), alpha = if (pen.kind == "MARKER") Ui.HIGHLIGHT_ALPHA else 0xFF)
                 }
@@ -398,7 +398,9 @@ object FriendsTake {
     fun barName(text: String): String? {
         val mine = uniffi.n0te_ffi.barsLoad(null, null)
         val got = uniffi.n0te_ffi.barsImport(mine, text.take(200_000)) ?: return null
-        return uniffi.n0te_ffi.barsView(got, false).bars.lastOrNull()?.name
+        // (The import numbers a name that is taken here: the card says the bar's own.)
+        val own = runCatching { org.json.JSONObject(text).let { it.optJSONObject("bar") ?: it }.optString("name").trim() }.getOrNull()
+        return own?.takeIf { it.isNotEmpty() }?.take(40) ?: uniffi.n0te_ffi.barsView(got, false).bars.lastOrNull()?.name
     }
     fun bar(text: String) {
         val new = uniffi.n0te_ffi.barsImport(Settings.barsJson, text)
