@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -172,6 +171,9 @@ object SharePicks {
     }
 }
 
+/** A corner of at most [max] dp: the design's button radius decides (square designs stay square). */
+private fun corner(max: Float) = minOf(Ui.theme.style.button, max)
+
 /** Where the map is on screen: its top left (map units = dp) and zoom; gutters in dp. */
 private class MapView(val x: Float, val y: Float, val z: Float, val gl: Float, val gt: Float) {
     fun sx(v: Float) = gl + (v - x) * z
@@ -245,7 +247,7 @@ private fun TopBar(pick: SharePick, upload: Boolean, picked: List<String>, repic
         }
     }
     val close = @Composable {
-        Box(Modifier.padding(start = 6.dp).size(40.dp).clip(CircleShape).clickable(onClickLabel = "Schließen") { onClose() }, contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(start = 6.dp).size(40.dp).clip(RoundedCornerShape(corner(20f).dp)).clickable(onClickLabel = "Schließen") { onClose() }, contentAlignment = Alignment.Center) {
             GlyphIcon(Glyph.CLOSE, Ui.Muted, 18.dp)
         }
     }
@@ -280,7 +282,7 @@ private fun ViewSwitch(asList: Boolean, onPick: (Boolean) -> Unit) {
     Row(Modifier.clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape).padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(false to Glyph.GRID, true to Glyph.LIST).forEach { (list, g) ->
             val on = list == asList
-            Box(Modifier.size(26.dp).clip(CircleShape).background(if (on) Ui.Chalk else Color.Transparent).clickable(onClickLabel = if (list) "Liste" else "Karte") { onPick(list) },
+            Box(Modifier.size(26.dp).clip(RoundedCornerShape(corner(13f).dp)).background(if (on) Ui.Chalk else Color.Transparent).clickable(onClickLabel = if (list) "Liste" else "Karte") { onPick(list) },
                 contentAlignment = Alignment.Center) { GlyphIcon(g, if (on) Ui.Black else Ui.Chalk, 15.dp) }
         }
     }
@@ -423,7 +425,7 @@ private fun PageMapPane(
         val shape = RoundedCornerShape(minOf(Ui.theme.style.button, 18f).dp)
         Row(Modifier.align(Alignment.BottomEnd).padding(14.dp).clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape).padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            @Composable fun Step(label: String, up: Boolean) = Box(Modifier.size(26.dp).clip(CircleShape).clickable(onClickLabel = label) {
+            @Composable fun Step(label: String, up: Boolean) = Box(Modifier.size(26.dp).clip(RoundedCornerShape(corner(13f).dp)).clickable(onClickLabel = label) {
                 val nz = uniffi.n0te_ffi.pageMapZoomStep(v.z, up)
                 val xy2 = uniffi.n0te_ffi.pageMapZoomAbout(v.x, v.y, v.z, nz, w / 2f, h / 2f)
                 cam = floatArrayOf(xy2[0], xy2[1], nz)
@@ -514,7 +516,7 @@ private fun DrawScope.over(
         numbers[t.sheetId]?.let { n ->
             val s = "$n"
             val bw = maxOf(22f, s.length * 7f + 10f) * dp
-            drawRoundRect(accent, Offset(tl.x - 9f * dp, tl.y - 9f * dp), Size(bw, 22f * dp), CornerRadius(11f * dp))
+            drawRoundRect(accent, Offset(tl.x - 9f * dp, tl.y - 9f * dp), Size(bw, 22f * dp), CornerRadius(corner(11f) * dp))
             centred(s, bold.copy(color = Ui.OnAccent), tl.x - 9f * dp + bw / 2f, tl.y + 2f * dp)
         }
     }
@@ -523,16 +525,16 @@ private fun DrawScope.over(
         val tl = Offset(r.left * dp, r.top * dp)
         val sz = Size(r.width * dp, r.height * dp)
         if (tl.x > size.width || tl.y > size.height || tl.x + sz.width < 0 || tl.y + sz.height < 0) continue
-        drawRoundRect(if (share == 2) accent else Ui.Elevated, tl, sz, CornerRadius(10f * dp))
-        if (share == 1) drawRoundRect(accent, tl, sz, CornerRadius(10f * dp), style = Stroke(1.5f * dp))
+        drawRoundRect(if (share == 2) accent else Ui.Elevated, tl, sz, CornerRadius(corner(10f) * dp))
+        if (share == 1) drawRoundRect(accent, tl, sz, CornerRadius(corner(10f) * dp), style = Stroke(1.5f * dp))
         val l = measurer.measure(SharePicks.groupTitle(f), bold.copy(color = if (share == 2) Ui.OnAccent else Ui.Chalk))
         drawText(l, topLeft = Offset(tl.x + 10f * dp, tl.y + (sz.height - l.size.height) / 2f))
     }
     frame?.let { (a, b) ->
         val tl = Offset(minOf(a.x, b.x), minOf(a.y, b.y))
         val sz = Size(kotlin.math.abs(a.x - b.x), kotlin.math.abs(a.y - b.y))
-        drawRoundRect(accent.copy(alpha = 0.08f), tl, sz, CornerRadius(10f * dp))
-        drawRoundRect(accent, tl, sz, CornerRadius(10f * dp), style = Stroke(2f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * dp, 5f * dp))))
+        drawRoundRect(accent.copy(alpha = 0.08f), tl, sz, CornerRadius(corner(10f) * dp))
+        drawRoundRect(accent, tl, sz, CornerRadius(corner(10f) * dp), style = Stroke(2f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * dp, 5f * dp))))
     }
     // The edges: column names at the top, row numbers at the left (they stay while the map moves).
     val ground = Ui.Black.copy(alpha = 0.94f)
@@ -553,8 +555,8 @@ private fun DrawScope.over(
         val s = "${r.number}"
         val bw = maxOf(38f, s.length * 7f + 10f) * dp
         val at = Offset((v.gl * dp - bw) / 2f, mid - 14f * dp)
-        drawRoundRect(if (share == 2) accent else Ui.Elevated, at, Size(bw, 28f * dp), CornerRadius(14f * dp))
-        if (share == 1) drawRoundRect(accent, at, Size(bw, 28f * dp), CornerRadius(14f * dp), style = Stroke(1.5f * dp))
+        drawRoundRect(if (share == 2) accent else Ui.Elevated, at, Size(bw, 28f * dp), CornerRadius(corner(14f) * dp))
+        if (share == 1) drawRoundRect(accent, at, Size(bw, 28f * dp), CornerRadius(corner(14f) * dp), style = Stroke(1.5f * dp))
         centred(s, bold.copy(fontSize = 13.sp, color = if (share == 2) Ui.OnAccent else Ui.Chalk), at.x + bw / 2f, mid)
     }
 }
@@ -584,9 +586,9 @@ private fun PageList(pick: SharePick, picked: List<String>, order: List<String>,
         }
         out
     }
-    @Composable fun Check(share: Int) = Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+    @Composable fun Check(share: Int) = Box(Modifier.size(20.dp).clip(RoundedCornerShape(corner(6f).dp))
         .background(if (share == 2) Ui.Red else if (share == 1) Ui.Red.copy(alpha = 0.25f) else Color.Transparent)
-        .border(1.5.dp, if (share == 0) Ui.Muted else Ui.Red, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+        .border(1.5.dp, if (share == 0) Ui.Muted else Ui.Red, RoundedCornerShape(corner(6f).dp)), contentAlignment = Alignment.Center) {
         if (share == 2) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 14.dp)
     }
     @Composable fun Place(id: String) = Box(Modifier.width(26.dp), contentAlignment = Alignment.CenterEnd) {
