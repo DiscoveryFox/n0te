@@ -1763,6 +1763,9 @@ impl App {
             Message::CloseRequested(_) => {
                 crate::together::closing(self);
                 self.save_all();
+                // Stored before the window and the renderer are taken down: should that go wrong
+                // (graphics drivers do), nothing is lost.
+                crate::saver::flush();
                 return iced::exit();
             }
             Message::CheckUpdate => return self.check_update(),
