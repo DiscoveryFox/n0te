@@ -105,7 +105,7 @@ fn p03_a_removed_device_never_comes_back_through_a_third_own_device() {
         let gone = w.devs[lost].f.my_device();
         w.links.clear();
         w.devs[pc].online = false;
-        w.devs[b].f.remove_device(&gone, w.now).unwrap();
+        w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
         w.link(a, b);
         w.run(4);
         assert!(!has(&w, a, b, gone));
@@ -155,14 +155,14 @@ fn p05_finder_first_is_said_and_words_settle_it() {
     w.links.clear();
     let (tablet, phone, chat) = (w.devs[b].f.my_device(), w.devs[lost].f.my_device(), w.chat(a, b));
     let (pa, pb) = (w.id(a), w.id(b));
-    w.devs[lost].f.remove_device(&tablet, w.now).unwrap();
+    w.devs[lost].f.remove_device(&tablet, &[], w.now).unwrap();
     w.devs[lost].f.set_name("Lea", 7, w.now).unwrap();
     w.link(a, lost);
     w.run(3);
     assert!(has(&w, a, b, phone) && !has(&w, a, b, tablet), "nobody can tell yet");
     w.links.clear();
     // Lea speaks: from now on Alex believes neither, and both are told why.
-    w.devs[b].f.remove_device(&phone, w.now).unwrap();
+    w.devs[b].f.remove_device(&phone, &[], w.now).unwrap();
     assert_eq!(w.devs[b].f.heard(), [(pa, false)]);
     w.link(a, b);
     w.run(10);
@@ -205,11 +205,11 @@ fn a_tablet_that_was_thrown_out_says_it_was_not_me() {
     w.links.clear();
     w.relay();
     let (tablet, chat) = (w.devs[b].f.my_device(), w.chat(a, b));
-    w.devs[lost].f.remove_device(&tablet, w.now).unwrap();
+    w.devs[lost].f.remove_device(&tablet, &[], w.now).unwrap();
     w.run(4);
     assert!(heard(&w, b, |e| *e == Event::RemovedHere) && !has(&w, a, b, tablet));
     w.restart(b);
-    w.devs[b].f.not_me(w.now).unwrap();
+    w.devs[b].f.settle_devices(&[], w.now).unwrap();
     assert_eq!(w.devs[b].f.my_card().devices.len(), 1);
     w.run(5);
     assert!(w.devs[a].f.friend(&w.id(b)).unwrap().devices.is_empty() && w.devs[a].f.in_doubt().len() == 1);
@@ -235,14 +235,14 @@ fn whoever_was_taken_off_can_object_for_two_weeks() {
         w.run(3);
         w.links.clear();
         let (tablet, gone) = (w.devs[b].f.my_device(), w.devs[old].f.my_device());
-        w.devs[b].f.remove_device(&gone, w.now).unwrap();
+        w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
         w.link(a, b);
         w.run(3);
         w.links.clear();
         assert_eq!(w.devs[b].f.heard(), [(w.id(a), true)]);
         w.days(days);
         assert_eq!(w.devs[a].f.expects_strangers(w.now), doubt);
-        w.devs[old].f.remove_device(&tablet, w.now).unwrap();
+        w.devs[old].f.remove_device(&tablet, &[], w.now).unwrap();
         w.relay();
         w.run(5);
         assert_eq!((w.devs[a].f.in_doubt().len() == 1, has(&w, a, b, tablet)), (doubt, !doubt));
@@ -270,9 +270,9 @@ fn in_doubt_nobody_among_group_members() {
     let (tablet, phone) = (w.devs[b].f.my_device(), w.devs[lost].f.my_device());
     w.links.clear();
     w.devs[b].online = false;
-    w.devs[lost].f.remove_device(&tablet, w.now).unwrap();
+    w.devs[lost].f.remove_device(&tablet, &[], w.now).unwrap();
     w.run(3);
-    w.devs[b].f.remove_device(&phone, w.now).unwrap();
+    w.devs[b].f.remove_device(&phone, &[], w.now).unwrap();
     w.devs[b].online = true;
     w.run(5);
     assert!(heard(&w, c, |e| *e == Event::InDoubt { person: pb, group: Some(g) }));
@@ -606,7 +606,7 @@ fn what_never_expires_is_put_there_again_in_time() {
     (w.devs[a].online, w.devs[lost].online) = (false, false);
     w.relay();
     let gone = w.devs[lost].f.my_device();
-    w.devs[b].f.remove_device(&gone, w.now).unwrap();
+    w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
     let (mut last, mut n) = (w.now, 0);
     for day in 0..80 {
         for _ in 0..2 {
@@ -642,7 +642,7 @@ fn p12_the_removal_waits_for_a_friend_who_is_away() {
     w.links.clear();
     w.devs[a].online = false; // the summer holidays
     let gone = w.devs[lost].f.my_device();
-    w.devs[b].f.remove_device(&gone, w.now).unwrap();
+    w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
     w.days(80);
     assert_eq!(w.devs[b].f.heard(), [(w.id(a), false)]);
     w.relay();
@@ -688,7 +688,7 @@ fn p13_every_vault_since_the_last_removal_is_good() {
     let vault = w.devs[n].f.vault(false, w.now).unwrap();
     assert!(!w.devs[n].f.vault_due());
     let gone = w.devs[third].f.my_device();
-    w.devs[n].f.remove_device(&gone, w.now).unwrap();
+    w.devs[n].f.remove_device(&gone, &[], w.now).unwrap();
     assert!(w.devs[n].f.vault_due() && w.devs[n].f.my_card().recovery.is_empty());
     w.run(3);
     w.devs[n].online = false;
@@ -789,7 +789,7 @@ fn p17_a_removed_device_no_longer_speaks_for_its_owner_in_a_group() {
     w.links.clear();
     w.devs[c].online = false;
     let gone = w.devs[lost].f.my_device();
-    w.devs[b].f.remove_device(&gone, w.now).unwrap();
+    w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
     w.link(a, b);
     w.run(5);
     w.links.clear();

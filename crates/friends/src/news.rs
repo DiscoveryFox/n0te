@@ -1,13 +1,15 @@
 //! What letters say: the kinds and their contents. Kinds are only ever added, and fields only at the
 //! end with `#[serde(default)]` ([`crate::codec`]).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatId, Check, Have, Known, Marks, MsgId, Record};
 use crate::friends::{Friend, Settings};
 use crate::group::Group;
 use crate::outbox::{ItemId, Rel, Who};
-use crate::person::{Cards, PersonId};
+use crate::person::{Cards, PersonId, StepId};
 use crate::Millis;
 
 pub(crate) const RECORDS: u16 = 1;
@@ -134,6 +136,8 @@ pub(crate) struct Reveal {
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Own {
     pub cards: Option<Cards>,
+    /// Removals in `cards` or elsewhere that don't count there.
+    pub refused: BTreeSet<StepId>,
     pub friends: Vec<(PersonId, Friend)>,
     pub removed: Vec<(PersonId, u64)>,
     pub groups: Vec<Group>,

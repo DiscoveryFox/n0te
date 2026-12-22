@@ -317,7 +317,7 @@ mod tests {
             World { me: DeviceKeys::new(&mut rng), lea: (0..3).map(|_| DeviceKeys::new(&mut rng)).collect(), secret: Secret([5; 32]), rng }
         }
         fn seal(&mut self, data: usize) -> Vec<u8> {
-            let devices: Vec<Device> = self.lea.iter().map(|k| k.entry([0; 32], "x", 0)).collect();
+            let devices: Vec<Device> = self.lea.iter().map(|k| k.entry([0; 32], "x", 0).device).collect();
             let letter = Letter { item: [1; 16], from: PersonId([2; 32]), at: 7, kind: 3, data: vec![4; data] };
             seal(&letter, self.me.id(), &self.me.sign, &self.secret, &address(&self.secret, &[2; 32], 1), &devices, &mut self.rng).unwrap()
         }

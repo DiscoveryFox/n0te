@@ -9,7 +9,12 @@
 //! make its real messages vanish. The document is each device's own store.
 //!
 //! Order: a Lamport clock per conversation (an answer always comes after what it answers, also
-//! with wrong clocks), then device and number.
+//! with wrong clocks), then device and number. The clock in a record is its author's word. It is
+//! never a reason to refuse the record: else one member could cut two others apart by pushing the
+//! clock of one of them. One that is very far ahead stands only a step ahead of what was here
+//! ([`MAX_LEAP`]), and moves the clock here only that far. So nobody gets it to its end, and what
+//! others write after it comes after it. (With such a member, two devices may show those few
+//! messages in a different order.)
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -30,8 +35,9 @@ id!(
 );
 
 const RECORD: &str = "n0te friends record v1";
-/// How far a record's clock may be ahead of ours (nobody can push it to the end of the numbers).
-const MAX_LEAP: u64 = 1_000_000;
+/// How far one record can move the clock: far beyond any real step, and a quarter of a billion of
+/// them fit in before the end.
+const MAX_LEAP: u64 = 1 << 32;
 /// Where it stays, should it ever get there. (A group's founder says where it begins for others.)
 const MAX_CLOCK: u64 = 1 << 60;
 /// Gaps in one device's numbers. (Relays bring thousands of letters in any order, so there may be
@@ -244,6 +250,9 @@ pub(crate) struct Known {
     /// Devices that were taken off, and their highest number when this device heard of it. What
     /// comes above that from anyone else than their owner isn't theirs any more.
     pub closed: BTreeMap<DeviceId, u64>,
+    /// Where records stand whose clock was too far ahead.
+    #[serde(default)]
+    pub placed: BTreeMap<MsgId, u64>,
 }
 
 pub(crate) fn raise(marks: &mut Marks, by: &Marks) -> bool {
@@ -259,6 +268,8 @@ pub(crate) fn raise(marks: &mut Marks, by: &Marks) -> bool {
 struct Entry {
     head: Head,
     record: Record,
+    /// Its place in the order: the clock in the head, as a rule.
+    clock: u64,
 }
 
 /// A message as shown.
@@ -409,11 +420,11 @@ impl Chat {
                 found.push((h, r));
             }
         });
-        for (h, r) in found {
-            self.index(h, r);
-        }
         if let Some(ValueOrContainer::Value(LoroValue::Binary(b))) = self.doc.get_map(EXTRA).get("known") {
             self.known = dec(&b).unwrap_or_default();
+        }
+        for (h, r) in found {
+            self.index(h, r);
         }
     }
 
@@ -468,6 +479,7 @@ impl Chat {
     }
     pub(crate) fn unpack(&mut self, b: &[u8]) -> Result<()> {
         let p: Packed = dec(b)?;
+        self.known = p.known;
         for r in p.records {
             if let Ok(h) = r.head()
                 && h.chat == self.id
@@ -477,7 +489,6 @@ impl Chat {
                 self.index(h, r);
             }
         }
-        self.known = p.known;
         self.touch();
         Ok(())
     }
@@ -489,7 +500,8 @@ impl Chat {
     /// Files a record that was checked (or read from the own disk).
     fn index(&mut self, head: Head, record: Record) {
         let m = MsgId { device: record.device, seq: head.seq };
-        self.clock = self.clock.max(head.clock);
+        let clock = self.known.placed.get(&m).copied().unwrap_or(head.clock);
+        self.clock = self.clock.max(clock);
         let used = self.used.entry(head.person).or_default();
         *used = (used.0 + 1, used.1 + record.size());
         self.have.add(m);
@@ -499,14 +511,14 @@ impl Chat {
                 (4, _) => {
                     self.dead.insert((of, head.person));
                 }
-                (5, Some(d)) => self.done.entry(of).or_default().push((head.clock, m, dec(d).unwrap_or(false))),
+                (5, Some(d)) => self.done.entry(of).or_default().push((clock, m, dec(d).unwrap_or(false))),
                 _ => {}
             }
         }
         if !matches!(head.kind, 3..=5) {
-            self.order.insert((head.clock, m));
+            self.order.insert((clock, m));
         }
-        self.entries.insert(m, Entry { head, record });
+        self.entries.insert(m, Entry { head, record, clock });
     }
 
     /// Whether the author took this record (or, for an edit, the message it changes) back.
@@ -592,7 +604,7 @@ impl Chat {
         (self.order, self.edits, self.done, self.dead, self.have, self.used) = Default::default();
         rest.into_values().for_each(|e| self.index(e.head, e.record));
         let mut names = BTreeMap::new();
-        for (m, Entry { mut head, record }) in taken {
+        for (m, Entry { mut head, record, .. }) in taken {
             head.seq = self.next_number(&device);
             head.of = head.of.map(|o| names.get(&o).copied().unwrap_or(o));
             names.insert(m, self.write(head, record.data, device, key));
@@ -607,7 +619,7 @@ impl Chat {
         let r = r.borrow();
         let head = r.head()?;
         let m = MsgId { device: r.device, seq: head.seq };
-        if head.chat != self.id || head.seq == 0 || head.clock > (self.clock + MAX_LEAP).min(MAX_CLOCK) {
+        if head.chat != self.id || head.seq == 0 || head.clock > MAX_CLOCK {
             return Err(Error::Unreadable);
         }
         if let Some(e) = self.entries.get(&m) {
@@ -630,6 +642,9 @@ impl Chat {
             // Without its text only if its author deleted it; else someone is hiding something.
             None if !self.is_dead(&m, &head) => return Err(Error::Forged),
             _ => {}
+        }
+        if head.clock > self.clock + MAX_LEAP {
+            self.known.placed.insert(m, self.clock + MAX_LEAP);
         }
         let deletes = head.of.filter(|_| head.kind == 4);
         self.put(r, &m);
@@ -665,7 +680,11 @@ impl Chat {
         self.clock
     }
     pub(crate) fn clock_of(&self, m: &MsgId) -> Option<u64> {
-        self.entries.get(m).map(|e| e.head.clock)
+        self.entries.get(m).map(|e| e.clock)
+    }
+    /// The highest clock that someone gave a record of theirs.
+    pub(crate) fn last_clock(&self, p: &PersonId) -> u64 {
+        self.entries.values().filter(|e| e.head.person == *p).map(|e| e.head.clock).max().unwrap_or(0)
     }
 
     pub(crate) fn edits_of(&self, m: &MsgId) -> Vec<MsgId> {
@@ -683,8 +702,8 @@ impl Chat {
     /// The records someone lacks, deletions first (they explain missing texts), then oldest first,
     /// at most `max` bytes; and whether there is more.
     pub(crate) fn missing(&self, theirs: &Have, since: u64, max: usize) -> (Vec<(MsgId, Record)>, bool) {
-        let mut m: Vec<(&MsgId, &Entry)> = self.entries.iter().filter(|(m, e)| e.head.clock >= since && !theirs.has(m)).collect();
-        m.sort_by_key(|(m, e)| (e.head.kind != 4, e.head.clock, **m));
+        let mut m: Vec<(&MsgId, &Entry)> = self.entries.iter().filter(|(m, e)| e.clock >= since && !theirs.has(m)).collect();
+        m.sort_by_key(|(m, e)| (e.head.kind != 4, e.clock, **m));
         let mut size = 0;
         let mut out = Vec::new();
         for (m, e) in m {
@@ -719,7 +738,7 @@ impl Chat {
             parts = self.parts_of(x).0;
         }
         let done = self.done.get(id).into_iter().flatten().max().is_some_and(|d| d.2);
-        Some(Message { id: *id, person: e.head.person, at: e.head.at.min(MAX_TIME), order: (e.head.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done), late: self.known.late.has(id) })
+        Some(Message { id: *id, person: e.head.person, at: e.head.at.min(MAX_TIME), order: (e.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done), late: self.known.late.has(id) })
     }
 
     /// The last `limit` messages before `before` (none: from the end), oldest first.
@@ -867,14 +886,30 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_from_the_far_end_is_refused() {
+    fn a_clock_from_the_far_end_moves_nothing_far() {
         let mut rng = SeededRandom::new(6);
-        let max = Side::new(&mut rng);
-        let mut c = Chat::new(ChatId([1; 32]), &mut rng);
+        let (max, lea) = (Side::new(&mut rng), Side::new(&mut rng));
+        let id = ChatId([1; 32]);
+        let mut c = Chat::new(id, &mut rng);
         c.clock = MAX_CLOCK - 5;
         let m = max.say(&mut c, text("x"));
-        let mut other = Chat::new(ChatId([1; 32]), &mut rng);
-        assert!(other.take(c.record(&m).unwrap().clone(), PersonId([0; 32]), |_, _| true).is_err());
+        let mut other = Chat::new(id, &mut rng);
+        other.take(c.record(&m).unwrap(), lea.person, |_, _| true).unwrap();
+        assert_eq!(other.clock(), MAX_LEAP);
+        // What is written after it comes after it, also from the disk and on another own device.
+        let after = lea.say(&mut other, text("y"));
+        let order = |c: &Chat| c.messages(None, 9).iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(order(&other), [m, after]);
+        let mut third = Chat::new(id, &mut rng);
+        third.unpack(&other.pack()).unwrap();
+        assert_eq!((order(&third), third.clock()), (vec![m, after], other.clock()));
+        // Nobody writes beyond the end.
+        c.clock = MAX_CLOCK;
+        let last = max.say(&mut c, text("z"));
+        let mut head = c.record(&last).unwrap().head().unwrap();
+        head.clock += 1;
+        let r = c.write(head, Some(vec![]), max.device(), &max.key);
+        assert!(other.take(c.record(&r).unwrap(), lea.person, |_, _| true).is_err());
     }
 
     #[test]
@@ -953,8 +988,7 @@ mod tests {
         assert_eq!(at.messages(None, 9), two.messages(None, 9));
     }
 
-    /// Each record may be a million ahead, so a few of them put the clock out of reach for someone
-    /// who starts from nothing. A new member starts where the founder let them in.
+    /// A new member starts where the founder let them in, however far the clock is.
     #[test]
     fn nobody_is_locked_out_by_the_clock() {
         let mut rng = SeededRandom::new(1);

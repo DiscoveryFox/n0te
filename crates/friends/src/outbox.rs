@@ -226,7 +226,7 @@ pub(crate) struct Item {
     /// Sealed to exactly these devices (else to those on the card).
     pub devices: Vec<Device>,
     /// The own card it brings.
-    pub counter: u64,
+    pub mark: [u8; 32],
     #[serde(skip)]
     pub tries: BTreeMap<String, Try>,
 }
@@ -255,7 +255,7 @@ impl Item {
             about: None,
             told_by: None,
             devices: vec![],
-            counter: 0,
+            mark: [0; 32],
             tries: BTreeMap::new(),
         }
     }
