@@ -187,7 +187,7 @@ pub struct FfiControl {
 
 /// A choice of a control: its value, its name, the face to show the name in ("" n0te's).
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FfiChoice {
+pub struct FfiLookChoice {
     pub value: String,
     pub name: String,
     pub face: String,
@@ -220,8 +220,8 @@ pub fn workshop_controls(part: String, exact: bool, english: bool) -> Vec<FfiCon
 }
 
 #[uniffi::export]
-pub fn workshop_options(key: String, english: bool) -> Vec<FfiChoice> {
-    workshop::options(&key).into_iter().map(|c| FfiChoice { value: c.value, name: if english { c.en } else { c.de }, face: c.face.into() }).collect()
+pub fn workshop_options(key: String, english: bool) -> Vec<FfiLookChoice> {
+    workshop::options(&key).into_iter().map(|c| FfiLookChoice { value: c.value, name: if english { c.en } else { c.de }, face: c.face.into() }).collect()
 }
 
 /// The Werkstatt's copy, read from its file (hard-to-read colours allowed while it is worked on).
