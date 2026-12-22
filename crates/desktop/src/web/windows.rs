@@ -24,7 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -151,7 +151,7 @@ fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<isize, String>>) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_JOBS {
-        drain();
+        drain(hwnd);
         return LRESULT(0);
     }
     // A page's second-a-time timer (its number is the timer's): a photo when the screencast is quiet.
@@ -164,16 +164,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+/// A WM_JOBS is on its way. Never more than one: Windows keeps 10 000 messages per thread and
+/// drops the rest, WebView2's own wake-ups among them. A flood of input with a message each lost
+/// one of those now and then, and no page answered or drew any more.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+/// So many jobs a wake-up, then WebView2's messages get their turn.
+const JOBS_AT_ONCE: usize = 256;
+
 fn send(job: Job) {
     let Ok(t) = thread() else { return };
     if t.tx.lock().unwrap_or_else(|p| p.into_inner()).send(job).is_ok() {
-        // SAFETY: posting to the thread's message window (alive as long as the process).
-        let _ = unsafe { PostMessageW(Some(HWND(t.pump as *mut _)), WM_JOBS, WPARAM(0), LPARAM(0)) };
+        wake_thread(HWND(t.pump as *mut _));
     }
 }
 
-fn drain() {
-    loop {
+fn wake_thread(pump: HWND) {
+    if !WOKEN.swap(true, Ordering::SeqCst) {
+        // SAFETY: posting to the thread's message window (alive as long as the process).
+        if unsafe { PostMessageW(Some(pump), WM_JOBS, WPARAM(0), LPARAM(0)) }.is_err() {
+            WOKEN.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn drain(pump: HWND) {
+    // Before the first job is taken: one sent from here on wakes the thread again.
+    WOKEN.store(false, Ordering::SeqCst);
+    for n in 0.. {
+        if n == JOBS_AT_ONCE {
+            wake_thread(pump);
+            break;
+        }
         let job = JOBS.with(|j| j.borrow().as_ref().and_then(|rx| rx.try_recv().ok()));
         let Some(job) = job else { break };
         match job {

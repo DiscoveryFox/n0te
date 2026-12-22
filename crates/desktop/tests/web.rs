@@ -566,6 +566,41 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
     assert!(v.wait_until(WAIT, |s| s.title == "v=ok;y=0"), "the page still answers: {:?}", v.title());
 }
 
+/// The same with the wheel, and with clicks between the moves: more than Windows keeps messages
+/// for a thread (10 000), whatever a guest's hands or a fast mouse send. The field has the focus
+/// before and keeps it, so the text at the end needs no further click.
+#[test]
+fn floods_of_scrolling_and_of_moves_with_clicks_leave_the_page_answering() {
+    let Some(_engine) = engine_here() else {
+        return;
+    };
+    let url = serve();
+    for wheel in [true, false] {
+        let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false, media: false }).expect("the engine opens a page");
+        assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", v.state());
+        let started = std::time::Instant::now();
+        loop {
+            click(&v, 150.0, 120.0);
+            if v.wait_until(Duration::from_secs(2), |s| s.editable) {
+                break;
+            }
+            assert!(started.elapsed() < WAIT, "the field takes the focus: {:?}", v.state());
+        }
+        for n in 0..30_000 {
+            if wheel {
+                v.guest_input(WebInput::Wheel { x: 600.0, y: 300.0, dx: 0.0, dy: if n % 2 == 0 { 3.0 } else { -3.0 }, mods: Mods::NONE });
+            } else {
+                v.guest_input(WebInput::Pointer { phase: Phase::Move, x: (n % 600) as f32, y: 300.0, button: Button::None, mods: Mods::NONE });
+                if n % 100 == 0 {
+                    click(&v, 150.0, 120.0);
+                }
+            }
+        }
+        v.input(WebInput::Text("ok".into()));
+        assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=ok;")), "wheel {wheel}: the page still answers: {:?}", v.title());
+    }
+}
+
 #[test]
 fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_one_shown() {
     let Some(_engine) = engine_here() else {
