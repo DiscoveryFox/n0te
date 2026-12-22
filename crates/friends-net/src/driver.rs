@@ -841,6 +841,11 @@ impl Driver {
     /// Tells friends which relays are read, if it isn't the usual ones.
     fn hints(&self, f: &mut Friends, now: Millis) {
         let s = f.settings();
+        if s.rev == 0 {
+            // Nobody ever changed a setting here. A new device of someone's that hasn't heard of
+            // their settings yet mustn't take back what the others told friends.
+            return;
+        }
         let mut hints: Vec<String> = if s.on && s.relays { self.own(&s.relay_list).iter().map(|r| r.name().into()).collect() } else { vec![NONE.into()] };
         if !s.drive {
             hints.push(NO_DRIVE.into());

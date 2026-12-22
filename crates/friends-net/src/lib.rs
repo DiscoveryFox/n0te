@@ -18,8 +18,11 @@
 //!   person's mailboxes, not all of them: each address belongs to five of the eight relays by a
 //!   hash, each week others, so in a day it is more than half. Relays that compare notes can put
 //!   the parts together, by the internet address. Nothing here hides that address.
+//! * It can also **recognise a person from one week to the next**, from another network too: an
+//!   address is asked for from two weeks before its own week until five weeks after it, so most
+//!   of the addresses in a question were in last week's already.
 //! * Everybody can see at a relay how many blocks lie in a mailbox and when they came. The
-//!   addresses are random and change weekly; whose they are nobody can tell.
+//!   addresses look random and change weekly; they don't say whose they are.
 //! * **Google** sees who puts things into their Drive, how big they are, and the internet
 //!   addresses that fetch them. Not what they are, and the friend's name nowhere.
 //! * A **friend** who names relays of their own learns the internet address of whoever writes to

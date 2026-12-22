@@ -626,6 +626,23 @@ fn a_round_ends_in_time() {
 }
 
 #[test]
+fn a_new_device_leaves_what_friends_were_told_alone() {
+    let t = pair("hints", 3, Mode::Asleep, Mode::Asleep);
+    let (a, b) = (&t.people[0], &t.people[1]);
+    // As on a device that was just added: told by the others, its own settings untouched.
+    let told = vec![t.relays[0].relay().name().to_string()];
+    a.with(|f, now| f.set_hints(told.clone(), now)).unwrap();
+    t.round(0);
+    t.round(1);
+    assert_eq!(b.f().hints(), told, "what Lea knows of Alex");
+    // A setting of the user's counts.
+    a.set(|s| s.drive = false);
+    t.round(0);
+    t.round(1);
+    until("told", || b.f().hints() == ["-drive"]);
+}
+
+#[test]
 fn whoever_is_connected_needs_no_relay() {
     let t = pair("cable", 5, Mode::Awake, Mode::Awake);
     let (a, b) = (&t.people[0], &t.people[1]);
