@@ -371,6 +371,8 @@ pub fn mine(app: &mut App) -> Mine {
     }
     values.insert(tg::BARS_KEY.into(), app.settings.bars.shared());
     values.insert("new_size".into(), format!("{}x{}", app.settings.new_w, app.settings.new_h));
+    // The folders' designs as core writes them (the settings file escapes its line breaks).
+    values.insert("folder_rules".into(), app.settings.folder_rules.clone());
     // A tile order never changed has no line: the standard one.
     values.entry("hold_tiles".into()).or_default();
     Mine { values, designs: own_designs(app), start: false }
@@ -398,6 +400,13 @@ fn apply(app: &mut App, a: &Apply) -> Task<Message> {
     // The ones the settings file keeps under the same names: read in as from the file.
     let mut lines = String::new();
     for (k, v) in &a.values {
+        if k == "folder_rules" {
+            app.settings.folder_rules = v.clone();
+            if app.persist_settings {
+                app.settings.save();
+            }
+            continue;
+        }
         if v.contains(['\n', '\r']) {
             continue;
         }
@@ -748,12 +757,7 @@ pub fn on_live(app: &mut App, e: crate::live::LiveEvent) -> Task<Message> {
             }
             app.show_settings = false;
             let opening = if app.pane_showing(&notebook).is_none() { open_place(app, &Place { notebook: notebook.clone(), ..Place::default() }) } else { Task::none() };
-            paired(app, Pair { device, name: name.clone(), notebook, role });
-            app.say(match role {
-                Role::Pen => trf("Schreibfläche für {}: hier schreiben, dort groß", &[&name]),
-                Role::Screen => trf("{} ist jetzt dein Stift", &[&name]),
-                Role::Mutual => trf("Mit {}: ihr folgt einander", &[&name]),
-            });
+            paired(app, Pair { device, name, notebook, role });
             return opening;
         }
         _ => {}
@@ -850,13 +854,9 @@ fn start_pair(app: &mut App, device: String, role: Role) -> Task<Message> {
     send(app, &["open", &device, &nb]);
     send(app, &["together", &device, &nb, &role.mode().to_string(), "1"]);
     send(app, &["follow", &device, "1"]);
-    paired(app, Pair { device, name: name.clone(), notebook: nb, role });
+    // (The chip says it: "Tablet ist dein Stift".)
+    paired(app, Pair { device, name, notebook: nb, role });
     app.chrome.menu = None;
-    app.say(match role {
-        Role::Screen => trf("{} wird dein Stift: dort schreiben, hier groß", &[&name]),
-        Role::Pen => trf("Schreibfläche für {}", &[&name]),
-        Role::Mutual => trf("Mit {}: ihr folgt einander", &[&name]),
-    });
     Task::none()
 }
 
@@ -985,7 +985,7 @@ pub fn layer(app: &App) -> Option<Element<'_, Message>> {
     if items.is_empty() || app.show_settings && app.together.note.is_none() {
         return None;
     }
-    let lift = if app.status.is_some() { 76.0 } else { 22.0 };
+    let lift = crate::bar::foot(app) + if app.status.is_some() { 76.0 } else { 22.0 };
     Some(container(column(items).spacing(10).align_x(Alignment::Center)).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: lift, ..Padding::ZERO }).into())
 }
 
@@ -1032,7 +1032,7 @@ pub fn rects(app: &App, window: iced::Size) -> Vec<iced::Rectangle> {
     if n == 0 || app.show_settings {
         return Vec::new();
     }
-    let lift = if app.status.is_some() { 76.0 } else { 22.0 };
+    let lift = crate::bar::foot(app) + if app.status.is_some() { 76.0 } else { 22.0 };
     let h = n as f32 * 52.0;
     let w = 420.0f32.min(window.width);
     vec![iced::Rectangle::new(iced::Point::new((window.width - w) / 2.0, window.height - lift - h), iced::Size::new(w, h))]

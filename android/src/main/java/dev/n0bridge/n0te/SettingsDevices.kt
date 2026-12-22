@@ -52,7 +52,7 @@ fun deviceTile(name: String, online: Boolean, lastSeen: ULong, news: String, wai
 
 /** "Gerät dazu" (beside the area's name; in a narrow window over the tiles). */
 @Composable
-fun AddDevice(activity: SettingsActivity) = Btn("+  Gerät dazu", BtnKind.PRIMARY) { activity.pairing = !activity.pairing; activity.device = null }
+fun AddDevice(activity: SettingsActivity) = Btn("+ Gerät dazu", BtnKind.PRIMARY) { activity.pairing = !activity.pairing; activity.device = null }
 
 @Composable
 fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
@@ -64,8 +64,9 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
         LaunchedEffect(engine, devices.size) { while (true) { Together.refreshPage(); kotlinx.coroutines.delay(3000) } }
         if (activity.slim) AddDevice(activity)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val per = if (maxWidth < 480.dp) 2 else 4
             val tiles = listOf<Triple<String?, String, Boolean>>(Triple(null, Settings.displayName, true)) + devices.map { Triple(it.id, it.name, it.online) }
+            // (So wide that "12 Änderungen warten" fits; four stand two by two, none alone below three.)
+            val per = if (maxWidth < 480.dp) 2 else if (maxWidth >= 660.dp) 4 else if (tiles.size == 4) 2 else 3
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 tiles.chunked(per).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -180,7 +181,7 @@ fun DeviceWhy(activity: SettingsActivity, id: String) {
                     Btn(Ui.word("rename", "Umbenennen")) { typed = name }
                     Btn("Anklopfen", enabled = online) { Together.knock(id, name) }
                 }
-                Together.here?.let { p -> Btn("„${short(p.title)}“ dort öffnen", enabled = online, keepCase = true) { Together.openThere(id, name) } }
+                Together.here?.let { p -> Btn("Dort öffnen: ${short(p.title)}", enabled = online, keepCase = true) { Together.openThere(id, name) } }
                 told.notebook?.let { nb ->
                     Btn("Hier weitermachen: ${short(told.line1)}", keepCase = true) {
                         val now = told
@@ -205,7 +206,9 @@ private fun PairingCard(activity: SettingsActivity, changed: () -> Unit) {
         if (!code.startsWith("n0te-pair:")) { DevicePairing.status = "Das ist kein Koppel-Code von n0te"; return }
         DevicePairing.status = "Kopple …"
         N0te.aside("n0te-pair", { e.acceptPair(code) }) { r ->
-            DevicePairing.status = r.fold({ "Gekoppelt mit ${it.name}" }, { "Koppeln fehlgeschlagen: ${it.message}" })
+            DevicePairing.status = r.fold({ null }, { "Koppeln fehlgeschlagen: ${it.message?.substringAfter("msg=")}" })
+            // (Done: the card goes, the new device stands above.)
+            r.onSuccess { DevicePairing.text = ""; activity.pairing = false; activity.toast("Gekoppelt mit ${it.name}") }
             SyncHub.refreshDevices()
             changed()
         }

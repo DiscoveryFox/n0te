@@ -266,6 +266,15 @@ pub enum Message {
     /// the clipboard or a dropped file), save the read one (and switch to it), drop it, copy an
     /// imported design out, delete one (ask first), decorations on/off and moving or still.
     DesignPrompt,
+    /// 1.0 (pkg W): the Werkstatt, and "which design shows" asked again.
+    Workshop(crate::workshop::Msg),
+    DesignPick,
+    /// A folder's own design ("" = as everywhere).
+    FolderDesign(String, String),
+    /// The own picture behind the design in use: chosen, put away.
+    BackdropPick,
+    BackdropPicked(Vec<PathBuf>),
+    BackdropRemove,
     DesignPaste,
     DesignText(Option<String>),
     DesignSave(bool),
@@ -583,6 +592,10 @@ pub struct App {
     pub design_deleting: Option<String>,
     /// Where imported designs are stored (the config folder; a temporary one in tests).
     pub designs_dir: PathBuf,
+    /// The Werkstatt while it is open (workshop.rs).
+    pub workshop: Option<crate::workshop::State>,
+    /// What the shown design was last decided from (looks::follow).
+    pub design_key: String,
     /// The report of a crash since the last start (crash.rs), until it is copied or put away.
     pub crash: Option<String>,
     /// The sync service connection (None: not running).
@@ -682,6 +695,8 @@ pub struct App {
     /// The window's size (logical px), as last reported: narrow windows (an iPad upright) lay
     /// some bars out in two rows.
     pub window: iced::Size,
+    /// What the edges of the window take away elsewhere than on the iPad (none; the tests' keyboard).
+    pub edges: Padding,
     /// What the library list read of each notebook, with the notebook's change stamp and the
     /// time of its folder then: read again only once one of them changed (a sync change on the
     /// library screen read every notebook of the library again).
@@ -791,6 +806,7 @@ impl App {
         theme::set_theme(&settings.theme);
         // 1.0 (pkg E): "Lesbarkeit zuerst", "Vorabversionen anbieten".
         theme::set_plain(settings.plain_first);
+        crate::looks::set_sounds(settings.sounds_on);
         crate::updater::set_prerelease(settings.update_pre);
         crate::settings::FORMULA_CENTER.store(settings.formula_center, std::sync::atomic::Ordering::Relaxed);
         crate::settings::WEB_SOURCES.store(settings.web_sources, std::sync::atomic::Ordering::Relaxed);
@@ -834,6 +850,8 @@ impl App {
             bar: Default::default(),
             design_read: None,
             design_deleting: None,
+            workshop: None,
+            design_key: String::new(),
             designs_dir: std::env::temp_dir().join(format!("n0te-designs-{}", std::process::id())),
             crash: None,
             sync: None,
@@ -885,6 +903,7 @@ impl App {
             offline: true,
             entries: Vec::new(),
             window: iced::Size::new(1440.0, 900.0),
+            edges: Padding::ZERO,
             entry_cache: HashMap::new(),
             bundles: Vec::new(),
             screen: Screen::Library,
@@ -1346,6 +1365,7 @@ impl App {
             s.retarget(active);
         }
         let more = self.background();
+        crate::looks::follow(self);
         if crate::mode() == crate::Mode::Tablet {
             crate::tablet::pen::set_ink_areas(self.ink_areas());
             crate::tablet::pen::set_due(self.tablet_due());
@@ -1763,6 +1783,9 @@ impl App {
             Message::CloseRequested(_) => {
                 crate::together::closing(self);
                 self.save_all();
+                // Stored before the window and the renderer are taken down: should that go wrong
+                // (graphics drivers do), nothing is lost.
+                crate::saver::flush();
                 return iced::exit();
             }
             Message::CheckUpdate => return self.check_update(),
@@ -2676,6 +2699,27 @@ impl App {
                 if self.persist_settings { self.settings.save(); }
                 theme::set_theme(id);
                 self.reopen();
+            }
+            Message::Workshop(m) => return crate::workshop::update(self, m),
+            Message::DesignPick => self.design_key.clear(),
+            Message::BackdropPick => {
+                return Task::perform(crate::dialogs::off_thread(|| crate::dialogs::pick_files(tr("Eigenes Bild wählen"), &[(tr("Bilder"), &crate::images::EXTENSIONS[..])], false)), Message::BackdropPicked);
+            }
+            Message::BackdropPicked(files) => {
+                if let Some(path) = files.into_iter().next() {
+                    if let Err(e) = crate::looks::set_picture(&theme::p().id, &path) {
+                        self.say(trf("Speichern ging nicht: {}", &[&e]));
+                    }
+                }
+            }
+            Message::BackdropRemove => {
+                let _ = std::fs::remove_file(crate::looks::picture_path(&theme::p().id));
+            }
+            Message::FolderDesign(folder, design) => {
+                let rules = n0te_core::design_pick::parse_folders(&self.settings.folder_rules);
+                let rules = n0te_core::design_pick::set_folder(&rules, &folder, Some(design.as_str()));
+                self.settings.folder_rules = n0te_core::design_pick::format_folders(&rules);
+                if self.persist_settings { self.settings.save(); }
             }
             Message::DesignPrompt => {
                 self.say(tr("KI-Anleitung kopiert: in einen KI-Chat einfügen und beschreiben, wie n0te aussehen soll"));
@@ -4905,6 +4949,10 @@ impl App {
             }
             return Task::none();
         }
+        // The Werkstatt takes the keys: Esc leaves it (the copy is dropped).
+        if self.workshop.is_some() {
+            return if let Key::Named(Named::Escape) = key.as_ref() { crate::workshop::update(self, crate::workshop::Msg::Cancel) } else { Task::none() };
+        }
         // The settings screen: Esc closes its dialog, then the settings.
         if self.show_settings {
             return if let Key::Named(Named::Escape) = key.as_ref() { crate::settings_ui::escape(self) } else { Task::none() };
@@ -5069,6 +5117,7 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         // The settings are a screen of their own, over whatever was on screen (settings_ui.rs).
         let base = match &self.screen {
+            _ if let Some(st) = &self.workshop => crate::workshop::view(self, st),
             _ if self.show_settings => crate::settings_ui::view(self),
             Screen::Library => crate::shelf::layers(self, library::view(self)),
             Screen::Notebook(s) => split::layers(self, s, sidebar::layers(self, self.notebook_view(s))),
@@ -5121,7 +5170,13 @@ impl App {
         let together = crate::together::layer(self).unwrap_or_else(|| Space::new().into());
         let all = stack![base, video, scrim, overlay, videos, together, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
-        if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
+        let out = self.keep_out();
+        if crate::ios::supported() || out != Padding::ZERO { container(all).padding(out).into() } else { all.into() }
+    }
+
+    /// What of the window the iPad's rounded corners, its home indicator and its keyboard take.
+    pub(crate) fn keep_out(&self) -> Padding {
+        if crate::ios::supported() { crate::ios::insets() } else { self.edges }
     }
 
     /// What a click beside the open overlay sends (its panel takes the pointer itself); None

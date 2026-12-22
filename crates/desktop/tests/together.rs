@@ -368,6 +368,27 @@ fn what_was_copied_there_is_pasted_here() {
 }
 
 #[test]
+fn a_bar_at_the_bottom_covers_neither_the_chip_nor_a_toast() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, id) = start("unten");
+    h.app.settings.bars.bars.iter_mut().for_each(|b| b.place = n0te_core::bars::Place::Bottom);
+    open(&mut h, &id);
+    h.message(Message::Together(T::Pair("tab".into(), Role::Screen)));
+    h.app.status = Some("Gemerkt".into());
+    for _ in 0..3 {
+        h.events(&[]);
+        h.frame();
+    }
+    let bar = h.app.bar.rect.get();
+    assert!(bar.width > 0.0 && bar.y > 700.0, "at the bottom: {bar:?}");
+    for label in ["Tablet ist dein Stift", "Gemerkt"] {
+        let chip = h.find(label).expect(label);
+        assert!(chip.y + chip.height < bar.y, "{label}: {chip:?} above {bar:?}");
+    }
+    shot(&mut h, "tablet-als-stift-leiste-unten");
+}
+
+#[test]
 fn the_tablet_as_the_laptops_pen_and_apart_again() {
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (mut h, id) = start("stift");
@@ -379,6 +400,7 @@ fn the_tablet_as_the_laptops_pen_and_apart_again() {
     h.frame();
     assert_eq!(heard("together")[1..], ["tab".to_string(), id.clone(), Role::Screen.mode().to_string(), "1".into()]);
     assert_shows(&mut h, &["Tablet ist dein Stift", "Trennen"]);
+    assert!(h.app.status.is_none(), "said once, by the chip");
     assert!(!outline(&h), "the page has the room");
     settle(&mut h);
     // The page is as wide as the screen.
@@ -403,4 +425,52 @@ fn the_tablet_as_the_laptops_pen_and_apart_again() {
     assert_shows(&mut h, &["Schreibfläche für Tablet"]);
     click(&mut h, "Trennen");
     assert!(h.app.together.pair.is_none());
+}
+
+/// The designs travel: the folders' own designs as core writes them, both ways.
+#[test]
+fn folder_designs_travel_between_own_devices() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, _) = start("folders");
+    h.app.settings.folder_rules = "Uni\twerkbank".into();
+    let mine = n0te_desktop::together::mine(&mut h.app);
+    assert_eq!(mine.values.get("folder_rules").map(String::as_str), Some("Uni\twerkbank"));
+    assert!(["folder_designs", "day_night", "night_design", "night_when", "sounds_on"].iter().all(|k| mine.values.contains_key(*k)), "{:?}", mine.values.keys());
+    let apply = serde_json::json!({ "values": { "folder_rules": "Uni\tglas\nSchule\tarcade", "night_design": "glas" } });
+    h.message(Message::Together(T::Put(Ok(apply.to_string()))));
+    assert_eq!(h.app.settings.folder_rules, "Uni\tglas\nSchule\tarcade");
+    assert_eq!(h.app.settings.night_design, "glas");
+    h.message(Message::SetTheme("nothing"));
+}
+
+/// The devices' screens wear the design: pictures with N0TE_TOGETHER_SHOTS, one set per world.
+#[test]
+fn the_devices_screens_wear_every_world() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for design in ["skizzenbuch", "arcade", "glas", "werkbank", "terminal"] {
+        let (mut h, id) = start(design);
+        let theme = n0te_desktop::theme::all().into_iter().find(|t| t.id == design).unwrap();
+        h.message(Message::SetTheme(theme.id.as_str()));
+        let sheets = pages(&h, &id);
+        let now = n0te_desktop::together::now_ms();
+        h.app.together.nows.insert("tab".into(), Now { kind: "tablet".into(), place: Some(place(&id, &sheets[1], 2, now)), moved: now, ..Now::default() });
+        h.app.together.battery = Some((82, false));
+        h.message(Message::Together(T::Front));
+        h.frame();
+        shot(&mut h, &format!("{design}-weitermachen"));
+        h.message(Message::ShowSettings(true));
+        h.message(Message::SettingsUi(S::Section(Area::Devices)));
+        h.frame();
+        click(&mut h, "Tablet");
+        h.message(n0te_desktop::together::topic_msg("bars", true));
+        h.frame();
+        shot(&mut h, &format!("{design}-geraete"));
+        h.message(Message::ShowSettings(false));
+        open(&mut h, &id);
+        h.message(Message::Together(T::Pair("tab".into(), Role::Screen)));
+        h.frame();
+        settle(&mut h);
+        shot(&mut h, &format!("{design}-stift"));
+        h.message(Message::SetTheme("nothing"));
+    }
 }

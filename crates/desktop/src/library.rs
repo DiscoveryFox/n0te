@@ -68,7 +68,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(ui::scrim_layer(Message::Shelf(shelf::Msg::Side(false))));
         layers = layers.push(container(iced::widget::opaque(shelf::sidebar(app))).height(Length::Fill));
     }
-    middle = middle.push(container(layers).width(Length::Fill).height(Length::Fill).style(theme::chrome));
+    middle = middle.push(container(layers).width(Length::Fill).height(Length::Fill).style(theme::ground));
     let mut page = column![head(app), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)];
     // Joining: connecting, or waiting for the owner to let us in (it may take a while).
     if let Some(busy) = &app.join_busy {
@@ -82,7 +82,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let knock = row![words, ui::btn(tr("Nein"), Kind::Quiet).on_press(Message::Admit(g.device.clone(), false)), ui::btn(tr("Herein"), Kind::Primary).on_press(Message::Admit(g.device.clone(), true))].spacing(8).align_y(Alignment::Center);
         page = page.push(container(knock).padding([8, 28]).width(Length::Fill).style(theme::group));
     }
-    page.push(middle).into()
+    crate::looks::grounded(page.push(middle))
 }
 
 /// The head: the wordmark, then (flowing to a second line in a narrow window) the sync chip, an
@@ -99,14 +99,14 @@ fn head(app: &App) -> Element<'_, Message> {
     flow = flow
         .push(ui::btn(tr("Einladung"), Kind::Secondary).on_press(Message::StartJoin))
         .push(ui::btn(&imports, Kind::Secondary).on_press(Message::ShowImports(true)))
-        .push(ui::btn(tr("+ Neues Notizbuch"), Kind::Primary).on_press(Message::StartCreate))
+        .push(ui::btn(&format!("+ {}", theme::word("new_notebook")), Kind::Primary).on_press(Message::StartCreate))
         .push(widgets::tip(ui::icon_btn(Glyph::Settings).on_press(Message::ShowSettings(true)), tr("Einstellungen")));
     // At the right edge (Arrangement.End); a second line in a narrow window, right-aligned too.
     let flow = container(flow.wrap().vertical_spacing(8).align_x(Horizontal::Right)).align_right(Length::Fill);
     container(row![wordmark(), Space::new().width(16), flow].align_y(Alignment::Center))
         .padding(Padding { top: 16.0, right: 20.0, bottom: 14.0, left: 28.0 })
         .width(Length::Fill)
-        .style(theme::chrome)
+        .style(theme::ground)
         .into()
 }
 
@@ -154,7 +154,10 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
     }
     r = r.push(widgets::tip(button(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).padding(5).on_press(Message::DismissStatus).style(theme::ghost), tr("Meldung schließen")));
     // A tap anywhere on it closes it (the pen too: the toast is cut out of where it writes).
-    let chip = button(container(r).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(720).style(ui::bar_style(20.0))).padding(0).style(theme::ghost).on_press(Message::DismissStatus);
+    let framed = crate::looks::framed();
+    let face = container(r).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(720);
+    let face: Element<'_, Message> = if framed { crate::looks::frame(crate::looks::Role::Toast, "toast", face.style(theme::bare)) } else { face.style(ui::bar_style(20.0)).into() };
+    let chip = button(face).padding(0).style(theme::ghost).on_press(Message::DismissStatus);
     Some(container(chip).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: toast_lift(app), ..Padding::ZERO }).into())
 }
 
@@ -166,7 +169,7 @@ pub fn shelf_undo(app: &App) -> bool {
 fn toast_lift(app: &App) -> f32 {
     // Presenting: above the controls under the slide (slides.rs).
     let presenting = matches!(&app.screen, crate::app::Screen::Notebook(s) if s.panes.iter().any(crate::slides::presents));
-    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() || presenting { 92.0 } else { 22.0 }
+    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() || presenting { 92.0 } else { 22.0 + crate::bar::foot(app) }
 }
 
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.
@@ -508,7 +511,8 @@ fn card<'a>(app: &'a App, e: &'a Entry, show_folder: bool, width: f32, small: bo
     }
     let b = button(col).padding(pad).width(width).on_press(press).style(theme::card_ticked(ticked == Some(true)));
     let id = e.id.clone();
-    let card = widgets::pointer(b).on_right(move |at| sm(Msg::Menu(target.clone(), at))).on_drag(move |d| sm(Msg::Drag(id.clone(), d)));
+    let framed = crate::looks::frame(crate::looks::Role::Card, &e.id, b);
+    let card = widgets::pointer(framed).on_right(move |at| sm(Msg::Menu(target.clone(), at))).on_drag(move |d| sm(Msg::Drag(id.clone(), d)));
     container(card).id(if small { shelf::recent_id(&e.id) } else { shelf::card_id(&e.id) }).into()
 }
 
@@ -607,7 +611,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
         column![
             theme::heading(tr("Noch leer"), 24.0),
             text(tr("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.")).size(14).color(theme::p().muted),
-            row![ui::btn(tr("+ Neues Notizbuch"), Kind::Primary).on_press(Message::StartCreate), ui::btn(tr("PDF importieren"), Kind::Secondary).on_press(Message::ShowImports(true))].spacing(10),
+            row![ui::btn(&format!("+ {}", theme::word("new_notebook")), Kind::Primary).on_press(Message::StartCreate), ui::btn(tr("PDF importieren"), Kind::Secondary).on_press(Message::ShowImports(true))].spacing(10),
         ]
         .spacing(12),
     )

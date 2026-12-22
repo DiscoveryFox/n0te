@@ -70,7 +70,7 @@ fn a_design_from_an_ai_is_previewed_saved_applied_and_deleted() {
     h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     // A window tall enough for the whole design section (the harness finds widgets where they
     // are laid out, not where a scroll moved them).
-    h.size = Size::new(1600.0, 2000.0);
+    h.size = Size::new(1600.0, 3200.0);
     // "Mit KI gestalten" (below the designs): the three steps in a dialog; Esc closes the
     // dialog, not the settings.
     click(&mut h, "Mit KI gestalten");

@@ -3,18 +3,18 @@
   "id": "terminal",
   "name": "Terminal",
   "name_en": "Terminal",
-  "description": "Grüner Phosphor, Monospace und Bildschirmzeilen",
-  "description_en": "Green phosphor, monospace and scanlines",
+  "description": "Grüner Phosphor, Bildschirmzeilen und Kommandos statt Knöpfen",
+  "description_en": "Green phosphor, scanlines and commands instead of buttons",
   "dark": true,
   "colors": {
-    "background": "#050805",
-    "surface": "#0a110a",
-    "surface_2": "#102010",
-    "border": "#1f3a1f",
-    "text": "#b6f5b0",
-    "muted": "#6fa86a",
-    "accent": "#39ff6a",
-    "on_accent": "#021a07",
+    "background": "#04120a",
+    "surface": "#061a0e",
+    "surface_2": "#0b2a17",
+    "border": "#54f28b",
+    "text": "#54f28b",
+    "muted": "#2fa75c",
+    "accent": "#54f28b",
+    "on_accent": "#04120a",
     "paper": "#ffffff"
   },
   "corners": { "buttons": 0, "cards": 0, "panels": 0 },
@@ -22,8 +22,18 @@
   "headings": "mono",
   "fill": "rule",
   "shadows": false,
-  "decorations": [
-    { "kind": "scanlines", "colors": ["#39ff6a"], "amount": 0.35 }
-  ],
-  "preview": { "mark": ">_", "pattern": "lines" }
+  "preview": { "mark": ">_", "pattern": "lines" },
+  "look": {
+    "shape": { "corners": "square", "border": 2, "lines": "solid", "shadow": "none" },
+    "fonts": { "body": "terminal", "heading": "terminal", "label": "terminal", "heading_case": "upper", "label_case": "upper", "scale": 1 },
+    "words": { "library": "C:\\NOTIZEN>_", "rename": "REN", "pin": "PIN", "unpin": "UNPIN", "delete": "DEL", "move": "MOVE", "copy": "COPY", "new_notebook": "[N] NEU", "new_folder": "MD", "saved": "OK.", "search": "FIND", "done": "OK" },
+    "words_en": { "library": "C:\\NOTES>_", "new_notebook": "[N] NEW", "saved": "OK." },
+    "icons": { "stroke": 2, "style": "pixel" },
+    "backdrop": { "kind": "scanlines", "colors": ["#54f28b"], "step": 4 },
+    "motion": "still",
+    "sounds": "click",
+    "bar": { "form": "box", "labels": "icons" },
+    "pen": "pixel",
+    "choices": "text"
+  }
 }

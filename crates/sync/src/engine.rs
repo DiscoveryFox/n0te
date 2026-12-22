@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -260,6 +260,11 @@ struct Session {
     /// A summons for this guest waiting until it has the notebook (or has it open): sent right
     /// after the notebook's updates, so it never comes before the page it points at.
     owed_summon: Mutex<Option<OwedSummon>>,
+    /// Updates of this peer's that couldn't be stored, in a row (see `Inner::ask_again`).
+    unstored: AtomicU32,
+    /// The notebooks to ask for again, with what we have of each (not empty: an ask is
+    /// waiting to go).
+    ask: Mutex<HashMap<String, NbState>>,
 }
 
 /// Blobs bigger than this (video files) go piece by piece from and to their files, never whole in
@@ -1852,6 +1857,8 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         beats: AtomicBool::new(false),
         busy: AtomicBool::new(false),
         owed_summon: Mutex::new(None),
+        unstored: AtomicU32::new(0),
+        ask: Mutex::new(HashMap::new()),
     });
     // As a guest: whether we have the notebook open is the very first thing the owner hears
     // (by it, it tells us from a guest before 0.49, which counts as in while connected).
@@ -2917,8 +2924,41 @@ impl Inner {
                 }
             }
             Ok(false) => {}
-            Err(e) => (self.emit)(Event::SyncError { message: format!("{nb}: {e}") }),
+            Err(e) => {
+                (self.emit)(Event::SyncError { message: format!("{nb}: {e}") });
+                self.ask_again(s, &nb);
+                return;
+            }
         }
+        s.unstored.store(0, Ordering::SeqCst);
+    }
+
+    /// What came from `s` for `nb` couldn't be stored (another program holds the file, the drive
+    /// is full). The peer takes it as here, so we tell it our state again after a while: it then
+    /// sends what is still missing. The wait doubles while storing keeps failing (to a minute).
+    fn ask_again(&self, s: &Arc<Session>, nb: &str) {
+        // One ask at a time: pages that fail together wait and count together.
+        let state = self.my_state(nb);
+        {
+            let mut ask = s.ask.lock().expect("ask");
+            let waiting = !ask.is_empty();
+            ask.insert(nb.to_string(), state);
+            if waiting {
+                return;
+            }
+        }
+        let n = s.unstored.fetch_add(1, Ordering::SeqCst).min(5);
+        let s = s.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs((2u64 << n).min(60))) => {
+                    for (_, state) in std::mem::take(&mut *s.ask.lock().expect("ask")) {
+                        s.send(Msg::Announce { state, want_reply: true });
+                    }
+                }
+                _ = s.ended.notified() => {}
+            }
+        });
     }
 
     fn want_missing_blobs(&self, s: &Arc<Session>, nb: &str) {

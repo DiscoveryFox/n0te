@@ -69,6 +69,8 @@ class SettingsActivity : ComponentActivity() {
     private var asking by mutableStateOf<Ask?>(null)
     /** Einstellungen › Geräte: pairing open, the device tapped. */
     var pairing by mutableStateOf(false)
+    /** The Werkstatt is open (Workshop.kt), in place of the settings. */
+    var workshop by mutableStateOf(false)
     var device by mutableStateOf<String?>(null)
     /** Too narrow for the areas beside the page. */
     var slim = false
@@ -104,7 +106,11 @@ class SettingsActivity : ComponentActivity() {
         Handwriting.onChange(handwritingListener)
         if (Settings.handwritingSearch) Handwriting.check(fetch = false)
         CloudUi.refresh()
-        setContent { Screen() }
+        Looks.follow(null, this)
+        setContent {
+            if (workshop) Workshop(onClose = { saved -> workshop = false; if (saved != null) applyTheme(saved) else { Looks.follow(null, this); recreate() } })
+            else Screen()
+        }
     }
 
     private val handwritingListener: () -> Unit = { tick++ }
@@ -144,6 +150,7 @@ class SettingsActivity : ComponentActivity() {
         if (old.id == t.id) return
         Settings.set("theme", t.id)
         Ui.theme = t
+        Looks.follow(null, this)
         SettingsModel.record("theme", old.id, t.id, old.name, t.name)
         recreate()
     }
@@ -151,7 +158,8 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun Screen() = N0teType {
         @Suppress("UNUSED_VARIABLE") val t = tick
-        BoxWithConstraints(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
+        Backdrop()
+        BoxWithConstraints(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding()) {
             val narrow = maxWidth < 720.dp
             slim = narrow
             wide = maxWidth >= 1080.dp
@@ -213,7 +221,7 @@ class SettingsActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             GlyphIcon(glyph(icon), if (on) Ui.Red else Ui.Chalk.copy(alpha = 0.8f), 20.dp)
-            Text(Voice.cased(name).takeIf { Voice.mono } ?: name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
+            Text(name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -231,7 +239,7 @@ class SettingsActivity : ComponentActivity() {
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) Text(Ui.word("search", "Suchen"), color = Ui.Muted, fontSize = 14.5.sp)
                 androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.Sans),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.of(Ui.look.fontBody)),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
             }
             if (query.isNotEmpty()) Box(Modifier.size(30.dp).clip(CircleShape).clickable { query = "" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp) }
@@ -257,7 +265,7 @@ class SettingsActivity : ComponentActivity() {
                 if (back || topic.isNotEmpty()) Box(Modifier.size(40.dp).clip(CircleShape).clickable {
                     if (topic.isNotEmpty()) { topic = ""; lastTopic = "" } else { opened = false; lastOpened = false }
                 }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.BACK, Ui.Chalk, 21.dp) }
-                Heading(title, 28.sp, Modifier.weight(1f).padding(start = 4.dp), oneLine = true)
+                Heading(title, if (slim && title.length > 12) 21.sp else 28.sp, Modifier.weight(1f).padding(start = 4.dp), oneLine = true)
                 when {
                     area == "start" && !searching -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { goTo("person_name") }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(Settings.personName.ifEmpty { "Name geben" }, color = Ui.Muted, fontSize = 14.sp)
@@ -349,7 +357,7 @@ class SettingsActivity : ComponentActivity() {
                         if (key.startsWith("pencil_")) { SettingsModel.apply(this@SettingsActivity, key, SettingsModel.num(v)); tick++ }
                     }
                 }
-                if (key == "jump_zoom" && !found) Box(Modifier.fillMaxWidth().padding(horizontal = Rows.SIDE, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                if (key == "jump_zoom" && !found) Box(Modifier.fillMaxWidth().padding(start = Rows.SIDE, end = Rows.SIDE, top = 4.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
                     val conf = androidx.compose.ui.platform.LocalConfiguration.current
                     val aspect = (conf.screenWidthDp.toFloat() / conf.screenHeightDp.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
                     JumpZoomSample(v, Modifier.height(140.dp).width((140 * aspect).dp))
@@ -385,6 +393,7 @@ class SettingsActivity : ComponentActivity() {
         }
         "format" -> Settings.newSize.let { (w, h) -> Formats.describe(w, h) } to null
         "hold_tiles" -> "" to null
+        "folder_design_list" -> Settings.folderRules.lines().count { '\t' in it }.let { if (it == 0) "Noch keine" else "$it" } to null
         "web_quick" -> Browser.quickAll().size.let { if (it == 0) "Keine" else "$it" } to null
         "news" -> "Version ${Changelog.all.firstOrNull()?.version ?: ""}" to null
         "licenses" -> "${licenses().size}" to null
@@ -452,6 +461,7 @@ class SettingsActivity : ComponentActivity() {
                 if (ready != null) RowButton("Installieren", BtnKind.PRIMARY) { Updater.install(this) }
                 else RowButton("Suchen", enabled = Updater.state !is Updater.State.Checking && Updater.state !is Updater.State.Downloading) { Updater.check(this, manual = true) }
             }
+            "workshop" -> RowButton("Öffnen") { workshop = true }
             "web_block_off" -> RowButton("Alle blockieren") { Settings.set("web_block_off", ""); WebBlock.configure(this); tick++ }
             "web_marks_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("marks") }
             "web_history_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("history") }
@@ -811,6 +821,7 @@ class SettingsActivity : ComponentActivity() {
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { CloudSection(this@SettingsActivity) }
             }
             "theme" -> DesignPicker(decor = false) { t -> applyTheme(t) }
+            "folder_design_block" -> FolderDesigns()
             "toolbar" -> { BarsList { barEdit = it ?: "" }; barEdit?.let { b -> BarEditorDialog(b.ifEmpty { null }) { barEdit = null; tick++ } } }
             "bar_rules" -> Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { RulesCards { Settings.setBars(it) } }
             "laser_look" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) { LaserLookPicker { tick++ } }
@@ -846,7 +857,7 @@ class SettingsActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
             SettingCard("Was überall gleich ist", rows = remember { uniffi.n0te_ffi.togetherTopics(false) }.map { t ->
                 @Composable {
-                    SettingRow(t.name, sub = t.note.ifEmpty { null }, lead = { GlyphIcon(glyph(t.icon), Ui.Muted, 20.dp) }) {
+                    SettingRow(t.name, sub = t.note.ifEmpty { null }, lead = { GlyphIcon(glyph(t.icon), Ui.Muted, 20.dp) }, under = slim) {
                         RowSegments(listOf("Überall gleich", "Je Gerät"), if (Together.topicSame(t.id)) 0 else 1, width = 232.dp) { i -> Together.setTopic(t.id, i == 0) }
                     }
                 }

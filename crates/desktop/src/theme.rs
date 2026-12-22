@@ -81,6 +81,11 @@ fn rgb(v: u32) -> Color {
     Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
+/// A core colour (0xRRGGBB) for iced.
+pub fn rgb_of(v: u32) -> Color {
+    rgb(v)
+}
+
 /// A design as a palette that lives as long as the program (designs are few and small; one
 /// re-imported under the same id simply leaks its old copy).
 fn leak(d: &Design) -> &'static Palette {
@@ -121,6 +126,19 @@ static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 pub fn set_plain(on: bool) {
     PLAIN.store(on, std::sync::atomic::Ordering::Relaxed);
+    body_face_follows();
+}
+
+/// The body face all running text is set in follows the design (looks::apply_body_face), when
+/// it changes.
+fn body_face_follows() {
+    static LAST: std::sync::Mutex<Option<looks::Font>> = std::sync::Mutex::new(None);
+    let body = look().fonts.body;
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(body) {
+        *last = Some(body);
+        crate::looks::apply_body_face();
+    }
 }
 
 pub fn plain() -> bool {
@@ -200,7 +218,13 @@ pub fn s() -> &'static Style {
 /// Switches the theme (unknown ids: Nothing).
 pub fn set_theme(id: &str) {
     let t: &'static Palette = all().into_iter().find(|t| t.id == id).unwrap_or(BUILTIN[0]);
+    show(t);
+}
+
+/// Shows `t` (a palette made with [`preview`]: the Werkstatt's copy while it is worked on).
+pub fn show(t: &'static Palette) {
     CURRENT.store(t as *const Palette as *mut Palette, std::sync::atomic::Ordering::Release);
+    body_face_follows();
 }
 pub const INK: Color = color!(0x111114);
 pub const PAPER_MUTED: Color = color!(0x8A8A92);
@@ -235,6 +259,9 @@ pub const FONT_DATA: [&[u8]; 16] = [
     include_bytes!("../fonts/VT323-Regular.ttf"),
 ];
 
+/// The app's default face: the generic sans serif, which follows the design's body face
+/// (looks::apply_body_face; Space Grotesk in n0te's own designs). Text on the page never uses it.
+pub const BODY_FACE: Font = Font::DEFAULT;
 /// Body text.
 pub const SANS: Font = Font::with_name("Space Grotesk");
 pub const SANS_MEDIUM: Font = Font { weight: font::Weight::Medium, ..SANS };
@@ -395,6 +422,38 @@ fn tonal() -> Color {
     if p().dark { alpha(p().accent, 0.16) } else { p().surface_2 }
 }
 
+/// A box's corners in the design: hand-drawn corners each a little different (`seed`: which
+/// kind of box), cut ones a little round where iced draws them (looks::frame cuts them).
+pub fn corners(r: f32, seed: u32) -> iced::border::Radius {
+    match look().shape.corner {
+        looks::Corner::Hand => {
+            let [a, b, c, d] = n0te_core::chrome::corner_radii(looks::Corner::Hand, r, seed);
+            iced::border::Radius { top_left: a, top_right: b, bottom_right: c, bottom_left: d }
+        }
+        looks::Corner::Cut => (r * 0.35).into(),
+        _ => r.into(),
+    }
+}
+
+/// How thick outlines are (the design's border; n0te's designs: 1 where they draw lines).
+pub fn line_w() -> f32 {
+    look().shape.border
+}
+
+/// A surface colour as see-through as the design wants it (`look.glass`).
+pub fn glassy(c: Color) -> Color {
+    Color { a: c.a * (1.0 - look().glass), ..c }
+}
+
+/// The shadow under menus and dialogs: the design's hard one, else the soft one where it has
+/// shadows.
+pub fn float_shadow(soft: Shadow) -> Shadow {
+    if let looks::Shadow::Hard { dx, dy, color } = look().shape.shadow {
+        return Shadow { color: rgb(color), offset: Vector::new(dx, dy), blur_radius: 0.0 };
+    }
+    if s().lift { soft } else { Shadow::default() }
+}
+
 fn lift(strength: f32) -> Shadow {
     if let looks::Shadow::Hard { dx, dy, color } = look().shape.shadow {
         return Shadow { color: rgb(color), offset: Vector::new(dx, dy), blur_radius: 0.0 };
@@ -423,6 +482,12 @@ pub fn alpha(c: Color, a: f32) -> Color {
 
 pub fn chrome(_: &Theme) -> container::Style {
     container::Style { background: Some(p().chrome.into()), text_color: Some(p().text), ..Default::default() }
+}
+
+/// The ground of the library and the settings: see-through where the design has a backdrop
+/// (looks::grounded draws it under them), else [`chrome`].
+pub fn ground(t: &Theme) -> container::Style {
+    if look().backdrop.is_some() { bare(t) } else { chrome(t) }
 }
 
 pub fn surface(_: &Theme) -> container::Style {
@@ -517,7 +582,7 @@ pub fn card_ticked(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style
     move |t, status| {
         let mut st = card(t, status);
         if on {
-            st.border = border(p().accent, 2.0, s().card);
+            st.border = Border { color: p().accent, width: 2.0, radius: corners(s().card, 4) };
         }
         st
     }
@@ -537,18 +602,28 @@ pub fn menu_row(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Styl
 /// a little lighter under the pointer.
 pub fn card(_: &Theme, status: button::Status) -> button::Style {
     let hovered = is_hover(status);
-    let r = s().card;
-    let tint = |c: Color| if hovered { mix(c, alpha(p().text, if p().dark { 0.06 } else { 0.04 })) } else { c };
+    // Shapes iced can't draw: looks::frame draws the card, the button only holds it.
+    if crate::looks::framed() {
+        return button::Style { text_color: p().text, ..Default::default() };
+    }
+    let r = corners(s().card, 4);
+    let tint = |c: Color| if hovered { mix(glassy(c), alpha(p().text, if p().dark { 0.06 } else { 0.04 })) } else { glassy(c) };
     match s().fill {
-        Fill::Outline => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(p().border, 1.0, r), ..Default::default() },
-        Fill::Tonal => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(Color::TRANSPARENT, 0.0, r), shadow: lift(1.0), ..Default::default() },
+        Fill::Outline => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: Border { color: p().border, width: line_w(), radius: r }, shadow: lift(1.0), ..Default::default() },
+        Fill::Tonal => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: Border { radius: r, ..Border::default() }, shadow: lift(1.0), ..Default::default() },
         Fill::Rule => button::Style {
-            background: hovered.then(|| Background::Color(alpha(p().text, 0.05))),
+            background: hovered.then(|| Background::Color(self::tint(0.05))),
             text_color: p().text,
-            border: border(alpha(p().text, 0.22), 1.0, r),
+            border: Border { color: alpha(p().text, 0.22), width: line_w(), radius: r },
             ..Default::default()
         },
     }
+}
+
+/// The tint a pointer adds: the text colour at `a` over the design's surface, solid. (See-through
+/// it would be far brighter than on Android: the GPU mixes in linear light.)
+pub fn tint(a: f32) -> Color {
+    mix(p().surface, alpha(p().text, a))
 }
 
 /// `top` (with its alpha) over `base`.
@@ -573,21 +648,26 @@ pub fn panel(_: &Theme) -> container::Style {
         Fill::Rule => alpha(p().text, 0.4),
     };
     container::Style {
-        background: Some(bg.into()),
+        background: Some(glassy(bg).into()),
         text_color: Some(p().text),
-        border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().panel),
-        shadow: if s().lift { Shadow { color: Color { a: if p().dark { 0.40 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 6.0), blur_radius: 30.0 } } else { Shadow::default() },
+        border: Border { color: line, width: if line.a > 0.0 { line_w() } else { 0.0 }, radius: corners(s().panel, 3) },
+        shadow: float_shadow(Shadow { color: Color { a: if p().dark { 0.40 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 6.0), blur_radius: 30.0 }),
         ..Default::default()
     }
 }
 
+/// [`panel`] without its box, for content that looks::frame draws the box around.
+pub fn bare(_: &Theme) -> container::Style {
+    container::Style { text_color: Some(p().text), ..Default::default() }
+}
+
 /// A group inside a screen (a settings section): rounded up to 18 px.
 pub fn group(_: &Theme) -> container::Style {
-    let r = s().card.min(18.0);
+    let r = corners(s().card.min(18.0), 5);
     match s().fill {
-        Fill::Tonal => container::Style { background: Some(p().surface.into()), border: border(Color::TRANSPARENT, 0.0, r), shadow: lift(0.5), ..Default::default() },
-        Fill::Outline => container::Style { background: Some(p().surface.into()), border: border(p().border, 1.0, r), ..Default::default() },
-        Fill::Rule => container::Style { border: border(alpha(p().text, 0.22), 1.0, r), ..Default::default() },
+        Fill::Tonal => container::Style { background: Some(glassy(p().surface).into()), border: Border { radius: r, ..Border::default() }, shadow: lift(0.5), ..Default::default() },
+        Fill::Outline => container::Style { background: Some(glassy(p().surface).into()), border: Border { color: p().border, width: line_w(), radius: r }, shadow: lift(0.5), ..Default::default() },
+        Fill::Rule => container::Style { border: Border { color: alpha(p().text, 0.22), width: line_w(), radius: r }, ..Default::default() },
     }
 }
 
@@ -667,6 +747,20 @@ pub fn slider_style(_: &Theme, _status: slider::Status) -> slider::Style {
 }
 
 // --- scrollables -----------------------------------------------------------------------------
+
+/// A thin scroll bar at the right edge, as on Android.
+pub fn thin() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2))
+}
+
+/// [`thin`]'s look: it shows only while the pointer is over the column.
+pub fn scroll_thin(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut st = scroll_dark(t, status);
+    if matches!(status, scrollable::Status::Active { .. }) {
+        st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
+    }
+    st
+}
 
 pub fn scroll_dark(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let active = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });

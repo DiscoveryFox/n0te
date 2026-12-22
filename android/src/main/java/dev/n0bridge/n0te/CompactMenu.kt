@@ -42,12 +42,12 @@ object CompactMenu {
     const val MAX_SHARE = 0.55f
 }
 
-/** A small menu's panel: [CompactMenu.WIDTH] wide, scrolling past [CompactMenu.MAX_SHARE] of the screen. */
+/** A small menu's panel: [CompactMenu.WIDTH] wide, scrolling past [share] of the screen. */
 @Composable
-fun MenuPanel(width: Dp = CompactMenu.WIDTH, content: @Composable ColumnScope.() -> Unit) {
-    val maxH = (LocalConfiguration.current.screenHeightDp * CompactMenu.MAX_SHARE).dp
+fun MenuPanel(width: Dp = CompactMenu.WIDTH, share: Float = CompactMenu.MAX_SHARE, content: @Composable ColumnScope.() -> Unit) {
+    val maxH = (LocalConfiguration.current.screenHeightDp * share).dp
     N0teType {
-        Column(Modifier.width(width).heightIn(max = maxH).panel().verticalScroll(rememberScrollState()).padding(vertical = 6.dp), content = content)
+        Column(Move.appear().width(width).heightIn(max = maxH).panel().verticalScroll(rememberScrollState()).padding(vertical = 6.dp), content = content)
     }
 }
 
@@ -56,7 +56,7 @@ fun MenuPanel(width: Dp = CompactMenu.WIDTH, content: @Composable ColumnScope.()
 fun MenuRow(g: Glyph?, title: String, enabled: Boolean = true, trailing: (@Composable () -> Unit)? = null, danger: Boolean = false, onClick: () -> Unit) {
     val tint = if (!enabled) Ui.Muted.copy(alpha = 0.5f) else if (danger) Ui.Red else Ui.Chalk
     Row(
-        Modifier.fillMaxWidth().height(CompactMenu.ROW).then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().height(CompactMenu.ROW).then(if (enabled) Modifier.clickable { Sounds.play("tap"); onClick() } else Modifier).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (g != null) GlyphIcon(g, tint, 18.dp) else Box(Modifier.size(18.dp))
@@ -93,7 +93,7 @@ fun MenuIcons(items: List<Triple<Glyph, String, () -> Unit>>) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
         items.forEach { (g, label, onClick) ->
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = label, onClick = onClick).padding(vertical = 7.dp),
+                Modifier.weight(1f).clip(Chrome.shape(10f, 79u)).clickable(onClickLabel = label, onClick = onClick).padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 GlyphIcon(g, Ui.Chalk, 20.dp)
@@ -144,12 +144,12 @@ fun MenuSwitch(g: Glyph?, title: String, on: Boolean, enabled: Boolean = true, o
 /** One of a few (mutually exclusive) choices, as a segmented control across the menu. */
 @Composable
 fun MenuSeg(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    val outer = RoundedCornerShape(18.dp)
+    val outer = Chrome.shape(18f, 71u)
     Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(outer).background(Ui.Black)
         .border(1.dp, Ui.Border, outer).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         options.forEachIndexed { i, label ->
             val on = i == selected
-            Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(15.dp)).background(if (on) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
+            Box(Modifier.weight(1f).height(30.dp).clip(Chrome.shape(15f, 73u)).background(if (on) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
                 .clickable(onClickLabel = label) { onPick(i) }, contentAlignment = Alignment.Center) {
                 androidx.compose.material3.Text(Voice.cased(label), color = if (on) Ui.Black else Ui.Chalk, fontSize = 11.sp, fontFamily = Voice.labelFont,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
@@ -186,7 +186,7 @@ fun MenuIconRow(items: List<MenuIcon>) {
         items.forEach { m ->
             val tint = if (!m.enabled) Ui.Muted.copy(alpha = 0.5f) else if (m.danger) Ui.Red else Ui.Chalk
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (m.selected) Ui.Elevated else androidx.compose.ui.graphics.Color.Transparent)
+                Modifier.weight(1f).clip(Chrome.shape(10f, 79u)).background(if (m.selected) Ui.Elevated else androidx.compose.ui.graphics.Color.Transparent)
                     .then(if (m.enabled) Modifier.clickable(onClickLabel = m.label, onClick = m.onClick) else Modifier).padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

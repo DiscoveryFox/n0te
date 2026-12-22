@@ -174,7 +174,7 @@ class LibraryActivity : ComponentActivity() {
     /** An invite that asks for a PIN (the link; the dialog asks for the PIN, then joins). */
     private var pinFor by mutableStateOf<String?>(null)
     private var pinWrong by mutableStateOf(false)
-    private val themeId = Ui.theme.id
+    private var themeId = Ui.theme.id
     private var busy by mutableStateOf<String?>(null)
     private val version: String by lazy { runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?" }
 
@@ -339,6 +339,8 @@ class LibraryActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Back from a notebook of another folder: the design of what shows here.
+        Looks.follow((place as? LibraryOrg.Place.Folder)?.path, this)
         if (Ui.theme.id != themeId) { recreate(); return }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
@@ -526,6 +528,9 @@ class LibraryActivity : ComponentActivity() {
     @Composable
     private fun Screen() = N0teType {
         var creating by remember { mutableStateOf(false) }
+        // A folder's own design while it is shown, and day and night (looks follow).
+        val shownFolder = (place as? LibraryOrg.Place.Folder)?.path
+        androidx.compose.runtime.LaunchedEffect(shownFolder) { if (Looks.follow(shownFolder, this@LibraryActivity)) { themeId = Ui.theme.id; Themes.applyWindow(this@LibraryActivity) } }
         // "Importieren": the PDFs to offer (PdfPick.kt), or the system's picker.
         var importAsk by remember { mutableStateOf(false) }
         val list = entries
@@ -557,7 +562,8 @@ class LibraryActivity : ComponentActivity() {
             }
         }) {
         // Clear of the system bars (as Settings and Share are; Android 15 draws the app under them).
-        Column(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
+        Backdrop(Modifier.matchParentSize())
+        Column(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, top = 16.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Wordmark(cell = 4.dp)
                 Spacer(Modifier.width(16.dp))
@@ -565,12 +571,12 @@ class LibraryActivity : ComponentActivity() {
                 // squeezing the last ones (the settings) to nothing.
                 androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-                    SyncChip()
+                    SyncChip(Modifier.align(Alignment.CenterVertically))
                     UpdateButton()
                     Btn("Einladung") { joining = clipboardInvite() }
                     // Like pictures: the PDFs taken in lately (and the newest in Downloads) first, "Datei wählen …" beside them.
                     Btn("Importieren") { importAsk = true }
-                    Btn("+ Neues Notizbuch", BtnKind.PRIMARY) { creating = true }
+                    Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY) { creating = true }
                     IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 }
             }
@@ -783,18 +789,18 @@ class LibraryActivity : ComponentActivity() {
                     if (!searching && p is LibraryOrg.Place.Folder) PathRow(p.path)
                     val title = when {
                         searching -> "Suche"
-                        p == LibraryOrg.Place.Home -> "Bibliothek"
+                        p == LibraryOrg.Place.Home -> Ui.libraryTitle(list?.size ?: 0)
                         p == LibraryOrg.Place.All -> "Alle Notizbücher"
                         p == LibraryOrg.Place.Pinned -> "Angeheftet"
                         p is LibraryOrg.Place.Folder -> LibraryOrg.name(p.path)
                         p is LibraryOrg.Place.Tag -> p.name
                         p == LibraryOrg.Place.Shared -> "Geteilt mit mir"
-                        else -> "Bibliothek"
+                        else -> Ui.libraryTitle(list?.size ?: 0)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!searching && p is LibraryOrg.Place.Tag) Box(Modifier.padding(end = 12.dp).size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(p.name))))
                         // A long name ends in "…": it squeezed "+ Ordner" into a tall empty pill.
-                        if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp, Modifier.weight(1f, fill = false), oneLine = true)
+                        if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp, Modifier.weight(1f, fill = false), oneLine = true, deco = p == LibraryOrg.Place.Home && !searching)
                         // A folder right here: a subfolder in a folder, at the top on the start and in "Alle".
                         val into = when { searching -> null; p is LibraryOrg.Place.Folder -> p.path; p == LibraryOrg.Place.Home || p == LibraryOrg.Place.All -> ""; else -> null }
                         if (into != null && folderNaming == null) Box(Modifier.padding(start = 14.dp)) { NewFolderChip { makeFolder(into) } }
@@ -820,7 +826,7 @@ class LibraryActivity : ComponentActivity() {
                     ViewBtn(Glyph.GRID, !asList) { asList = false; Settings.set("lib_view", "grid") }
                     ViewBtn(Glyph.LIST, asList) { asList = true; Settings.set("lib_view", "list") }
                     Spacer(Modifier.width(6.dp))
-                    Btn(if (picked != null) "Fertig" else "Auswählen", BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
+                    Btn(if (picked != null) Ui.word("done", "Fertig") else Ui.word("select", "Auswählen"), BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
                 }
             }
             when {
@@ -1013,7 +1019,7 @@ class LibraryActivity : ComponentActivity() {
         }
         val h = 170.dp
         val w = (h / p.aspect).coerceIn(110.dp, 260.dp)
-        Column(Modifier.width(w).clip(RoundedCornerShape(12.dp)).clickable { open(p.notebook, p.sheet) }) {
+        Column(Modifier.width(w).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).clickable { open(p.notebook, p.sheet) }) {
             Box(Modifier.size(w, h).clip(RoundedCornerShape(10.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(10.dp))) {
                 img?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter) }
             }
@@ -1234,12 +1240,12 @@ class LibraryActivity : ComponentActivity() {
             BarBtn(Glyph.FOLDER, Ui.word("move", "Verschieben"), any, Modifier.onGloballyPositioned { moveAt = it.boundsInRoot() }) { barMenu = "move" to moveAt }
             BarBtn(Glyph.TAG, "Tags", any, Modifier.onGloballyPositioned { tagsAt = it.boundsInRoot() }) { barMenu = "tags" to tagsAt }
             val allPinned = any && chosen.all { it.pinned }
-            BarBtn(Glyph.PIN, if (allPinned) "Lösen" else "Anheften", any) { change(chosen.map { it.id }) { _, nb -> nb.setPinned(!allPinned) } }
-            BarBtn(Glyph.TRASH, if (sure) "Wirklich?" else "Löschen", any) {
+            BarBtn(Glyph.PIN, if (allPinned) Ui.word("unpin", "Lösen") else Ui.word("pin", "Anheften"), any) { change(chosen.map { it.id }) { _, nb -> nb.setPinned(!allPinned) } }
+            BarBtn(Glyph.TRASH, if (sure) "Wirklich?" else Ui.word("delete", "Löschen"), any) {
                 if (!sure) sure = true else { sure = false; trashAll(chosen); picked = emptySet() }
             }
             Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(Ui.Border))
-            BarBtn(Glyph.CLOSE, "Fertig", true) { picked = null }
+            BarBtn(Glyph.CLOSE, Ui.word("done", "Fertig"), true) { picked = null }
         }
     }
 
@@ -1291,10 +1297,10 @@ class LibraryActivity : ComponentActivity() {
                 // Where it is (synced to every device, not yet on some, the cloud behind).
                 syncStates[e.id]?.let { LibraryOrg.syncLine(it.verdict, it.behind, it.cloud) }?.let { MenuSection(it) }
                 MenuIconRow(listOf(
-                    MenuIcon(Glyph.PEN, "Umbenennen") { close(); renaming = e },
-                    MenuIcon(Glyph.PIN, if (e.pinned) "Lösen" else "Anheften", selected = e.pinned) { close(); change(listOf(e.id)) { _, nb -> nb.setPinned(!e.pinned) } },
-                    MenuIcon(Glyph.SHARE, "Teilen") { close(); shareFile(e) },
-                    MenuIcon(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else "Löschen", danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true },
+                    MenuIcon(Glyph.PEN, Ui.word("rename", "Umbenennen")) { close(); renaming = e },
+                    MenuIcon(Glyph.PIN, if (e.pinned) Ui.word("unpin", "Lösen") else Ui.word("pin", "Anheften"), selected = e.pinned) { close(); change(listOf(e.id)) { _, nb -> nb.setPinned(!e.pinned) } },
+                    MenuIcon(Glyph.SHARE, Ui.word("share", "Teilen")) { close(); shareFile(e) },
+                    MenuIcon(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else Ui.word("delete", "Löschen"), danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true },
                 ))
                 MenuLine()
                 MenuSub(Glyph.FOLDER, Ui.word("move", "Verschieben")) { sub = "move" }
@@ -1335,12 +1341,12 @@ class LibraryActivity : ComponentActivity() {
         val inside = list.filter { LibraryOrg.renamed(it.folder, path, path) != null }
         MenuAt(close) {
             MenuIconRow(listOf(
-                MenuIcon(Glyph.PEN, "Umbenennen") { close(); folderRenaming = path },
-                MenuIcon(Glyph.NEW_FOLDER, "Neuer Ordner") { makeFolder(path) },
+                MenuIcon(Glyph.PEN, Ui.word("rename", "Umbenennen")) { close(); folderRenaming = path },
+                MenuIcon(Glyph.NEW_FOLDER, Ui.word("new_folder", "Neuer Ordner")) { makeFolder(path) },
                 MenuIcon(Glyph.FOLDER, if (sure == "dissolve") "Wirklich auflösen?" else "Auflösen") {
                     if (sure != "dissolve") sure = "dissolve" else { close(); dissolveFolder(path, inside) }
                 },
-                MenuIcon(Glyph.TRASH, if (sure == "delete") "Wirklich löschen?" else "Löschen", danger = true) {
+                MenuIcon(Glyph.TRASH, if (sure == "delete") "Wirklich löschen?" else Ui.word("delete", "Löschen"), danger = true) {
                     if (sure != "delete") sure = "delete" else { close(); deleteFolder(path, inside) }
                 },
             ))
@@ -1421,7 +1427,7 @@ class LibraryActivity : ComponentActivity() {
     private fun RenameDialog(e: Entry) {
         var title by remember(e.id) { mutableStateOf(e.title) }
         val save = { renaming = null; change(listOf(e.id)) { _, nb -> nb.setTitle(title.trim().ifBlank { "Ohne Titel" }) } }
-        SmallDialog("Umbenennen", { renaming = null }) {
+        SmallDialog(Ui.word("rename", "Umbenennen"), { renaming = null }) {
             Field(title, "Ohne Titel") { title = it }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Btn("Abbrechen", BtnKind.QUIET) { renaming = null }
@@ -1441,7 +1447,7 @@ class LibraryActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Btn("Abbrechen", BtnKind.QUIET) { folderRenaming = null }
                 Spacer(Modifier.width(8.dp))
-                Btn("Umbenennen", BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != LibraryOrg.name(path)) { folderRenaming = null; renameFolder(path, name, inside) }
+                Btn(Ui.word("rename", "Umbenennen"), BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != LibraryOrg.name(path)) { folderRenaming = null; renameFolder(path, name, inside) }
             }
         }
     }
@@ -1453,7 +1459,7 @@ class LibraryActivity : ComponentActivity() {
      */
     private fun makeFolder(parent: String, into: List<Entry> = emptyList()) {
         val existing = LibraryOrg.allFolders(entries.orEmpty().map { it.folder }, extraFolders)
-        val path = uniffi.n0te_ffi.freeFolderPath(existing, parent, "Neuer Ordner")
+        val path = uniffi.n0te_ffi.freeFolderPath(existing, parent, Ui.word("new_folder", "Neuer Ordner"))
         if (into.isEmpty()) { if (path !in extraFolders) { extraFolders += path; keepFolders() } }
         else { moveTo(into, path); picked?.let { picked = emptySet() } }
         menuFor = null; folderFor = null; folderRenaming = null
@@ -1491,7 +1497,7 @@ class LibraryActivity : ComponentActivity() {
                     .border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 2.dp),
             )
             Spacer(Modifier.width(10.dp))
-            SmallChoice("Fertig", true) { done() }
+            SmallChoice(Ui.word("done", "Fertig"), true) { done() }
         }
     }
 
@@ -1516,7 +1522,7 @@ class LibraryActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Btn("Abbrechen", BtnKind.QUIET) { tagRenaming = null }
                 Spacer(Modifier.width(8.dp))
-                Btn("Umbenennen", BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != tag) {
+                Btn(Ui.word("rename", "Umbenennen"), BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != tag) {
                     val to = name.trim()
                     tagRenaming = null
                     if ((place as? LibraryOrg.Place.Tag)?.name?.equals(tag, ignoreCase = true) == true) place = LibraryOrg.Place.Tag(to)
@@ -1528,12 +1534,12 @@ class LibraryActivity : ComponentActivity() {
 
     /** "● Laptop verbunden" once a laptop is paired. */
     @Composable
-    private fun SyncChip() {
+    private fun SyncChip(modifier: Modifier = Modifier) {
         val l = SyncHub.laptop ?: return
         val st = Ui.theme.style
         val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
         Row(
-            Modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
+            modifier.clip(shape).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface)
                 .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, Voice.line, shape) else Modifier)
                 .clickable { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1704,7 +1710,7 @@ class LibraryActivity : ComponentActivity() {
             Heading("Noch leer", 24.sp)
             Text("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.", color = Ui.Muted, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Btn("+ Neues Notizbuch", BtnKind.PRIMARY, onClick = onCreate)
+                Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY, onClick = onCreate)
                 Btn("PDF importieren") { pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) }
             }
         }

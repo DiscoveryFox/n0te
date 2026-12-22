@@ -161,6 +161,10 @@ mod sys {
     impl Listener {
         #[cfg(not(target_os = "ios"))]
         pub fn bind(ep: &Endpoint) -> io::Result<Listener> {
+            // (A folder of its own, `$N0TE_HOME/run`, isn't there the first time.)
+            if let Some(dir) = ep.path.parent().filter(|d| !d.exists()) {
+                std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir)?;
+            }
             let _ = std::fs::remove_file(&ep.path);
             let l = UnixListener::bind(&ep.path)?;
             let _ = crate::fs::make_private(&ep.path);
@@ -531,6 +535,19 @@ mod tests {
         {
             Endpoint { name: format!(r"\\.\pipe\{unique}") }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_folder_is_made_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = test_endpoint("fresh").path().parent().unwrap().to_path_buf();
+        let run = home.join("run");
+        let ep = Endpoint { path: run.join("s.sock") };
+        let _listener = Listener::bind(&ep).unwrap();
+        assert_eq!(std::fs::metadata(&run).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(Stream::connect(&ep).is_ok());
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

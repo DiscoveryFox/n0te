@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -116,7 +117,7 @@ fun PenPane(modifier: Modifier = Modifier, fill: Boolean = true) {
             PenDisplay(Modifier.fillMaxWidth().height(displayH))
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 // The page stays under the readings: back from them, what was written is still there.
-                AndroidView(factory = { PenPageView(it).also { v -> page = v } }, modifier = Modifier.fillMaxSize())
+                AndroidView(factory = { PenPageView(it).also { v -> page = v } }, modifier = Modifier.fillMaxSize().clipToBounds())
                 if (readingsOpen) Readings()
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Rows.hairline))

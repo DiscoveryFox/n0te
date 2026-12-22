@@ -296,7 +296,10 @@ fn page(app: &mut App, act: PageAct, at: Point) -> Task<Message> {
             let on = !o.nb.marked().contains(&node);
             app.chrome.menu = None;
             let task = app.handle(Message::Outline(crate::sidebar::Msg::Mark(node, on)));
-            app.say(if on { tr("Seite gemerkt") } else { tr("Nicht mehr gemerkt") });
+            if on {
+                crate::looks::sound(n0te_core::sounds::Cue::Saved);
+            }
+            app.say(if on { crate::looks::saved_said(tr("Seite gemerkt")) } else { tr("Nicht mehr gemerkt").to_string() });
             task
         }
         PageAct::Turn => {
@@ -474,8 +477,8 @@ fn card<'a>(app: &'a App, shown: &[Tile], paste: bool, page: Option<String>, mar
                 named(me.into(), "page-menu"),
                 Space::new().width(Length::Fill),
                 small(Glyph::PageAdd, tr("Neue"), hm(Msg::Page(PageAct::New)), "page-new", 52.0),
-                small(Glyph::Mark, if marked { tr("Gemerkt") } else { tr("Merken") }, hm(Msg::Page(PageAct::Mark)), "page-mark", 52.0),
-                small(Glyph::Reload, tr("Drehen"), hm(Msg::Page(PageAct::Turn)), "page-turn", 52.0),
+                small(Glyph::Mark, &if marked { tr("Gemerkt").to_string() } else { theme::word("bookmark") }, hm(Msg::Page(PageAct::Mark)), "page-mark", 52.0),
+                small(Glyph::Reload, &theme::word("rotate"), hm(Msg::Page(PageAct::Turn)), "page-turn", 52.0),
                 small(Glyph::More, tr("Mehr"), hm(Msg::More(true)), "more", 44.0),
             ]
             .align_y(Alignment::Center),
@@ -514,9 +517,9 @@ fn bar<'a>(app: &'a App, shown: &[Tile], paste: bool, page: Option<String>, mark
         col = col.push(
             container(row![
                 item(None, pg, true, hm(Msg::Page(PageAct::Menu)), "page-menu"),
-                item(Some(Glyph::PageAdd), tr("Neue Seite").into(), false, hm(Msg::Page(PageAct::New)), "page-new"),
-                item(Some(Glyph::Mark), if marked { tr("Gemerkt") } else { tr("Merken") }.into(), false, hm(Msg::Page(PageAct::Mark)), "page-mark"),
-                item(Some(Glyph::Reload), tr("Drehen").into(), false, hm(Msg::Page(PageAct::Turn)), "page-turn"),
+                item(Some(Glyph::PageAdd), theme::word("new_page"), false, hm(Msg::Page(PageAct::New)), "page-new"),
+                item(Some(Glyph::Mark), if marked { tr("Gemerkt").to_string() } else { theme::word("bookmark") }, false, hm(Msg::Page(PageAct::Mark)), "page-mark"),
+                item(Some(Glyph::Reload), theme::word("rotate"), false, hm(Msg::Page(PageAct::Turn)), "page-turn"),
                 item(Some(Glyph::More), String::new(), false, hm(Msg::More(true)), "more"),
             ])
             .padding([0, 6])
@@ -719,7 +722,7 @@ pub fn hold_settings<'a>(app: &'a App) -> Element<'a, Message> {
         let c = column![canvas(Picture { style: s }).width(Length::Fill).height(96), head, text(tr(sub)).size(12).color(p().muted).wrapping(text::Wrapping::None)].spacing(6);
         named(
             button(c).padding(12).width(Length::Fill).on_press(hm(Msg::Style(s))).style(move |_, status| button::Style {
-                background: Some(if matches!(status, button::Status::Hovered) { theme::alpha(p().text, 0.05) } else { p().surface }.into()),
+                background: Some(if matches!(status, button::Status::Hovered) { theme::tint(0.05) } else { p().surface }.into()),
                 border: Border { color: if on { p().accent } else { p().border }, width: if on { 2.0 } else { 1.0 }, radius: theme::s().card.min(16.0).into() },
                 ..Default::default()
             })
@@ -805,9 +808,9 @@ pub fn try_layer(app: &App) -> Option<Element<'_, Message>> {
         Message::Hold(Msg::Paste) => Message::Hold(Msg::Tried(tr("Einfügen").to_string())),
         Message::Hold(Msg::Page(a)) => Message::Hold(Msg::Tried(match a {
             PageAct::Menu => trf("Seite {}", &[&2]),
-            PageAct::New => tr("Neue Seite").to_string(),
-            PageAct::Mark => tr("Merken").to_string(),
-            PageAct::Turn => tr("Drehen").to_string(),
+            PageAct::New => theme::word("new_page"),
+            PageAct::Mark => theme::word("bookmark"),
+            PageAct::Turn => theme::word("rotate"),
         })),
         other => other,
     });

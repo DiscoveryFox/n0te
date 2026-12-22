@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,13 +32,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,11 +56,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -66,6 +74,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -220,29 +229,47 @@ fun BarEditor(bar: String?, sheet: Boolean = false, onClose: () -> Unit) {
         }
     }
     val root = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    BoxWithConstraints(Modifier.fillMaxSize().then(if (sheet) Modifier.background(Ui.Black) else Modifier).onGloballyPositioned { root[0] = it }) {
+    Box(Modifier.fillMaxSize()) {
+    // The page behind, dimmed; a tap on it lets go of the button picked.
+    if (sheet) BoxWithConstraints(Modifier.fillMaxSize().background(Ui.Black)) { SquaredPaper(Modifier.align(Alignment.TopCenter).fillMaxHeight().width(minOf(maxWidth * 0.48f, 620.dp)), 24.dp) }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).pointerInput(Unit) { detectTapGestures { st.pick(null) } })
+    // Laid out in what the status bar, a notch and the keyboard leave (it is up for the drawer's
+    // search and for a button's name, not while something is dragged or a menu lies on top).
+    val keys = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val typing = keys && st.drag == null && st.pop == null
+    val room = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+    val focus = LocalFocusManager.current
+    LaunchedEffect(st.drag != null) { if (st.drag != null) focus.clearFocus() }
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(if (typing) room.union(WindowInsets.ime) else room).onGloballyPositioned { root[0] = it }) {
         val v = FfiBarView(maxWidth.value, maxHeight.value, Settings.leftHanded)
-        if (sheet) SquaredPaper(Modifier.align(Alignment.TopCenter).fillMaxHeight().width(minOf(maxWidth * 0.48f, 620.dp)), 24.dp)
-        // The page behind, dimmed; a tap on it lets go of the button picked.
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).pointerInput(Unit) { detectTapGestures { st.pick(null) } })
         val json = st.json
         val d = st.def
         val moving = st.drag?.id == BarEdit.BAR
         val to = if (st.drag != null && !moving) st.land(v) else null
         val skip = st.drag?.id?.takeIf { it.isNotEmpty() && !moving }
         val geo = uniffi.n0te_ffi.barsGeo(json, d.id, v, skip, to, if (st.drag == null || st.openFach() != null) st.picked else null) ?: return@BoxWithConstraints
+        // The keyboard leaves no room for both: the drawer being searched takes it all.
+        val search = geo.searching?.takeIf { typing && st.picked == null && !st.rules }
         when {
             moving -> Docks(st, v)
             st.rules -> RulesPanel(st, geo, v)
-            else -> Drawer(st, geo, v, root)
+            else -> Drawer(st, search ?: geo.drawer, v, root)
         }
         // (While the bar moves there is only it, and where it can go.)
         if (!moving) Head(st, v, onClose)
-        BigBar(st, geo, v, to, root)
+        if (search == null) BigBar(st, geo, v, to, root)
         if (!moving && skip == null) geo.popover?.let { r -> PopOver(st, geo, r) }
         to?.let { Hint(st, geo, it, v) }
         st.drag?.takeIf { it.id.isEmpty() }?.let { t -> Lifted(st, st.at) { BarIcon(Bars.plain(t.kind).copy(pen = t.pen), Ui.Black, 26.dp) } }
     }
+    }
+}
+
+/** What scrolls on ends softly in [ground] instead of in the middle of a row. */
+private fun Modifier.fadeEnd(at: ScrollState, ground: Color) = drawWithContent {
+    drawContent()
+    val h = 28.dp.toPx().coerceAtMost((at.maxValue - at.value).toFloat())
+    if (at.canScrollForward && h > 0f) drawRect(Brush.verticalGradient(listOf(ground.copy(alpha = 0f), ground), size.height - h, size.height), Offset(0f, size.height - h), Size(size.width, h))
 }
 
 private fun Modifier.at(a: FfiArea) = offset(a.x.dp, a.y.dp).size(a.w.dp, a.h.dp)
@@ -332,7 +359,7 @@ private fun SmallMenu(st: BarEdit, content: @Composable () -> Unit) {
                 androidx.compose.ui.unit.IntOffset(anchorBounds.left.coerceAtMost(maxOf(gap, windowSize.width - popupContentSize.width - gap)), anchorBounds.bottom + gap)
         }
     }
-    androidx.compose.ui.window.Popup(under, onDismissRequest = { st.pop = null }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) { MenuPanel { content() } }
+    androidx.compose.ui.window.Popup(under, onDismissRequest = { st.pop = null }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) { MenuPanel(share = 0.75f) { content() } }
 }
 
 @Composable
@@ -348,15 +375,16 @@ private fun MoreMenu(st: BarEdit, load: () -> Unit, share: () -> Unit) {
     MenuSeg(listOf("Schieben", "Umbrechen"), if (Bars.flows(d)) 1 else 0) { st.bar(barSet(fit = if (it == 0) "scroll" else "wrap")) }
     MenuSwitch(null, "Eingeklappt", d.folded) { st.bar(barSet(folded = it)) }
     MenuSwitch(null, "Beim Schreiben weg", d.hideWriting) { st.bar(barSet(hide = it)) }
-    MenuLine()
-    MenuSub(Glyph.TOOLBAR, "Regeln und Gesten") { st.pop = null; st.picked = null; st.rules = true }
-    MenuRow(Glyph.SHARE, "Leiste teilen") { st.pop = null; share() }
-    MenuRow(Glyph.FOLDER, "Leiste laden") { st.pop = null; load() }
     var all by remember { mutableStateOf(Settings.barsScope == "all") }
-    MenuSwitch(null, "Auf allen Geräten gleich", all) { all = it; Together.setTopic("bars", it) }
+    MenuSwitch(null, "Überall gleich", all) { all = it; Together.setTopic("bars", it) }
+    MenuSub(Glyph.TOOLBAR, "Regeln und Gesten") { st.pop = null; st.picked = null; st.rules = true }
     MenuLine()
-    MenuRow(Glyph.UNDO, "Zurücksetzen") { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsReset(st.json, st.bar)) }
-    if (Settings.bars.bars.size > 1) MenuRow(Glyph.TRASH, "Leiste löschen", danger = true) { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsRemoveBar(st.json, st.bar)) }
+    MenuIconRow(listOfNotNull(
+        MenuIcon(Glyph.SHARE, "Teilen") { st.pop = null; share() },
+        MenuIcon(Glyph.FOLDER, "Öffnen") { st.pop = null; load() },
+        MenuIcon(Glyph.UNDO, "Zurücksetzen") { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsReset(st.json, st.bar)) },
+        if (Settings.bars.bars.size > 1) MenuIcon(Glyph.TRASH, "Löschen", danger = true) { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsRemoveBar(st.json, st.bar)) } else null,
+    ))
 }
 
 /** A text field that keeps what is typed as it is typed (the stored value may be trimmed). */
@@ -376,7 +404,7 @@ private fun BigBar(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, to: FfiLand?, roo
     val upright = geo.place == "left" || geo.place == "right"
     val moving = st.drag?.id == BarEdit.BAR
     if (!moving) {
-        geo.frames.forEach { f -> Box(Modifier.at(f).then(sk.frame(Modifier, true)).pointerInput(Unit) { detectTapGestures { st.pick(null) } }) }
+        geo.frames.forEach { f -> Box(Modifier.at(f).then(sk.frame(Modifier, true, upright)).pointerInput(Unit) { detectTapGestures { st.pick(null) } }) }
         geo.gap?.let { g ->
             val side = minOf(g.w, g.h) * 0.86f
             Dashed(Modifier.offset((g.x + (g.w - side) / 2).dp, (g.y + (g.h - side) / 2).dp).size(side.dp), Ui.Red, (side / 2).dp)
@@ -427,24 +455,30 @@ private fun Placed(b: FfiButton, d: FfiBarDef, k: Float, picked: Boolean, lit: B
     when (b.kind) {
         "divider" -> Box((if (upright) Modifier.size((30 * k).dp, 1.dp) else Modifier.size(1.dp, (30 * k).dp)).background(if (picked) Ui.Red else Ui.Border))
         "space" -> GlyphIcon(Glyph.GAP, if (picked) Ui.Red else Ui.Muted.copy(alpha = 0.6f), (18 * k).dp)
-        "title" -> Text("Titel", color = if (picked) Ui.Red else Ui.Chalk, fontSize = (14 * maxOf(k, 0.8f)).sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        "colors" -> Dots { Tools.inks.take(d.colors.toInt()).forEachIndexed { i, c ->
+        "title" -> barSkin().Tray { Text("Titel", color = if (picked) Ui.Red else Ui.Chalk, fontSize = (14 * maxOf(k, 0.8f)).sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+        "colors" -> barSkin().Tray { Dots { Tools.inks.take(d.colors.toInt()).forEachIndexed { i, c ->
             Box(Modifier.size((38 * k).dp), contentAlignment = Alignment.Center) { Box(Modifier.size(((if (i == 0) 28 else 24) * k).dp).clip(CircleShape).background(Color(c)).border(2.dp, if (i == 0) Ui.Chalk else Color.Transparent, CircleShape)) }
-        } }
-        "widths" -> Dots { Tools.widths.take(d.widths.toInt()).forEach { w ->
+        } } }
+        "widths" -> barSkin().Tray { Dots { Tools.widths.take(d.widths.toInt()).forEach { w ->
             Box(Modifier.size((32 * k).dp), contentAlignment = Alignment.Center) { Box(Modifier.size(((4 + w * 2.2f).coerceAtMost(24f) * k).dp).clip(CircleShape).background(Ui.Muted)) }
-        } }
+        } } }
         else -> {
             val side = 52f * Bars.scale(b.size) * k
             val fach = b.kind == "fach"
-            val shape = if (fach) RoundedCornerShape((side * 0.33f).dp) else CircleShape
+            val sk = barSkin()
+            val shape = sk.faceShape(side.dp, fach)
             val own = b.pen != null
+            val solid = picked && !own
+            val tint = sk.tint(solid, true)
+            val ink = if (sk.pencils) b.pen?.let { Color(it.color.toInt() or 0xFF000000.toInt()) } ?: if (b.kind == "pen" || b.kind == "marker") Color(Tools.inks[0]) else null else null
+            val index = d.buttons.indexOfFirst { it.id == b.id }.coerceAtLeast(0)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(side.dp).clip(shape).background(when { picked && !own -> Ui.Chalk; picked -> Ui.Chalk.copy(alpha = 0.2f); fach -> Ui.Elevated; else -> Color.Transparent })
+                Box(Modifier.size(side.dp).clip(shape).background(when { solid -> sk.face(true); picked -> sk.bare.copy(alpha = 0.2f); fach -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> Color.Transparent })
                     .border(2.dp, if (lit) Ui.Red else Color.Transparent, shape), contentAlignment = Alignment.Center) {
-                    BarIcon(b, if (picked && !own) Ui.Black else Ui.Chalk, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp)
+                    if (own && sk.form == "blots") BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp)
+                    else sk.Art(b.id, index, ink, picked, side.dp, side.dp, 0f) { BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp) }
                 }
-                if (b.label) Text(b.name, color = Ui.Muted, fontSize = maxOf(11 * k, 8f).sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (b.label || sk.names) Text(b.name, color = sk.muted, fontSize = maxOf(11 * k, 8f).sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -497,20 +531,16 @@ private fun Docks(st: BarEdit, v: FfiBarView) {
 // --- the drawer ------------------------------------------------------------------------------------------
 
 @Composable
-private fun Drawer(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, root: Array<LayoutCoordinates?>) {
-    val r = geo.drawer
+private fun Drawer(st: BarEdit, r: FfiArea, v: FfiBarView, root: Array<LayoutCoordinates?>) {
     val wide = r.w > 900
     val tiles = remember(st.tab, st.query) { uniffi.n0te_ffi.barsTiles(st.tab, st.query, false) }
     val specials = remember(st.query) {
         listOf("fach", "flow").mapNotNull { k -> uniffi.n0te_ffi.barsKind(k, false) }.filter { st.query.isBlank() || it.name.contains(st.query.trim(), true) }.map { FfiBarTile(it.id, it.name, it.glyph, null, false, "", true) }
     }
-    // While the search is typed in, the drawer moves up from the keyboard.
-    val keys = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp().value }
-    val up = if (st.drag == null) minOf(keys, (r.y - 90f).coerceAtLeast(0f)) else 0f
-    Column(Modifier.offset(y = (-up).dp).at(r).pointerInput(Unit) { detectTapGestures { } }.panel().padding(horizontal = 24.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (r.w > 700) Heading("knöpfe", 28.sp)
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    val low = r.h < 220
+    Column(Modifier.at(r).pointerInput(Unit) { detectTapGestures { } }.panel().padding(horizontal = 24.dp, vertical = if (low) 12.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(if (low) 8.dp else 14.dp)) {
+        val tabs: @Composable (Modifier) -> Unit = { m ->
+            Row(m.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for ((key, name) in listOf<Pair<String?, String>>(null to "Alle", "pens" to "Stifte", "tools" to "Werkzeuge", "insert" to "Einfügen", "actions" to "Aktionen")) {
                     val on = st.tab == key
                     Box(Modifier.height(38.dp).clip(Rows.shape(19f)).background(if (on) Ui.Elevated else Color.Transparent).clickable { st.tab = key }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -518,7 +548,21 @@ private fun Drawer(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, root: Array<Layou
                     }
                 }
             }
-            Field(st.query, "Suchen", modifier = Modifier.width(if (wide) 250.dp else 170.dp)) { st.query = it }
+        }
+        val search: @Composable (Modifier) -> Unit = { m ->
+            Box(m, contentAlignment = Alignment.CenterEnd) {
+                Field(st.query, "Suchen") { st.query = it }
+                if (st.query.isNotEmpty()) Box(Modifier.size(42.dp).background(Ui.Black, Rows.shape(12f)).clip(CircleShape).clickable(onClickLabel = "Suche leeren") { st.query = "" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 16.dp) }
+            }
+        }
+        // (As narrow as a phone, or beside a bar at the side: the tabs get a line of their own.)
+        if (r.w < 520 && r.h >= 240) {
+            search(Modifier.fillMaxWidth())
+            tabs(Modifier.fillMaxWidth())
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (r.w > 800) Heading("knöpfe", 28.sp)
+            tabs(Modifier.weight(1f))
+            search(Modifier.width(if (wide) 250.dp else 170.dp))
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             BoxWithConstraints(Modifier.weight(1f)) {
@@ -540,7 +584,7 @@ private fun Drawer(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, root: Array<Layou
                 specials.forEach { t ->
                     Row(Modifier.weight(1f, fill = false).height(126.dp).fillMaxWidth().clip(Rows.shape(20f)).background(Ui.Elevated).grabTile(st, t, v, root, false).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Box(Modifier.size(52.dp).clip(Rows.shape(17f)).background(Ui.Border), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(52.dp).clip(Rows.shape(17f)).background(puck), contentAlignment = Alignment.Center) {
                             if (t.kind == "fach") Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Bars.INSTRUMENTS.chunked(2).forEach { two -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { two.forEach { BarIcon(Bars.plain(it), Ui.Chalk, 16.dp) } } } }
                             else GlyphIcon(Glyph.PLAY, Ui.Chalk, 26.dp)
                         }
@@ -554,6 +598,9 @@ private fun Drawer(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, root: Array<Layou
         }
     }
 }
+
+/** The small faces behind an icon or a number (Fach, Ablauf, a step). Never the border colour: some designs draw their lines as dark as their text. */
+private val puck: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, 0.12f)
 
 private fun Modifier.grabTile(st: BarEdit, t: FfiBarTile, v: FfiBarView, root: Array<LayoutCoordinates?>, scrolls: Boolean) =
     grab(t.kind + t.name, root, scrolls, { st.tap(t) }, { st.start(FfiDragged("", t.kind, t.pen), t.name, it) }, { st.at = it }, { st.drop(v) })
@@ -593,7 +640,10 @@ private fun PopOver(st: BarEdit, geo: FfiBarGeo, r: FfiArea) {
         Column(Modifier.fillMaxWidth().shadow(20.dp, shape).clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape).pointerInput(Unit) { detectTapGestures { } }
             .heightIn(max = r.h.dp)) {
             val sub = st.sub
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = if (sub.isEmpty()) 4.dp else 18.dp)) {
+            // (A smaller page is a menu, whose rows bring their own margin.)
+            val side = if (sub.isEmpty()) 20.dp else 8.dp
+            val at = key(b.id, sub) { rememberScrollState() }
+            Column(Modifier.weight(1f, fill = false).fadeEnd(at, Ui.Surface).verticalScroll(at).padding(start = side, end = side, top = if (sub.isEmpty()) 18.dp else 8.dp, bottom = if (sub.isEmpty()) 14.dp else 10.dp)) {
                 when {
                     sub.startsWith("event:") -> EventPage(st, b, sub.removePrefix("event:"))
                     sub == "step" -> NewStep(st, b)
@@ -612,7 +662,7 @@ private fun Label(text: String) = Text(text, color = Ui.Muted, fontSize = 13.sp,
 
 @Composable
 private fun LineRow(label: String, value: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(38.dp).clickable(onClick = onClick).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().height(38.dp).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(label, color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Text(value, color = Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         GlyphIcon(Glyph.FORWARD, Ui.Muted, 14.dp)
@@ -637,7 +687,7 @@ private fun CountLine(label: String, n: Int, max: Int, set: (Int) -> Unit) {
 
 @Composable
 private fun CheckRow(g: Glyph?, title: String, on: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(40.dp).clickable(onClick = onClick).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(Modifier.fillMaxWidth().height(40.dp).clickable(onClick = onClick).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (g != null) GlyphIcon(g, if (on) Ui.Red else Ui.Chalk.copy(alpha = 0.85f), 19.dp)
         Text(title, color = if (on) Ui.Red else Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp)
@@ -711,7 +761,7 @@ private fun MainPage(st: BarEdit, b: FfiButton) = Column(verticalArrangement = A
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (pen == null && b.kind != "colors" && b.kind != "widths") Box(Modifier.size(46.dp).clip(Rows.shape(15f)).background(Ui.Elevated), contentAlignment = Alignment.Center) { BarIcon(b, Ui.Chalk, 24.dp) }
         Column(Modifier.weight(1f)) {
-            val style = TextStyle(color = Ui.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            val style = LocalTextStyle.current.merge(TextStyle(color = Ui.Chalk, fontSize = 18.sp, fontWeight = FontWeight.Bold))
             if (k.plain && b.kind != "back") Text(b.name, style = style)
             else key(b.id) {
                 // (The name itself is the field: emptied, the button's own name comes back.)
@@ -749,7 +799,7 @@ private fun MainPage(st: BarEdit, b: FfiButton) = Column(verticalArrangement = A
                             BarIcon(Bars.button(i), Ui.Chalk, 24.dp)
                             Text(i.name, color = Ui.Chalk, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 3.dp))
                         }
-                        Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape).background(Ui.Border).clickable { st.set(uniffi.n0te_ffi.barsRemoveInner(st.json, st.bar, b.id, i.id)) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Chalk, 11.dp) }
+                        Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape).background(puck).clickable { st.set(uniffi.n0te_ffi.barsRemoveInner(st.json, st.bar, b.id, i.id)) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Chalk, 11.dp) }
                     }
                 }
             }
@@ -758,7 +808,7 @@ private fun MainPage(st: BarEdit, b: FfiButton) = Column(verticalArrangement = A
         "flow" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             b.steps.forEachIndexed { i, s ->
                 Row(Modifier.fillMaxWidth().height(42.dp).clip(Rows.shape(14f)).background(Ui.Elevated).clickable { st.sub = "step:$i" }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(24.dp).clip(CircleShape).background(Ui.Border), contentAlignment = Alignment.Center) { Text("${i + 1}", color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    Box(Modifier.size(24.dp).clip(CircleShape).background(puck), contentAlignment = Alignment.Center) { Text("${i + 1}", color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     Text(s.name, color = Ui.Chalk, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     GlyphIcon(Bars.glyph(s.glyph), Ui.Muted, 17.dp)
                 }
@@ -844,8 +894,8 @@ private fun StepPage(st: BarEdit, b: FfiButton, k: Int) {
     MenuBack(s.name) { st.sub = "" }
     when (s.kind) {
         "page" -> barsList("papers", false).forEach { c -> CheckRow(null, c.name, s.arg == c.key) { put(c.key) } }
-        "timer" -> Box(Modifier.padding(vertical = 8.dp)) { Minutes(s.arg.toIntOrNull() ?: 25) { put("$it") } }
-        "pen" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { val pen = s.pen ?: penInUse(); PenOnPaper(pen, 80.dp); PenRows(pen) { put(s.arg, it) } }
+        "timer" -> Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) { Minutes(s.arg.toIntOrNull() ?: 25) { put("$it") } }
+        "pen" -> Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { val pen = s.pen ?: penInUse(); PenOnPaper(pen, 80.dp); PenRows(pen) { put(s.arg, it) } }
         "bar" -> Settings.bars.bars.forEach { x -> CheckRow(Glyph.TOOLBAR, x.name, s.arg == x.id) { put(x.id) } }
         "tool" -> remember { Bars.has.filter { it !in Bars.groups && it !in listOf("fach", "flow", "back", "timer", "split", "present", "add", "share") }.map { Bars.plain(it) } }
             .forEach { x -> CheckRow(Bars.glyph(x.glyph), x.name, s.arg == x.kind) { put(x.kind) } }
@@ -865,12 +915,13 @@ private fun RulesPanel(st: BarEdit, geo: FfiBarGeo, v: FfiBarView) {
     val w = minOf(geo.drawer.w, 640f)
     val top = when (geo.place) { "bottom" -> 92f; "left", "right" -> 100f; else -> geo.frames.maxOf { it.y + it.h } + 24 }
     val h = if (geo.place == "bottom") geo.frames.first().y - 24 - top else v.h - top - 24
-    Column(Modifier.offset((geo.drawer.x + (geo.drawer.w - w) / 2).dp, top.dp).width(w.dp).heightIn(max = h.coerceAtLeast(200f).dp).pointerInput(Unit) { detectTapGestures { } }.panel().padding(horizontal = 22.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.offset((geo.drawer.x + (geo.drawer.w - w) / 2).dp, top.dp).width(w.dp).heightIn(max = h.coerceAtLeast(200f).dp).pointerInput(Unit) { detectTapGestures { } }.panel().padding(start = 22.dp, end = 22.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Heading("Regeln und Gesten", 22.sp, Modifier.weight(1f), oneLine = true)
             Btn("Knöpfe", BtnKind.QUIET) { st.rules = false }
         }
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) { RulesCards { st.set(it) } }
+        val at = rememberScrollState()
+        Column(Modifier.fadeEnd(at, Ui.Surface).verticalScroll(at).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) { RulesCards { st.set(it) } }
     }
 }
 
@@ -974,11 +1025,11 @@ private fun BarPreview(d: FfiBarDef) {
                 r.forEach { id ->
                     val b = d.buttons.firstOrNull { it.id == id } ?: return@forEach
                     when (b.kind) {
-                        "divider" -> Box(Modifier.size(1.dp, 14.dp).background(Ui.Border))
+                        "divider" -> Box(Modifier.size(1.dp, 14.dp).background(barSkin().muted))
                         "space" -> Spacer(Modifier.width(10.dp))
                         "colors" -> Tools.inks.take(d.colors.toInt()).forEach { c -> Box(Modifier.size(10.dp).clip(CircleShape).background(Color(c))) }
                         "widths" -> Tools.widths.take(d.widths.toInt()).forEach { w -> Box(Modifier.size((2.5f + w * 1.2f).coerceAtMost(9f).dp).clip(CircleShape).background(Ui.Muted)) }
-                        else -> BarIcon(b, Ui.Chalk, 16.dp)
+                        else -> BarIcon(b, barSkin().bare, 16.dp)
                     }
                 }
             }
