@@ -317,6 +317,7 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
     FriendsColumn(Ui.word("friends", "Freunde"), { nav.back() }) {
         Plain("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.", size = 18f)
         Plain("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.", muted = true)
+        Plain("Noch eine Vorschau: Die Verschlüsselung hat noch niemand von außen geprüft. Schreib hier nichts, was geheim bleiben muss.", muted = true)
         TroubleCards(o)
         Column(Modifier.fillMaxWidth().settingsBox().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
