@@ -366,6 +366,12 @@ val lets = testOverview(devices = listOf(testDevice("b", brings = listOf("c")), 
         assertFalse(FriendsLogic.another(o, asked)); assertTrue(FriendsLogic.another(o, asked.drop(1))); assertFalse(FriendsLogic.another(lets, asked + FriendsLogic.allOwn(lets)))
     }
 
+    @Test fun friends_that_cant_be_read_are_not_nobody() {
+        val o = testOverview()
+        assertTrue(FriendsLogic.nobody(o)); assertFalse(FriendsLogic.unread(o))
+        for (t in listOf("old", "newer", "key", "disk")) { assertFalse(FriendsLogic.nobody(o.copy(trouble = t))); assertTrue(FriendsLogic.unread(o.copy(trouble = t))) }
+    }
+
     @Test fun only_a_lost_key_or_a_test_version_starts_anew() {
         assertTrue(FriendsLogic.anew("key")); assertTrue(FriendsLogic.anew("old"))
         listOf("newer", "newer_own", "busy", "disk", "stopped", "", "neu").forEach { assertFalse(it, FriendsLogic.anew(it)) }

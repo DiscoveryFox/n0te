@@ -205,11 +205,13 @@ fun InkSheet(pad: InkPad, close: () -> Unit, wrote: () -> Unit) {
 
 /** A field for several lines, in the design's shape; it grows up to [maxLines]. */
 @Composable
-fun LinesField(value: String, hint: String, modifier: Modifier = Modifier, minLines: Int = 1, maxLines: Int = 6, onChange: (String) -> Unit) {
+fun LinesField(value: String, hint: String, modifier: Modifier = Modifier, minLines: Int = 1, maxLines: Int = 6, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val shape = Rows.shape(minOf(Ui.theme.style.button, 20f))
     Box(modifier.fillMaxWidth().clip(shape).background(Rows.ground).then(if (Ui.theme.style.fill == Fill.TONAL) Modifier else Modifier.border(1.dp, Ui.Border, shape)).heightIn(min = 42.dp).padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Text(hint, color = Ui.Muted, fontSize = 15.sp, maxLines = 1)
-        BasicTextField(value, onChange, minLines = minLines, maxLines = maxLines, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, lineHeight = 21.sp, fontFamily = Type.of(Ui.look.fontBody)), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences))
+        BasicTextField(value, onChange, singleLine = onEnter != null, minLines = if (onEnter != null) 1 else minLines, maxLines = if (onEnter != null) 1 else maxLines,
+            // With [onEnter] it is one line, and the key takes what is written.
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = onEnter?.let { e -> { e() } }), textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, lineHeight = 21.sp, fontFamily = Type.of(Ui.look.fontBody)), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = if (onEnter != null) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Default))
     }
 }

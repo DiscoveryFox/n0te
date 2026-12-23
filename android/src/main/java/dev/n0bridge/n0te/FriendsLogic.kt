@@ -223,6 +223,10 @@ object FriendsLogic {
     fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean =
         now.me.devices.firstOrNull { it.id == id }?.let { d -> (brought(now, d) + broughtOff(now, d)).any { it.id !in asked } } == true
 
+    /** There may be friends, but this n0te can't read them: then "Noch niemand hier" would be untrue. */
+    fun unread(o: FriendsOverview) = o.trouble.isNotEmpty() && empty(o)
+    fun nobody(o: FriendsOverview) = o.trouble.isEmpty() && empty(o)
+
     /** Friends can be started anew here: the key is gone, or they are a test version's. Never for a newer n0te's. */
     fun anew(trouble: String) = trouble == "key" || trouble == "old"
 
