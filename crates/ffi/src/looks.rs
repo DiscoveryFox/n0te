@@ -17,6 +17,13 @@ use crate::{N0teError, R};
 
 // --- shapes and backdrops -----------------------------------------------------------------------------
 
+/// The track of a switch that is off and the rest of a slider's (0xRRGGBB): a quiet tint that can
+/// always be told from the accent (core `design::off_track`).
+#[uniffi::export]
+pub fn design_off_track(surface: u32, text: u32, accent: u32, muted: u32, dark: bool, glass: bool) -> u32 {
+    design::off_track(surface, text, accent, muted, dark, glass)
+}
+
 /// The outline of a `w` × `h` box `inset` from its edge for cut or hand-drawn corners and hand
 /// lines, as x, y pairs (a closed polygon). `corner`: "round", "square", "cut", "hand".
 #[uniffi::export]

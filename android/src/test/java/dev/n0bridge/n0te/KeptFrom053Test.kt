@@ -1,5 +1,6 @@
 package dev.n0bridge.n0te
 
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,7 +26,7 @@ class KeptFrom053Test {
         "videoNotice" to false, "webBlockAds" to true, "webBlockCookies" to true, "webBlockOff" to "",
         "webMarkSnap" to true, "webMarkKeep" to true, "webReaderLook" to "", "webSaySpeed" to 1f,
         "webSayVoice" to "", "webLookup" to true, "webTranslateTo" to "de", "videoInkTime" to true,
-        "videoPauseWriting" to false, "videoBack" to 2f, "penButton2" to penButton, "penEraserEnd" to "erase",
+        "videoPauseWriting" to false, "videoBack" to 2f, "penEraserEnd" to "erase",
         "scribbleErase" to true, "pdfChapters" to true, "manyPanes" to false, "formulaCenter" to true,
         "remoteFrame" to true, "eraserSize" to 12f, "eraserAuto" to false, "pageNumbers" to true,
         "minimap" to true, "showZoom" to true, "jumpZoom" to 0.75f, "snipPaper" to false,
@@ -81,4 +82,16 @@ class KeptFrom053Test {
         assertEquals("Geladen: EasyList, EasyPrivacy", WebBlock.listsText(listOf("EasyList", "EasyPrivacy")))
         assertTrue(WebBlock.listsText(emptyList()).startsWith("Noch keine Liste geladen"))
     }
+
+    /** A design made by hand with an accent as bright as a quiet track: off is still told from on. */
+    @Test fun offNeverLooksOn() {
+        val was = Ui.theme
+        try {
+            assertEquals(androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, 0.18f).rgb(), offTrack.rgb())
+            Ui.theme = was.copy(bg = 0xFFEAF2FA, surface = 0xFFFAFCFF, fg = 0xFF101820, muted = 0xFF5A6470, accent = 0xFF11D5A2, dark = false)
+            val a = Ui.Red.luminance(); val b = offTrack.luminance()
+            assertTrue("$a $b", (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) > 1.4f)
+        } finally { Ui.theme = was }
+    }
+    private fun androidx.compose.ui.graphics.Color.rgb() = listOf(red, green, blue).map { Math.round(it * 255) }
 }

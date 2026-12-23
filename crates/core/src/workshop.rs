@@ -629,10 +629,10 @@ pub fn problems(d: &Design) -> (Vec<Problem>, Vec<Problem>) {
     design::legibility(&d.colors)
 }
 
-/// The copy made readable ([`design::make_legible`]).
+/// The copy made readable ([`design::make_legible`]), what is on told from what is off.
 pub fn fix(d: &Design) -> Design {
     let mut d = d.clone();
-    d.colors = design::make_legible(d.colors);
+    d.colors = design::tell_on_from_off(design::make_legible(d.colors), d.look.glass > 0.0);
     d.dark = luminance(d.colors.background) < 0.35;
     d
 }
@@ -915,6 +915,26 @@ mod tests {
         }
         assert!(seen.len() > 40, "surprising: {}", seen.len());
         assert_eq!(surprise(&nothing(), 7), surprise(&nothing(), 7));
+    }
+
+    #[test]
+    fn a_surprise_never_makes_on_look_like_off() {
+        let (mut light, mut dark, mut moved) = (0, 0, 0);
+        for start in design::builtins().iter().filter(|d| d.id == "nothing" || d.look.glass > 0.0) {
+            for seed in 0..3000 {
+                let d = surprise(start, seed);
+                let glass = d.look.glass > 0.0;
+                // The track as designed: the accent has moved, not the track.
+                let track = mix(d.colors.surface, d.colors.text, if glass { 0.32 } else { 0.18 });
+                assert_eq!(design::off_track(d.colors.surface, d.colors.text, d.colors.accent, d.colors.muted, d.dark, glass), track, "{} {seed}", start.id);
+                assert!(contrast(d.colors.accent, track) >= 1.4, "{} {seed}: on {:06x}, off {track:06x}", start.id, d.colors.accent);
+                assert!(contrast(d.colors.on_accent, d.colors.accent) >= 3.0 && contrast(d.colors.accent, d.colors.background) >= 1.6);
+                assert!(problems(&d).0.is_empty());
+                if d.dark { dark += 1 } else { light += 1 }
+                moved += usize::from(fix(&Design { colors: Colors { accent: track, ..d.colors }, ..d.clone() }).colors.accent != track);
+            }
+        }
+        assert!(light > 1000 && dark > 1000 && moved == light + dark, "{light} light, {dark} dark, {moved}");
     }
 
     #[test]

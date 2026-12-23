@@ -402,6 +402,54 @@ pub fn make_legible(c: Colors) -> Colors {
     c
 }
 
+// --- on and off ----------------------------------------------------------------------------------
+
+/// How far (contrast) what is on, the accent, stands apart from the track of what is off.
+const ON_OFF: f32 = 1.42;
+
+/// The track of a switch that is off as designed: a quiet tint of the text on the surface
+/// (stronger on see-through cards: whatever is behind them shows too).
+fn off_tint(glass: bool) -> f32 {
+    if glass { 0.32 } else { 0.18 }
+}
+
+/// The track of a switch that is off, and the rest of a slider's: the quiet tint
+/// ([`off_tint`]); where the accent is as bright as that (a design made or brought along by
+/// hand), the nearest tint that can be told from it, and from the knob (`dark` designs draw it
+/// in the muted text, light ones white).
+pub fn off_track(surface: u32, text: u32, accent: u32, muted: u32, dark: bool, glass: bool) -> u32 {
+    let t0 = off_tint(glass);
+    let at = |t: f32| mix(surface, text, t);
+    let on = |t: f32| contrast(accent, at(t)) >= ON_OFF;
+    if on(t0) {
+        return at(t0);
+    }
+    let knob = if dark { muted } else { 0xFFFFFF };
+    let mut near: Vec<f32> = (3..=45).map(|i| i as f32 * 0.02).collect();
+    near.sort_by(|a, b| (a - t0).abs().total_cmp(&(b - t0).abs()));
+    let found = near.iter().find(|t| on(**t) && contrast(knob, at(**t)) >= 1.2).or_else(|| near.iter().find(|t| on(**t)));
+    at(found.copied().unwrap_or(t0))
+}
+
+/// The accent moved away from the ground until what is on stands apart from what is off
+/// ([`off_tint`] as designed); one that does stays as it is.
+pub fn tell_on_from_off(c: Colors, glass: bool) -> Colors {
+    let mut c = c;
+    let away = if luminance(c.background) < 0.35 { 0xFFFFFF } else { 0x000000 };
+    let track = mix(c.surface, c.text, off_tint(glass));
+    let was = c.accent;
+    for _ in 0..40 {
+        if contrast(c.accent, track) >= ON_OFF {
+            break;
+        }
+        c.accent = mix(c.accent, away, 0.08);
+    }
+    if c.accent != was {
+        c.on_accent = if contrast(0xFFFFFF, c.accent) >= contrast(0x111111, c.accent) { 0xFFFFFF } else { 0x111111 };
+    }
+    c
+}
+
 // --- reading -----------------------------------------------------------------------------------
 
 /// Lower case, dashes and spaces as underscores: "Mono-Caps" → "mono_caps".
@@ -1594,6 +1642,38 @@ mod tests {
         let c = Colors { background: 0xFFFFFF, surface: 0xF4F4F4, surface_2: 0xEEEEEE, border: 0xDDDDDD, text: 0xDDDDDD, muted: 0xEEEEEE, accent: 0xFAFAFA, on_accent: 0xFFFFFF, paper: 0x333333 };
         let f = make_legible(c);
         assert!(legibility(&f).0.is_empty() && luminance(f.paper) >= 0.7);
+    }
+
+    #[test]
+    fn what_is_on_is_told_from_what_is_off() {
+        let off_track = |c: &Colors, dark, glass| off_track(c.surface, c.text, c.accent, c.muted, dark, glass);
+        // n0te's own designs keep their accent and their quiet track.
+        for d in builtins() {
+            for glass in [false, true] {
+                let as_designed = mix(d.colors.surface, d.colors.text, if glass { 0.32 } else { 0.18 });
+                if glass == (d.look.glass > 0.0) {
+                    assert_eq!(tell_on_from_off(d.colors, glass), d.colors, "{}", d.id);
+                    assert_eq!(off_track(&d.colors, d.dark, glass), as_designed, "{}", d.id);
+                }
+            }
+        }
+        // Any colours by hand, never fixed: the track gives way (light and dark grounds).
+        let mut r = Rng(0x5EED);
+        let mut moved = [0, 0];
+        for i in 0..4000 {
+            let mut any = || (r.next() & 0xFF_FFFF) as u32;
+            let (hue, accent) = (any(), any());
+            let dark = i % 2 == 0;
+            let (ground, text) = if dark { (mix(hue, 0x000000, 0.88), mix(hue, 0xFFFFFF, 0.8)) } else { (mix(hue, 0xFFFFFF, 0.85), mix(hue, 0x000000, 0.85)) };
+            let c = Colors { background: ground, surface: mix(ground, text, 0.04), surface_2: ground, border: hue, text, muted: mix(text, ground, 0.45), accent, on_accent: 0xFFFFFF, paper: 0xFFFFFF };
+            for glass in [false, true] {
+                let track = off_track(&c, dark, glass);
+                assert!(contrast(accent, track) >= 1.4, "{i}: accent {accent:06x}, off {track:06x}");
+                assert!(contrast(if dark { c.muted } else { 0xFFFFFF }, track) >= 1.15, "{i}: the knob on {track:06x}");
+                moved[dark as usize] += usize::from(track != mix(c.surface, c.text, if glass { 0.32 } else { 0.18 }));
+            }
+        }
+        assert!(moved[0] > 50 && moved[1] > 50, "both grounds had such accents: {moved:?}");
     }
 
     /// A tiny deterministic generator, so the robustness tests need no extra crates.

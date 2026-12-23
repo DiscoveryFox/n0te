@@ -296,8 +296,14 @@ val knobOn: Color get() {
     return if ((maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) < 1.5f) Ui.Black else Ui.Red
 }
 
-/** A switch that is off and the rest of a slider's track: a quiet tint, never the border colour (some designs draw their lines as bright as their text: it looked on). */
-val offTrack: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, if (Ui.look.glass > 0f) 0.32f else 0.18f)
+/** A switch that is off and the rest of a slider's track: a quiet tint, never the border colour (some designs draw their lines as bright as their text: it looked on), and never as bright as the accent (core design.rs `off_track`). */
+val offTrack: Color get() {
+    val t = Ui.theme; val glass = Ui.look.glass > 0f
+    offTracks?.let { if (it.first === t && it.second == glass) return it.third }
+    fun rgb(c: Long) = (c and 0xFFFFFF).toUInt()
+    return Color(0xFF000000L or uniffi.n0te_ffi.designOffTrack(rgb(t.surface), rgb(t.fg), rgb(t.accent), rgb(t.muted), t.dark, glass).toLong()).also { offTracks = Triple(t, glass, it) }
+}
+private var offTracks: Triple<Theme, Boolean, Color>? = null
 
 /** An on/off switch: a pill (square in OLED); Nothing-style light track with the red knob in the mono designs. */
 @Composable
