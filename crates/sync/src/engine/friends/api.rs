@@ -950,7 +950,9 @@ impl Engine {
     /// Takes an own device off the profile (lost, sold): friends are told, nothing more goes to
     /// it. Of those that came by way of it ([`view::MyDevice::brings`]) only `keep` stay. Their
     /// pairing with this device ends too. (Other own devices ask first: [`Overview::paused`].)
-    pub fn friends_remove_device(&self, device: &str, keep: &[String]) -> Result<()> {
+    /// `gone`: those the user was shown and didn't tick. Whoever else goes along came while they
+    /// were choosing, and is asked about.
+    pub fn friends_remove_device(&self, device: &str, keep: &[String], gone: &[String]) -> Result<()> {
         let (run, d) = (self.friends_run()?, id(device)?);
         if run.read(|f| f.my_device() == d) {
             return Err(bad("Das geht nur von einem anderen Gerät aus."));
@@ -962,7 +964,7 @@ impl Engine {
         let left = run.read(own_ids);
         let cloud = self.inner.cloud_linked();
         run.note(|n| {
-            n.taken.extend(before.into_iter().filter(|d| !left.contains(d)));
+            n.taken.extend(before.into_iter().filter(|x| !left.contains(x) && (*x == d.to_string() || gone.contains(x))));
             n.tell_removed(view::Removed { id: d.to_string(), name, cloud, ..view::Removed::default() });
         });
         drop(took);
@@ -997,7 +999,8 @@ impl Engine {
     /// "Diese gehören mir", of the devices in [`Overview::unclear`]: this one always does. All
     /// others go, for good. Also the "no" to a device in [`Overview::paused`]: then of all own
     /// devices and all paused ones. Friends who heard of both sides compare words again.
-    pub fn friends_settle_devices(&self, mine: &[String]) -> Result<()> {
+    /// `others`: the ones that were shown and not chosen; only their pairing ends without a question.
+    pub fn friends_settle_devices(&self, mine: &[String], others: &[String]) -> Result<()> {
         let run = self.friends_run()?;
         let part = &self.inner.friends;
         if run.read(|f| f.devices_in_question().is_empty()) && lock(&part.paused).devices.is_empty() {
@@ -1006,11 +1009,9 @@ impl Engine {
         let mine = mine.iter().map(|k| id(k)).collect::<Result<Vec<DeviceId>>>()?;
         let took = lock(&run.taking);
         let said: HashSet<String> = mine.iter().map(|d| d.to_string()).collect();
-        let mut others = run.read(|f| f.devices_in_question().iter().map(|d| d.id.to_string()).chain(own_ids(f)).collect::<HashSet<_>>());
-        others.extend(lock(&part.paused).devices.values().map(|q| q.id.clone()));
-        others.retain(|d| !said.contains(d));
         run.change(|f, now| f.settle_devices(&mine, now))?;
-        run.note(|n| n.taken.extend(others));
+        let left = run.read(own_ids);
+        run.note(|n| n.taken.extend(others.iter().filter(|d| !said.contains(*d) && !left.contains(*d)).cloned()));
         drop(took);
         // (Their own word, whatever the list still knows of it.)
         part.pause(&self.inner, |p| p.devices.retain(|_, q| !said.contains(&q.id)));

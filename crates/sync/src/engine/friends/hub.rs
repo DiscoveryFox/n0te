@@ -857,8 +857,9 @@ impl Hub {
 
     /// With whom sync rests: own devices that others took off the profile, until the user says
     /// whether that is right. (The word of one that is lost and still on the list counts too, so
-    /// nothing ends by itself.) A device that is off itself rests altogether. While the own
-    /// devices disagree it stays as it is. Only what the user took off here ends at once.
+    /// nothing ends by itself.) That counts while the own devices disagree too: a finder who was
+    /// quicker than the user must not go on getting notes. A device that is off itself rests
+    /// altogether. Only what the user took off here ends at once.
     fn rests(&mut self) {
         let (Some(run), Some(inner)) = (self.run.clone(), self.inner.upgrade()) else { return };
         // (While the user takes one off here: until it is noted who that was.)
@@ -885,7 +886,7 @@ impl Hub {
                     p.by_hand.clear();
                 }
                 p.devices.retain(|e, q| !on.contains(&q.id) && !ends.contains(e) && paired.contains_key(e));
-                if removed || !sure {
+                if removed {
                     return;
                 }
                 for (d, e) in std::mem::take(&mut n.off) {
@@ -916,7 +917,10 @@ impl Hub {
         }
         for q in asks {
             n0te_platform::diag::log("friends", "sync rests with a device that was taken off the profile");
-            self.emit(News::Paused { name: q.name, by: q.by });
+            // (While they disagree there is one question for all: `News::DevicesUnclear`.)
+            if sure {
+                self.emit(News::Paused { name: q.name, by: q.by });
+            }
             self.changed = true;
         }
         self.noted = true;
@@ -959,9 +963,15 @@ impl Hub {
             return no(self);
         }
         // (An entry for another device than the one at the other end is refused before it counts.)
+        let before = run.read(own_ids);
         let bundle = run.change(|f, now| f.add_device(entry, &from, now));
         let Ok(bundle) = bundle else { return no(self) };
-        let id = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == from).map(|d| d.id.to_string()));
+        // The one that is new. (If it was on the list already, only when no other claims the address.)
+        let mut there: Vec<String> = run.read(|f| f.my_card().devices.iter().filter(|d| d.endpoint == from).map(|d| d.id.to_string()).collect());
+        if there.iter().any(|d| !before.contains(d)) {
+            there.retain(|d| !before.contains(d));
+        }
+        let id = there.pop().filter(|_| there.is_empty());
         run.note(|n| {
             n.awaited.insert(node(&from), now);
             n.through.retain(|_, e| *e != node(&from));

@@ -2419,11 +2419,12 @@ impl Inner {
     }
 
     fn register(&self, s: &Arc<Session>) -> bool {
-        if matches!(s.kind, Kind::Own) && self.friends.is_paused(&s.peer.to_string()) {
-            return false;
-        }
         let replaced = {
             let mut map = self.sessions.lock().expect("sessions");
+            // (Under the lock: a pause that comes now finds this session, `pause_changed`.)
+            if matches!(s.kind, Kind::Own) && self.friends.is_paused(&s.peer.to_string()) {
+                return false;
+            }
             if let Some(old) = map.get(&s.key()) {
                 // Both dialed at once: keep the connection dialed by the smaller id; a reconnect
                 // in the same direction replaces the old one.
