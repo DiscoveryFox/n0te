@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,7 @@ use crate::news::*;
 use crate::outbox::{CARRY_DAYS, Dispatch, Item, ItemId, Outcome, Rel, State, Target, To, Way, WayKind, Who, due, pause};
 use crate::parcel::{self, Address, Letter, Outer, Pieces};
 use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Entry, Heard, MAX_HINT, MAX_HINTS, Me, PersonId, StepId, Trust, pair};
-use crate::store::Store;
+use crate::store::{Store, Whole};
 use crate::{DAY, Error, HOUR, MINUTE, Millis, Result, hex};
 
 /// How many friends one can have.
@@ -343,6 +343,33 @@ struct Identity {
     retire: Vec<[u8; 32]>,
 }
 
+impl Whole for Identity {
+    /// (What another device said can be said again: it isn't worth the rest.)
+    fn whole(mut self) -> Result<Identity> {
+        self.me.list = self.me.list.read()?;
+        self.split = self.split.into_iter().filter_map(|(d, (about, c))| Some((d, (about, Cards::meet(c).ok()?)))).collect();
+        if self.me.card().person.0 != sign_public(&self.me.secret) { Err(Error::Unreadable) } else { Ok(self) }
+    }
+}
+impl Whole for Friend {
+    fn whole(mut self) -> Result<Friend> {
+        self.trust = self.trust.read()?;
+        Ok(self)
+    }
+}
+impl Whole for Group {
+    fn whole(self) -> Result<Group> {
+        self.read()
+    }
+}
+impl Whole for Pending {
+    fn whole(mut self) -> Result<Pending> {
+        self.cards = Cards::meet(self.cards)?;
+        self.code.cards = Cards::meet(self.code.cards)?;
+        Ok(self)
+    }
+}
+
 /// How much time really passed, as far as anyone can tell; see [`Item::born`]. A clock on the wall
 /// may be wrong, and put right later, so a step of more than a day counts as one day at first.
 /// Once others say that the clock is right, and they had said so before the step too, the rest
@@ -500,7 +527,7 @@ impl Identity {
 
 impl Friends {
     pub fn exists(dir: &Path) -> bool {
-        dir.join("me.bin").exists() || dir.join("me.broken").exists()
+        ["me.bin", "me.copy", "me.broken"].iter().any(|f| dir.join(f).exists())
     }
 
     /// The first device of a new person.
@@ -515,7 +542,7 @@ impl Friends {
             return Err(Error::InUse);
         }
         let store = Store::open(dir, durable)?;
-        store.put("me.bin", &id)?;
+        store.keep("me.bin", &id)?;
         drop(store);
         Self::load(dir, rng, durable)
     }
@@ -539,11 +566,7 @@ impl Friends {
             Err(fs::TryLockError::Error(_)) | Ok(()) => {}
         }
         // Never a new person in place of a damaged one: that has to be said.
-        let mut id: Identity = store.get("me.bin")?.ok_or(Error::KeyDamaged)?;
-        id.me.list = id.me.list.read()?;
-        for (_, c) in id.split.values_mut() {
-            *c = Cards::meet(c.clone())?;
-        }
+        let id: Identity = store.kept("me.bin")?.ok_or(Error::KeyDamaged)?;
         let settings = match store.get::<Settings>("settings.bin")? {
             Some(s) => s,
             // Damaged: rather quiet than something switched on that was off.
@@ -555,23 +578,10 @@ impl Friends {
         let numbers: BTreeMap<ChatId, u64> = store.get("numbers.bin")?.unwrap_or_default();
         let wanted = store.get("wanted.bin")?.unwrap_or_default();
         let age: Age = store.get("age.bin")?.unwrap_or_default();
-        let mut friends = BTreeMap::new();
-        for (_, mut f) in store.all::<Friend>("friends")? {
-            f.trust = f.trust.read()?;
-            friends.insert(f.card().person, f);
-        }
-        let mut groups = BTreeMap::new();
-        for (_, g) in store.all::<Group>("groups")? {
-            let g = g.read()?;
-            groups.insert(g.state.id, g);
-        }
+        let friends: BTreeMap<PersonId, Friend> = store.all_kept::<Friend>("friends")?.into_iter().map(|f| (f.card().person, f)).collect();
+        let groups: BTreeMap<ChatId, Group> = store.all_kept::<Group>("groups")?.into_iter().map(|g| (g.state.id, g)).collect();
         let codes = store.all::<OwnCode>("codes")?.into_iter().filter_map(|(_, c)| Some((c.body().ok()?.id, c))).collect();
-        let mut pending = BTreeMap::new();
-        for (_, mut p) in store.all::<Pending>("pending")? {
-            p.cards = Cards::meet(p.cards)?;
-            p.code.cards = Cards::meet(p.code.cards)?;
-            pending.insert(p.cards.card().person, p);
-        }
+        let pending = store.all_kept::<Pending>("pending")?.into_iter().map(|p| (p.cards.card().person, p)).collect();
         let mut out: BTreeMap<ItemId, Item> = store.all::<Item>("out")?.into_iter().map(|(_, i)| (i.id, i)).collect();
         let mut chats = BTreeMap::new();
         let mut names: BTreeSet<ChatId> = store.names("chats", "loro")?.iter().chain(&store.names("chats", "log")?).filter_map(|n| n.parse().ok()).collect();
@@ -653,30 +663,57 @@ impl Friends {
         let me = self.device();
         self.id.me.card().devices.iter().filter(|d| d.id != me).map(|d| Who::Device(d.id)).collect()
     }
-    fn save_me(&self) -> Result<()> {
-        self.store.put("me.bin", &self.id)
+    /// (These: what couldn't be read again doesn't count here either, and the last good state does.)
+    fn save_me(&mut self) -> Result<()> {
+        match self.store.keep("me.bin", &self.id) {
+            Ok(again) => self.id.split.retain(|d, _| again.split.contains_key(d)),
+            Err(Error::Io(e)) => return Err(Error::Io(e)),
+            Err(e) => {
+                if let Some(old) = self.store.kept::<Identity>("me.bin")? {
+                    self.id = old;
+                }
+                self.boxes = None;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    /// Writes one, or gives back what counts instead.
+    fn save_kept<T: Whole>(store: &mut Store, name: &str, v: Option<&T>) -> std::result::Result<(), (Error, Option<T>)> {
+        match v {
+            Some(v) => match store.keep(name, v) {
+                Ok(_) => Ok(()),
+                Err(e) => Err((e, store.kept(name).unwrap_or_default())),
+            },
+            None => store.remove_kept(name).map_err(|e| (e, None)),
+        }
+    }
+    fn back<K: Ord + Copy, T>(all: &mut BTreeMap<K, T>, k: &K, r: std::result::Result<(), (Error, Option<T>)>) -> Result<()> {
+        let Err((e, old)) = r else { return Ok(()) };
+        // (If the disk is full, what is here still counts, as long as n0te runs.)
+        if !matches!(e, Error::Io(_)) {
+            match old {
+                Some(old) => all.insert(*k, old),
+                None => all.remove(k),
+            };
+        }
+        Err(e)
     }
     fn save_friend(&mut self, p: &PersonId) -> Result<()> {
         self.boxes = None;
         let name = format!("friends/{p}.bin");
-        match self.friends.get(p) {
-            Some(f) => self.store.put(&name, f),
-            None => self.store.remove(&name),
-        }
+        let r = Self::save_kept(&mut self.store, &name, self.friends.get(p));
+        Self::back(&mut self.friends, p, r)
     }
     fn save_group(&mut self, g: &ChatId) -> Result<()> {
         self.boxes = None;
-        match self.groups.get(g) {
-            Some(x) => self.store.put(&format!("groups/{g}.bin"), x),
-            None => self.store.remove(&format!("groups/{g}.bin")),
-        }
+        let r = Self::save_kept(&mut self.store, &format!("groups/{g}.bin"), self.groups.get(g));
+        Self::back(&mut self.groups, g, r)
     }
     fn save_pending(&mut self, p: &PersonId) -> Result<()> {
         self.boxes = None;
-        match self.pending.get(p) {
-            Some(x) => self.store.put(&format!("pending/{p}.bin"), x),
-            None => self.store.remove(&format!("pending/{p}.bin")),
-        }
+        let r = Self::save_kept(&mut self.store, &format!("pending/{p}.bin"), self.pending.get(p));
+        Self::back(&mut self.pending, p, r)
     }
     fn save_chat(&mut self, c: &ChatId) -> Result<()> {
         match self.chats.get_mut(c) {
@@ -1008,15 +1045,16 @@ impl Friends {
             return Err(Error::Forged);
         }
         let me = Me::from(b.secret.clone(), cards);
-        Self::start(dir, Identity::new(new.keys, new.endpoint, me), rng, true)?.filled(b)
+        let before = Store::files(dir);
+        Self::start(dir, Identity::new(new.keys, new.endpoint, me), rng, true)?.filled(b, &before)
     }
 
     /// All of it or nothing: a half-filled folder doesn't count as this person's.
-    fn filled(mut self, b: Bundle) -> Result<Friends> {
+    fn filled(mut self, b: Bundle, before: &BTreeSet<PathBuf>) -> Result<Friends> {
         match self.fill(b) {
             Ok(()) => Ok(self),
             Err(e) => {
-                self.store.remove("me.bin")?;
+                self.store.clear(before);
                 Err(e)
             }
         }
@@ -1035,6 +1073,10 @@ impl Friends {
     /// Own devices that go too when this one is taken off, unless the person says that they have
     /// them: it put them on the list (or they are on it only by its word). Whoever finds a device
     /// can add others with it. "Diese Geräte kamen über das verlorene dazu. Welche hast du?"
+    ///
+    /// And those that are off already only because it said so: they aren't on [`Friends::my_card`].
+    /// To be shown apart ("Wurde schon entfernt. Nur ankreuzen, wenn du es in der Hand hast") and
+    /// never ticked beforehand: one of them may be another lost one. Eight of these at most.
     pub fn brought_by(&self, d: &DeviceId) -> Vec<Device> {
         self.id.me.brought(d, &self.device())
     }
@@ -1225,7 +1267,8 @@ impl Friends {
         let mut id = Identity::new(keys, endpoint, me);
         // It stays until the next vault is safe: this device may be lost before.
         id.retire = vec![sign_public(&key)];
-        let mut f = Self::start(dir, id, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b })?;
+        let files = Store::files(dir);
+        let mut f = Self::start(dir, id, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b }, &files)?;
         f.tell_card(now)?;
         f.tell_off(before, now)?;
         let mine = f.me();
@@ -2853,7 +2896,9 @@ impl Friends {
 
     fn on_own_chat(&mut self, o: OwnChat) -> Result<bool> {
         if !self.known_chat(&o.chat) {
-            return Ok(false);
+            // (Of a group that was deleted here, or that nobody accepted yet, it means nothing. Of
+            // one that isn't here yet it will.)
+            return Ok(self.groups.contains_key(&o.chat));
         }
         let own: BTreeSet<DeviceId> = o.known.arrived.values().flat_map(|h| h.devices()).copied().filter(|d| self.own_device(d)).collect();
         let c = self.chat_mut(&o.chat);

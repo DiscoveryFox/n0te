@@ -152,8 +152,7 @@ fn t06_a_code_after_a_lost_device_filled_the_list() {
 /// Two lost devices that work together, the owner's two devices take off one each at the same time.
 #[test]
 fn t07_two_lost_ones_two_removals() {
-    let one: Option<u64> = std::env::var("N0TE_STORM").ok().and_then(|s| s.parse().ok());
-    for seed in one.map_or(0..500, |n| n..n + 1) {
+    many(500, |seed| {
         let mut rng = SeededRandom::new(seed);
         let mut a = Dev::first(&mut rng);
         let mut b = a.add(2, &mut rng);
@@ -189,10 +188,12 @@ fn t07_two_lost_ones_two_removals() {
             if std::env::var("N0TE_STORM").ok() == Some(seed.to_string()) { println!("{n} {} {:?} odd {}\n  a {} b {} x {} y {} refused {:?}", (now - T) / DAY, say(&friend), friend.odd(), a.id(), b.id(), x.id(), y.id(), friend.refused.iter().map(|r| hex(&r[..3])).collect::<Vec<_>>()); }
             if n >= 9 {
                 assert!(friend.card().devices.iter().all(|d| honest.contains(&d.id)), "{seed} {n} {:?}", say(&friend));
+                // Nobody disappears without a word.
+                assert!(friend.odd() || friend.card().devices.len() == 2, "{seed} {n} {}", friend.tell());
                 assert!(dec::<Trust>(&enc(&friend)).unwrap().read().is_ok(), "{seed}");
             }
         }
-    }
+    });
 }
 
 /// The finder uses the vault as it is meant to be used (`restore`, unchanged n0te), and a friend
@@ -240,4 +241,358 @@ fn t10_a_removal_that_was_taken_back_is_sent_again() {
     let m = l.hear(&first, later);
     println!("friend: {} devices, in doubt {}; laptop: {m:?}, {} devices", friend.card().devices.len(), friend.odd(), l.ids().len());
     assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &l]), false));
+}
+
+/// The lost first device says that the new vault key is one "made without knowing of the removal".
+/// `trace` meets it first, so `from` names it; in a code only its word is kept and the tablet's is
+/// not: whoever scans the code has a list without the laptop that was restored with that key.
+#[test]
+fn t11_a_code_keeps_only_the_first_word_about_a_key() {
+    let mut rng = SeededRandom::new(11);
+    let mut phone = Dev::first(&mut rng);
+    let mut tablet = phone.add(2, &mut rng);
+    tablet.off(&phone, &[]);
+    let k = Secret::new(&mut rng);
+    tablet.me.add_key(&tablet.keys.sign, sign_public(&k)).unwrap();
+    // The new laptop is put on the list with the key; the tablet stays.
+    let keys = DeviceKeys::new(&mut rng);
+    tablet.me.forge(&k, Word::Device(keys.entry([5; 32], "Laptop", 9)));
+    let l = DeviceId(sign_public(&keys.sign));
+    assert!(tablet.ids().contains(&l), "the laptop is on the list");
+    let friend = trust(&tablet);
+    // The finder was told all of that, and says something about K.
+    let mut f = Dev { me: tablet.me.clone(), keys: phone.keys.clone() };
+    f.me.forge(&phone.keys.sign, Word::Key { key: sign_public(&k), seen: vec![] });
+    println!("{:?}", tablet.hear(&f.cards(), T + 60 * DAY));
+    let mut fr = friend.clone();
+    println!("{:?}", fr.learn(&f.cards(), T + 60 * DAY));
+    println!("tablet {} friend {}", tablet.ids().contains(&l), ids(fr.card()).contains(&l));
+    let code = Trust::new(Cards::meet(tablet.cards().short()).unwrap());
+    println!("code: {} devices of {}", code.card().devices.len(), tablet.ids().len());
+    assert_eq!((ids(fr.card()), ids(code.card())), (tablet.ids(), tablet.ids()));
+}
+
+/// Words about one key are all kept. A lost device that isn't known as lost yet says very many.
+#[test]
+fn t12_very_many_words_about_one_key() {
+    for many in [1usize, 40, 90, 230] {
+        let mut rng = SeededRandom::new(12);
+        let mut tablet = Dev::first(&mut rng);
+        let mut phone = tablet.add(2, &mut rng);
+        let laptop = tablet.add(3, &mut rng);
+        let mut laptop = Dev { me: Me::from(laptop.me.secret.clone(), tablet.cards()), keys: laptop.keys };
+        let mut friend = trust(&tablet);
+        let k = sign_public(&Secret::new(&mut rng));
+        let mut heard = [0; 3];
+        for i in 0..many {
+            let mut one = phone.me.clone();
+            one.forge(&phone.keys.sign, Word::Key { key: k, seen: vec![[(i % 250) as u8; 16]; 1 + i / 250] });
+            let c = one.cards().clone();
+            phone.me = one;
+            let id = tablet.id();
+            heard[0] += tablet.me.merge(&c, &id, T).is_ok() as usize;
+            let id = laptop.id();
+            heard[1] += laptop.me.merge(&c, &id, T).is_ok() as usize;
+            heard[2] += friend.learn(&c, T).is_ok() as usize;
+        }
+        println!("{many}: taken {heard:?}; steps tablet {} laptop {} friend {}", tablet.me.cards().steps.len(), laptop.me.cards().steps.len(), friend.cards.steps.len());
+        let r = tablet.me.take_off(&tablet.keys.sign, &phone.id(), &[], &[]);
+        println!("   the removal: {r:?}, steps {}", tablet.me.cards().steps.len());
+        r.unwrap();
+        let c = tablet.cards();
+        println!("   friend {:?} laptop {:?}", friend.learn(&c, T + 1), { let id = laptop.id(); laptop.me.merge(&c, &id, T + 1) });
+        assert!(friend.card().device(&phone.id()).is_none() && laptop.me.card().device(&phone.id()).is_none(), "{many}");
+        assert!(tablet.me.add(&tablet.keys.sign, DeviceKeys::new(&mut rng).entry([4; 32], "x", 0)).is_ok());
+    }
+}
+
+/// Only the person key makes a first device: without that anybody could write a list for a person
+/// who isn't them.
+#[test]
+fn t13_only_the_person_key_vouches_for_the_first_device() {
+    let mut rng = SeededRandom::new(13);
+    let real = Dev::first(&mut rng);
+    let (person, other) = (real.cards().person, Secret::new(&mut rng));
+    // Somebody else's device, everything as it should be but for the key under the first step.
+    let keys = DeviceKeys::new(&mut rng);
+    let list = |key: &Secret| {
+        let face = Word::Face { name: "Lea".into(), colour: 1, counter: 1, hints: vec![], seen: vec![] };
+        Cards { person, steps: vec![Step::make(&person, Word::Device(keys.entry([9; 32], "Tablet", 5)), &keys.sign, Some(key)), Step::make(&person, face, &keys.sign, None)], now: None }
+    };
+    let read = |c: Cards| Cards::meet(dec(&enc(&c)).unwrap());
+    assert!(matches!(read(list(&other)), Err(Error::Forged)));
+    assert!(matches!(read(list(&keys.sign)), Err(Error::Forged)));
+    assert!(read(list(&real.me.secret)).is_ok());
+    for i in [0, 31, 63] {
+        let mut c = real.cards();
+        c.steps[0].root[i] ^= 1;
+        assert!(matches!(read(c), Err(Error::Forged)));
+    }
+    let mut c = real.cards();
+    c.steps[0].root.pop();
+    assert!(read(c).is_err());
+}
+
+/// Who came by a device that may object may do so as well, also if they were never heard of here.
+#[test]
+fn t14_who_came_by_it_may_object_too() {
+    let mut rng = SeededRandom::new(14);
+    let mut tablet = Dev::first(&mut rng);
+    let mut phone = tablet.add(2, &mut rng);
+    let friend = trust(&tablet);
+    let mut x = phone.add(3, &mut rng);
+    x.off(&tablet, &[]);
+    tablet.off(&phone, &[]);
+    for (days, doubt) in [(3, true), (20, false)] {
+        let mut f = friend.clone();
+        f.learn(&tablet.cards(), T).unwrap();
+        let heard = f.learn(&x.cards(), T + days * DAY).unwrap();
+        assert_eq!((matches!(heard, Heard::Doubt(_)), f.odd(), f.card().device(&tablet.id()).is_none()), (doubt, doubt, doubt), "{days} {heard:?}");
+    }
+}
+
+/// Everybody who vouches for a device is remembered: it stays if one of them goes.
+#[test]
+fn t15_one_of_two_who_vouch_is_enough() {
+    let mut rng = SeededRandom::new(15);
+    let mut first = Dev::first(&mut rng);
+    let (mut a, mut b) = (first.add(2, &mut rng), first.add(3, &mut rng));
+    b.hear(&first.cards(), T);
+    let before = first.me.clone();
+    let x = DeviceKeys::new(&mut rng);
+    for d in [&mut a, &mut b] {
+        d.me.forge(&d.keys.sign, Word::Device(x.entry([4; 32], "Laptop", 7)));
+    }
+    let mut friend = trust(&first);
+    friend.learn(&a.cards(), T).unwrap();
+    friend.learn(&b.cards(), T).unwrap();
+    assert!(friend.card().device(&x.id()).is_some());
+    for gone in [a.id(), b.id()] {
+        // Only the removal: who else vouched isn't said again.
+        let mut me = before.clone();
+        me.forge(&first.keys.sign, Word::Off { off: vec![gone], stay: vec![], against: vec![] });
+        let mut f = friend.clone();
+        f.learn(me.cards(), T).unwrap();
+        assert!(f.card().device(&gone).is_none() && f.card().device(&x.id()).is_some());
+        assert!(f.clone().read().unwrap().card().device(&x.id()).is_some());
+    }
+}
+
+/// A removal that the person said was not them, by a device that is theirs all the same: it doesn't
+/// count for who compared words with them, nor on that one's other devices.
+#[test]
+fn t16_what_was_taken_back_never_counts_again() {
+    let mut rng = SeededRandom::new(16);
+    let mut tablet = Dev::first(&mut rng);
+    let mut phone = tablet.add(2, &mut rng);
+    let mut other = trust(&tablet);
+    phone.off(&tablet, &[]);
+    let wrong = phone.cards();
+    tablet.hear(&wrong, T);
+    let mine = phone.id();
+    tablet.me.settle(&tablet.keys.sign, &[mine], &[wrong.clone()]).unwrap();
+    assert_eq!(tablet.ids(), set(&[&tablet, &phone]));
+    let compared = Trust::new(Cards::meet(tablet.cards()).unwrap());
+    other.join(&compared, T).unwrap();
+    for mut t in [compared, other] {
+        t.learn(&wrong, T + DAY).unwrap();
+        assert_eq!((ids(t.card()), t.odd()), (set(&[&tablet, &phone]), false));
+        t = t.read().unwrap();
+        t.learn(&wrong, T + 2 * DAY).unwrap();
+        assert_eq!((ids(t.card()), t.odd()), (set(&[&tablet, &phone]), false));
+    }
+}
+
+/// Words were compared with a device that was taken off by one it has never heard of: that one is
+/// off from then on.
+#[test]
+fn t17_who_took_off_the_one_that_words_were_compared_with() {
+    let mut rng = SeededRandom::new(17);
+    let mut tablet = Dev::first(&mut rng);
+    let mut laptop = tablet.add(2, &mut rng);
+    let mut before = trust(&tablet);
+    let mut lost = laptop.add(3, &mut rng);
+    let keep = laptop.id();
+    lost.off(&tablet, &[keep]);
+    before.learn(&lost.cards(), T).unwrap();
+    assert!(before.card().device(&tablet.id()).is_none());
+    let mut t = Trust::new(Cards::meet(tablet.cards()).unwrap()).settled(&before, &tablet.id());
+    for days in [0, 1, 30] {
+        let _ = t.learn(&lost.cards(), T + days * DAY);
+        assert_eq!((ids(t.card()), t.odd()), (set(&[&tablet, &laptop]), false), "{days}");
+    }
+}
+
+/// The finder takes the laptop off, then the owner takes the finder off. Before that they are asked
+/// about the laptop too, which nobody else took off; if they have it, it is on the list again.
+#[test]
+fn t20_whom_the_lost_one_took_off() {
+    let mut rng = SeededRandom::new(20);
+    let mut tablet = Dev::first(&mut rng);
+    let laptop = tablet.add(2, &mut rng);
+    let mut phone = tablet.add(3, &mut rng);
+    let mut friend = trust(&tablet);
+    let keep = tablet.id();
+    phone.off(&laptop, &[keep]);
+    assert!(!tablet.hear(&phone.cards(), T).out);
+    friend.learn(&phone.cards(), T).unwrap();
+    assert_eq!((tablet.ids(), ids(friend.card())), (set(&[&tablet, &phone]), set(&[&tablet, &phone])));
+    let asked = |d: &Dev, off: &Dev| d.me.brought(&off.id(), &d.id()).iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(asked(&tablet, &phone), [laptop.id()]);
+    // No: it stays off, and nobody is in doubt.
+    let mut no = Dev { me: tablet.me.clone(), keys: tablet.keys.clone() };
+    no.off(&phone, &[]);
+    let mut f = friend.clone();
+    f.learn(&no.cards(), T + DAY).unwrap();
+    assert_eq!((no.ids(), ids(f.card()), f.odd(), no.me.list.odd()), (set(&[&tablet]), set(&[&tablet]), false, false));
+    // Yes: the friend hears that something was not the person, and compares words.
+    tablet.off(&phone, &[laptop.id()]);
+    assert_eq!((tablet.ids(), tablet.me.list.odd()), (set(&[&tablet, &laptop]), false));
+    assert!(matches!(friend.learn(&tablet.cards(), T + DAY).unwrap(), Heard::Doubt(_)));
+    let mut friend = Trust::new(Cards::meet(tablet.cards()).unwrap()).settled(&friend, &tablet.id());
+    friend.learn(&phone.cards(), T + 2 * DAY).unwrap();
+    assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &laptop]), false));
+    // Another one that is taken off by the owner is not asked about.
+    let other = tablet.add(4, &mut rng);
+    tablet.off(&laptop, &[]);
+    assert_eq!(asked(&tablet, &other), []);
+}
+
+/// Only the friends hear from the lost phone that the laptop is off: that is a conflict, although
+/// the phone says nothing of the tablet that took it off.
+#[test]
+fn t21_nobody_disappears_silently() {
+    let mut rng = SeededRandom::new(21);
+    let mut tablet = Dev::first(&mut rng);
+    let laptop = tablet.add(2, &mut rng);
+    let mut phone = tablet.add(3, &mut rng);
+    let mut friend = trust(&tablet);
+    tablet.off(&phone, &[]);
+    friend.learn(&tablet.cards(), T).unwrap();
+    let before = friend.clone();
+    // What it brought itself and takes off again is nobody's: no doubt from that.
+    let puppet = phone.add(9, &mut rng);
+    let rest = [tablet.id(), laptop.id()];
+    phone.off(&puppet, &rest);
+    assert!(!matches!(friend.learn(&phone.cards(), T + DAY).unwrap(), Heard::Doubt(_)));
+    assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &laptop]), false));
+    let mut friend = before;
+    phone.off(&laptop, &rest[..1]);
+    assert!(matches!(friend.learn(&phone.cards(), T + DAY).unwrap(), Heard::Doubt(_)));
+    let friend = Trust::new(Cards::meet(tablet.cards()).unwrap()).settled(&friend, &tablet.id());
+    assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &laptop]), false));
+}
+
+/// The finder puts more on the list than a removal can name, and takes them off again; then the
+/// owner takes it off: nobody is in doubt because of that.
+#[test]
+fn t22_a_full_list_is_no_doubt() {
+    let mut rng = SeededRandom::new(22);
+    let mut tablet = Dev::first(&mut rng);
+    let laptop = tablet.add(2, &mut rng);
+    let mut phone = tablet.add(3, &mut rng);
+    let mut friend = trust(&tablet);
+    for n in 0..200u32 {
+        let k = DeviceKeys::new(&mut rng);
+        let mut one = phone.me.clone();
+        one.forge(&phone.keys.sign, Word::Device(k.entry([9; 32], "x", 5)));
+        if n % 3 == 0 {
+            one.forge(&phone.keys.sign, Word::Off { off: vec![k.id()], stay: vec![], against: vec![] });
+        }
+        let c = one.cards().clone();
+        if n % 40 < 38 {
+            phone.me = one;
+        }
+        let _ = (friend.learn(&c, T), tablet.hear(&c, T));
+    }
+    tablet.off(&phone, &[]);
+    friend.learn(&tablet.cards(), T + DAY).unwrap();
+    for t in [&friend, &tablet.me.list] {
+        assert_eq!((ids(t.card()), t.odd()), (set(&[&tablet, &laptop]), false), "{}", t.tell());
+    }
+    let _ = friend.learn(phone.me.cards(), T + 2 * DAY);
+    assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &laptop]), false));
+}
+
+/// Rule 6. An old phone, long off by the owner's word, had brought the laptop. The lost phone is off
+/// too; within its 14 days it says (as itself) that the old phone is gone, and that is all: it
+/// names nobody who is on the list. Alone that removal takes nobody off, because the lost phone's
+/// own puppet has vouched for the laptop as well. With the owner's removals the laptop is off.
+#[test]
+fn t31_off_only_by_all_of_it_together() {
+    let mut rng = SeededRandom::new(31);
+    let mut tablet = Dev::first(&mut rng);
+    let mut old = tablet.add(2, &mut rng);
+    let laptop = old.add(3, &mut rng);
+    tablet.hear(&old.cards(), T);
+    let mut phone = tablet.add(4, &mut rng);
+    tablet.off(&old, &[laptop.id()]);
+    let mut friend = trust(&tablet);
+    // The finder's puppet vouches for the laptop before anybody knows that the phone is lost.
+    phone.hear(&tablet.cards(), T);
+    let mut puppet = phone.add(5, &mut rng);
+    let e = tablet.me.cards().steps.iter().find_map(|s| if let Word::Device(e) = s.word() { (e.device.id == laptop.id()).then(|| e.clone()) } else { None }).unwrap();
+    puppet.me.forge(&puppet.keys.sign, Word::Device(e));
+    phone.hear(&puppet.cards(), T);
+    tablet.hear(&phone.cards(), T);
+    friend.learn(&phone.cards(), T).unwrap();
+    tablet.off(&phone, &[laptop.id()]);
+    friend.learn(&tablet.cards(), T).unwrap();
+    println!("before: friend {:?} odd {}, laptop on it {}", ids(friend.card()).len(), friend.odd(), ids(friend.card()).contains(&laptop.id()));
+    assert!(ids(friend.card()).contains(&laptop.id()) && !friend.odd());
+    phone.hear(&tablet.cards(), T);
+    phone.me.forge(&phone.keys.sign, Word::Off { off: vec![old.id()], stay: vec![], against: vec![] });
+    let h = friend.learn(&phone.cards(), T + DAY).unwrap();
+    println!("after: {h:?}; laptop on it {}, odd {}", ids(friend.card()).contains(&laptop.id()), friend.odd());
+    assert!(ids(friend.card()).contains(&laptop.id()) || friend.odd(), "off without a word");
+}
+
+/// The lost phone took the laptop off, and forty puppets of its own as well. Is the laptop still
+/// among those the owner is asked about?
+#[test]
+fn t32_the_laptop_among_many_puppets() {
+    let mut hidden = 0;
+    for seed in 0..20 {
+        let mut rng = SeededRandom::new(3200 + seed);
+        let mut tablet = Dev::first(&mut rng);
+        let laptop = tablet.add(3, &mut rng);
+        let mut phone = tablet.add(2, &mut rng);
+        let mut off = vec![laptop.id()];
+        for i in 0..40 {
+            let k = DeviceKeys::new(&mut rng);
+            phone.me.forge(&phone.keys.sign, Word::Device(k.entry([9; 32], "Laptop", i)));
+            off.push(k.id());
+        }
+        phone.me.forge(&phone.keys.sign, Word::Off { off, stay: vec![], against: vec![] });
+        tablet.hear(&phone.cards(), T);
+        let asked = tablet.me.brought(&phone.id(), &tablet.id());
+        println!("{seed}: tablet lists {}, asked about {}, the laptop among them {}", tablet.ids().len(), asked.len(), asked.iter().any(|d| d.id == laptop.id()));
+        hidden += !asked.iter().any(|d| d.id == laptop.id()) as usize;
+    }
+    assert_eq!(hidden, 0, "of 20");
+}
+
+/// A removal that came too late, because who made it was off: it counts once that one is on the
+/// list after all.
+#[test]
+fn t27_late_only_as_long_as_they_are_off() {
+    let mut rng = SeededRandom::new(27);
+    let mut tablet = Dev::first(&mut rng);
+    let old = tablet.add(2, &mut rng);
+    let mut phone = tablet.add(3, &mut rng);
+    let mut friend = trust(&tablet);
+    let mut x = phone.add(4, &mut rng);
+    let keep = [tablet.id(), phone.id()];
+    x.off(&old, &keep);
+    tablet.off(&phone, &[]);
+    friend.learn(&tablet.cards(), T).unwrap();
+    let later = T + 20 * DAY;
+    assert_eq!(friend.learn(&x.cards(), later).unwrap(), Heard::Refused);
+    assert_eq!(ids(friend.card()), set(&[&tablet, &old]));
+    // The tablet never heard of it before, and puts it on the list itself.
+    tablet.me.add(&tablet.keys.sign, x.keys.entry([4; 32], "Gerät", 6)).unwrap();
+    friend.learn(&tablet.cards(), later).unwrap();
+    assert_eq!(ids(friend.card()), set(&[&tablet, &old, &x]));
+    friend.learn(&x.cards(), later).unwrap();
+    assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &x]), false));
 }

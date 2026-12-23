@@ -75,6 +75,24 @@ fn pair(a: &Engine, b: &Engine) {
 }
 
 #[test]
+fn two_that_are_connected_can_be_paired_again() {
+    // Friends ask for it before a device comes back onto the profile. Whoever keeps which of the
+    // two connections (that depends on their ids): it has to work from both sides, every time.
+    let (ra, rb) = (root("twice-a"), root("twice-b"));
+    let (a, b) = (engine(&ra, "Laptop"), engine(&rb, "Tablet"));
+    pair(&a, &b);
+    let there = |a: &Engine, b: &Engine| a.devices().iter().chain(&b.devices()).all(|d| d.online);
+    for i in 0..12 {
+        wait("connected", || there(&a, &b));
+        let (from, to) = if i % 2 == 0 { (&a, &b) } else { (&b, &a) };
+        let code = from.pair_code().unwrap();
+        to.accept_pair(&code).unwrap_or_else(|e| panic!("round {i}: {e}"));
+        assert_eq!((a.devices().len(), b.devices().len()), (1, 1));
+    }
+    wait("still connected", || there(&a, &b));
+}
+
+#[test]
 fn pairing_needs_the_right_secret() {
     let (ra, rb, rc) = (root("pa"), root("pb"), root("pc"));
     let a = engine(&ra, "Laptop");

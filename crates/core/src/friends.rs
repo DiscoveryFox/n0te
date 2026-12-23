@@ -785,9 +785,9 @@ pub fn trouble(id: &str, english: bool) -> Words {
             english,
             (
                 "Der Schlüssel ist beschädigt",
-                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Verbinde dich mit einem anderen eigenen Gerät und fang hier neu an: Dann kommen Freunde und Unterhaltungen von dort zurück.",
+                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Fang hier neu an und verbinde dieses Gerät dann noch einmal mit einem anderen eigenen: So kommen Freunde und Unterhaltungen von dort zurück.",
             ),
-            ("The key is damaged", "This device's friends key can't be read any more. Connect to another device of yours and start anew here: friends and conversations then come back from there."),
+            ("The key is damaged", "This device's friends key can't be read any more. Start anew here, then pair this device once more with another one of yours: friends and conversations come back from there."),
         ),
         "newer" => words(
             english,

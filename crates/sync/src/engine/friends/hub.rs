@@ -78,6 +78,8 @@ const STRANGERS: usize = 4;
 /// Pieces a profile travels in, and how many are taken.
 const PIECE: usize = 4 << 20;
 const PIECES: u32 = 128;
+/// How long after pairing by hand a device that was on the profile before may come onto it anew.
+const BY_HAND: Duration = Duration::from_secs(600);
 /// Between two "something changed" for the apps.
 const QUIET: Duration = Duration::from_millis(250);
 
@@ -167,6 +169,10 @@ struct Hub {
     joining: Option<Joining>,
     /// The user said: this device takes the profile of that one.
     take: Option<Node>,
+    /// Paired after this device was taken off the profile: the user lets it in again.
+    let_in: HashSet<Node>,
+    /// Paired by hand a moment ago ([`BY_HAND`]): may come (back) onto this profile.
+    by_hand: HashMap<Node, Instant>,
     said: Option<(PersonId, String, u8, u32)>,
     dials: HashMap<Node, Dial>,
     /// Connections that ended as soon as they stood, in a row.
@@ -224,6 +230,8 @@ impl Hub {
             own: HashMap::new(),
             joining: None,
             take: None,
+            let_in: HashSet::new(),
+            by_hand: HashMap::new(),
             said: None,
             dials: HashMap::new(),
             short: HashMap::new(),
@@ -473,8 +481,18 @@ impl Hub {
             }
             Cmd::Own { from, data } => self.from_own(from, &data),
             Cmd::Paired(e) => {
-                if let Some(run) = &self.run {
+                self.by_hand.retain(|_, t| t.elapsed() < BY_HAND);
+                self.by_hand.insert(e, Instant::now());
+                // (It may have asked in vain before.)
+                if let Some(h) = self.here().filter(|_| self.own.contains_key(&e)) {
+                    self.to_own(&e, &h);
+                }
+                if let Some(run) = self.run.clone() {
                     self.noted |= lock(&run.notes).gone.remove(&node(&e));
+                    if run.removed.load(Ordering::Relaxed) {
+                        self.let_in.insert(e);
+                        self.meet(e);
+                    }
                 }
             }
             Cmd::Unpaired(e) => self.unpaired(e),
@@ -697,6 +715,10 @@ impl Hub {
             }
             None => {
                 self.put_aside()?;
+                // (What was wrong with the old one is over.)
+                if let Some(i) = self.inner.upgrade() {
+                    i.friends.set_trouble("");
+                }
                 self.changed = true;
                 // An own device with a profile takes this one on again, if it may.
                 let others: Vec<Node> = self.own.iter().filter(|(_, t)| t.is_some()).map(|(e, _)| *e).collect();
@@ -807,18 +829,24 @@ impl Hub {
             }
             return;
         };
+        if lock(&run.notes).awaited.contains_key(&node(&from)) && run.read(|f| f.my_card().person == t.person) {
+            run.note(|n| n.awaited.remove(&node(&from)));
+        }
         let now = run.now();
         let (me, known, mine, removed) = run.read(|f| (f.my_card().person, f.my_card().has_endpoint(&from), weight(f, now), f.is_removed()));
-        if t.person == me {
-            if removed {
-                // Paired again after it was taken off.
+        if removed {
+            // Only when somebody paired the two again since. Never by itself: this may be the lost
+            // one, and an own device that hasn't heard of that yet would let it in anew.
+            if self.let_in.contains(&from) {
                 self.ask(from);
-            } else if known && run.links.set_own(from, true) {
+            }
+        } else if t.person == me {
+            if known && run.links.set_own(from, true) {
                 run.net.met(from);
                 files::met_own(&run, &from);
                 self.changed = true;
             }
-        } else if (removed || (mine, std::cmp::Reverse(me)) < (t.weight, std::cmp::Reverse(t.person))) && (removed || mine < 2) {
+        } else if (mine, std::cmp::Reverse(me)) < (t.weight, std::cmp::Reverse(t.person)) && mine < 2 {
             // Nothing in ours that would be lost.
             self.ask(from);
         }
@@ -851,6 +879,16 @@ impl Hub {
             n0te_platform::diag::log("friends", "a removed device asked to come back");
             return no(self);
         }
+        // One that was on the profile already and comes with a new key: started anew, or lost and
+        // taken off, which this one may not have heard yet. Whoever holds it can press everything
+        // there, so the user says it here, by pairing the two once more. (One that was taken on just
+        // now and never showed up with the profile only didn't get its answer.)
+        let now = run.now();
+        let waits = lock(&run.notes).awaited.get(&node(&from)).is_some_and(|t| now.abs_diff(*t) < n0te_friends::DAY);
+        if !waits && run.read(|f| f.my_card().has_endpoint(&from)) && self.by_hand.get(&from).is_none_or(|t| t.elapsed() > BY_HAND) {
+            n0te_platform::diag::log("friends", "a device that was on the profile before has to be paired anew");
+            return no(self);
+        }
         let bundle = run.change(|f, now| {
             let b = f.add_device(entry, now)?;
             // For the device at the other end and no other.
@@ -866,6 +904,7 @@ impl Hub {
             }
         });
         let Ok(bundle) = bundle else { return no(self) };
+        run.note(|n| n.awaited.insert(node(&from), now));
         let of = bundle.len().div_ceil(PIECE).max(1) as u32;
         if of > PIECES {
             return no(self);
@@ -897,6 +936,7 @@ impl Hub {
             }
         }
         self.take = None;
+        self.let_in.clear();
         let part = &inner.friends;
         let old = match self.put_aside() {
             Ok(old) => old,
