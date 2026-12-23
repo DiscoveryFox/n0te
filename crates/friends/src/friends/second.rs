@@ -617,6 +617,8 @@ fn who_is_not_believed_says_no_place_to_deliver() {
     assert_eq!(max.friend(&lea).unwrap().hints.len(), 1);
     tablet.remove_device(&lost.device(), &[], now).unwrap();
     lost.remove_device(&tablet.device(), &[], now).unwrap();
+    // (Said once more after that, so that it is the last word of the two.)
+    lost.set_hints(vec!["wss://noch.boeser.example".into()], now).unwrap();
     talk(&mut lost, &mut max, &mut now, 2);
     talk(&mut tablet, &mut max, &mut now, 2);
     assert_eq!(max.in_doubt(), [(lea, None)]);
