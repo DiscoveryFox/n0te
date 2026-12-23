@@ -1956,6 +1956,11 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         _ => None,
     };
     if !inner.register(&session) {
+        if !dialed_by_me {
+            // Two that are connected already were paired again: the welcome has to get there, or
+            // the other side takes it for a failure. (It hangs up itself then.)
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        }
         conn.close(2u32.into(), b"duplicate");
         return Ok(());
     }
