@@ -39,6 +39,32 @@ codegen-units = 16
 incremental = true
 strip = false
 
+# The friends tests seal and sign hundreds of thousands of letters: unoptimized they take the
+# better part of an hour (overflow checks and debug assertions stay on).
+[profile.dev.package.n0te-friends]
+opt-level = 2
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 2
+
+[profile.dev.package.chacha20]
+opt-level = 2
+
+[profile.dev.package.chacha20poly1305]
+opt-level = 2
+
+[profile.dev.package.poly1305]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.blake3]
+opt-level = 2
+
 # CI checks (build + tests share it): dependencies optimized (they come from the cache), the
 # workspace's own crates barely, so a push builds in minutes rather than half an hour.
 [profile.ci]

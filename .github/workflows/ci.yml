@@ -31,7 +31,7 @@ jobs:
   linux:
     name: Linux (clippy, tests)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       # Test builds of the whole workspace with full debug info fill the runner's disk.
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
