@@ -37,7 +37,7 @@ const HEAD: usize = 14;
 /// The same with the snapshot's name in front of the checksum.
 const LOG_HEAD: usize = HEAD + 16;
 
-const FOLDERS: [&str; 7] = ["", "friends", "groups", "chats", "out", "codes", "pending"];
+const FOLDERS: [&str; 8] = ["", "friends", "groups", "chats", "out", "codes", "pending", "study"];
 
 pub(crate) struct Store {
     dir: PathBuf,

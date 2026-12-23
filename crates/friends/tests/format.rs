@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 fn data() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/alpha1")
 }
-const FOLDERS: [&str; 7] = ["", "friends", "groups", "chats", "out", "codes", "pending"];
+const FOLDERS: [&str; 8] = ["", "friends", "groups", "chats", "out", "codes", "pending", "study"];
 
 fn copy(from: &Path, to: &Path) {
     let _ = std::fs::remove_dir_all(to);

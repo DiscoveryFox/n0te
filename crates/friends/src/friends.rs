@@ -23,6 +23,7 @@ use crate::outbox::{CARRY_DAYS, Dispatch, Item, ItemId, Outcome, Rel, State, Tar
 use crate::parcel::{self, Address, Letter, Outer, Pieces};
 use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Heard, MAX_HINT, MAX_HINTS, Me, PersonId, StepId, Trust, pair};
 use crate::store::{Store, Whole};
+use crate::study::Board;
 use crate::{DAY, Error, HOUR, MINUTE, Millis, Result, hex};
 
 /// How many friends one can have.
@@ -37,6 +38,8 @@ const MAX_INVITATIONS: usize = 30;
 /// Per friend and hour, before letters are left for later.
 const HOUR_LETTERS: u32 = 4000;
 const HOUR_BYTES: u64 = 64 << 20;
+/// The same for the timer and tasks of groups: they take nothing from the messages.
+const HOUR_STUDY: (u32, u64) = (1000, 16 << 20);
 /// How much of one other person's records a conversation keeps: with a friend, and in a group.
 const MAX_CHAT: usize = 100_000;
 const MAX_CHAT_BYTES: usize = 128 << 20;
@@ -187,6 +190,8 @@ pub enum Event {
     ChatChanged { chat: ChatId },
     State { chat: ChatId, person: PersonId },
     Group { chat: ChatId },
+    /// The timer or the tasks of a group changed ([`Friends::study`]). Nothing to notify of.
+    Study { chat: ChatId },
     /// `person` invites to a group ([`Friends::accept_group`], or [`Friends::leave_group`]).
     Invited { chat: ChatId, person: PersonId },
     /// Taken out of a group.
@@ -251,6 +256,8 @@ pub struct ChatRow {
     pub chat: ChatId,
     pub title: String,
     pub friend: Option<PersonId>,
+    /// Someone who isn't a friend any more: only to read, until [`Friends::delete_chat`].
+    pub former: Option<PersonId>,
     pub last: Option<Message>,
     pub unread: usize,
 }
@@ -297,6 +304,8 @@ enum Payer {
     /// Someone who knows the group's secret, whoever they say they are.
     Group(ChatId),
     Code([u8; 16]),
+    /// Timers and tasks of groups, from this member.
+    Study(PersonId),
 }
 
 struct Quota {
@@ -454,6 +463,9 @@ pub struct Friends {
     settings: Settings,
     friends: BTreeMap<PersonId, Friend>,
     removed: BTreeMap<PersonId, u64>,
+    /// Of those: whose conversation went too, and what the others were called.
+    forget: BTreeSet<PersonId>,
+    former: BTreeMap<ChatId, (PersonId, String)>,
     groups: BTreeMap<ChatId, Group>,
     /// Groups that are gone for good, up to that list.
     left: BTreeMap<ChatId, u64>,
@@ -469,6 +481,8 @@ pub struct Friends {
     /// Conversations in which someone brought something new and there is more.
     going: BTreeSet<(ChatId, Who)>,
     chats: BTreeMap<ChatId, Chat>,
+    boards: BTreeMap<ChatId, Board>,
+    boards_due: BTreeMap<ChatId, study::Due>,
     codes: BTreeMap<[u8; 16], OwnCode>,
     pending: BTreeMap<PersonId, Pending>,
     out: BTreeMap<ItemId, Item>,
@@ -574,6 +588,8 @@ impl Friends {
             None => Settings { on: !store.damaged.iter().any(|f| f == "settings.bin"), ..Settings::default() },
         };
         let removed = store.get("removed.bin")?.unwrap_or_default();
+        let forget = store.get("forget.bin")?.unwrap_or_default();
+        let former = store.get("former.bin")?.unwrap_or_default();
         let left = store.get("left.bin")?.unwrap_or_default();
         let withdrawn = store.get("withdrawn.bin")?.unwrap_or_default();
         let numbers: BTreeMap<ChatId, u64> = store.get("numbers.bin")?.unwrap_or_default();
@@ -606,6 +622,7 @@ impl Friends {
             store.remove(&format!("out/{}.bin", hex(&i)))?;
         }
         let removed_here = id.me.card().device(&id.keys.id()).is_none();
+        let boards = store.all("study")?.into_iter().map(|(_, f)| f).collect();
         let events = store.damaged.drain(..).map(|file| Event::Damaged { file }).collect();
         let mut f = Friends {
             store,
@@ -619,6 +636,8 @@ impl Friends {
             settings,
             friends,
             removed,
+            forget,
+            former,
             groups,
             left,
             withdrawn,
@@ -629,6 +648,8 @@ impl Friends {
             looked: false,
             going: BTreeSet::new(),
             chats,
+            boards: BTreeMap::new(),
+            boards_due: BTreeMap::new(),
             codes,
             pending,
             out,
@@ -646,6 +667,7 @@ impl Friends {
             events,
         };
         f.hide();
+        f.load_boards(boards);
         Ok(f)
     }
 
@@ -914,6 +936,7 @@ impl Friends {
         let me = self.me();
         self.close(&me, &before)?;
         self.boxes = None;
+        self.adopt_all(now)?;
         self.tell_card(now)?;
         self.events.push_back(Event::Me);
         Ok(())
@@ -1004,9 +1027,11 @@ impl Friends {
             refused: self.id.me.list.refused().clone(),
             friends: self.friends.iter().map(|(p, f)| (*p, f.clone())).collect(),
             removed: self.removed.iter().map(|(p, r)| (*p, *r)).collect(),
+            forget: self.forget.iter().copied().collect(),
             groups: self.groups.values().cloned().collect(),
             settings: Some(self.settings.clone()),
             left: self.left.iter().map(|(g, e)| (*g, *e)).collect(),
+            studies: self.own_boards(),
         }
     }
 
@@ -1307,8 +1332,9 @@ impl Friends {
         let mut id = Identity::new(keys, endpoint, me);
         // It stays until the next vault is safe: this device may be lost before.
         id.retire = vec![sign_public(&key)];
-        let files = Store::files(dir);
+        let (studies, files) = (b.own.studies.clone(), Store::files(dir));
         let mut f = Self::start(dir, id, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b }, &files)?;
+        f.bring_back(studies, now)?;
         f.tell_card(now)?;
         f.tell_off(before, now)?;
         let mine = f.me();
@@ -1512,7 +1538,7 @@ impl Friends {
     fn tell_friend(&mut self, p: &PersonId, now: Millis) -> Result<()> {
         let own = match self.friends.get(p) {
             Some(f) => Own { friends: vec![(*p, f.clone())], ..Own::default() },
-            None => Own { removed: self.removed.get(p).map(|r| (*p, *r)).into_iter().collect(), ..Own::default() },
+            None => Own { removed: self.removed.get(p).map(|r| (*p, *r)).into_iter().collect(), forget: self.forget.get(p).copied().into_iter().collect(), ..Own::default() },
         };
         self.tell_own(own, &format!("friend {p}"), now)
     }
@@ -1676,7 +1702,8 @@ impl Friends {
         self.ask_summary(&self.chat_with(p), Who::Person(*p), true, false, now)
     }
 
-    /// Not friends any more. The other side isn't told. `with_chat`: the conversation goes too.
+    /// Not friends any more. The other side isn't told. `with_chat`: the conversation goes too, from
+    /// all own devices. Else it stays to be read ([`ChatRow::former`]).
     pub fn remove_friend(&mut self, p: &PersonId, with_chat: bool, now: Millis) -> Result<()> {
         let f = self.friends.remove(p).ok_or(Error::Unknown)?;
         self.removed.insert(*p, now.max(f.rev + 1));
@@ -1685,11 +1712,37 @@ impl Friends {
         self.hide();
         self.decline(p)?;
         self.purge(p);
-        if with_chat {
-            let c = self.chat_with(p);
-            self.drop_chat(&c)?;
-        }
+        self.part(p, f.card().name.clone(), with_chat)?;
         self.tell_friend(p, now)
+    }
+
+    /// What becomes of the conversation with someone who isn't a friend any more.
+    fn part(&mut self, p: &PersonId, name: String, with_chat: bool) -> Result<()> {
+        let c = self.chat_with(p);
+        if with_chat {
+            self.drop_chat(&c)?;
+            self.former.remove(&c);
+            self.forget.insert(*p);
+        } else {
+            self.former.insert(c, (*p, name));
+            self.forget.remove(p);
+        }
+        self.store.put("former.bin", &self.former)?;
+        self.store.put("forget.bin", &self.forget)
+    }
+
+    /// The conversation with someone who isn't a friend any more goes, from all own devices. (For
+    /// a group: [`Friends::delete_group`].)
+    pub fn delete_chat(&mut self, id: &ChatId, now: Millis) -> Result<()> {
+        if self.friend_of(id).is_some() {
+            return Err(Error::NotAllowed);
+        }
+        let (p, name) = self.former.get(id).cloned().ok_or(Error::Unknown)?;
+        let rev = self.removed.entry(p).or_default();
+        *rev = now.max(*rev + 1);
+        self.store.put("removed.bin", &self.removed)?;
+        self.part(&p, name, true)?;
+        self.tell_friend(&p, now)
     }
 
     /// (Which numbers were used is still known: they may become friends again.)
@@ -1900,6 +1953,7 @@ impl Friends {
         for p in &gone {
             self.leave_items(id, p);
         }
+        self.adopt(id, now)?;
         self.tell_group(id, &gone, before, now)
     }
 
@@ -2215,12 +2269,14 @@ impl Friends {
             .iter()
             .filter_map(|(id, c)| {
                 let friend = self.friend_of(id);
-                let title = match friend {
-                    Some(p) => self.friends[&p].card().name.clone(),
-                    None => self.groups.get(id).filter(|g| !g.open && !g.deleted)?.state.name.clone(),
+                let old = self.former.get(id).filter(|_| friend.is_none() && !c.is_empty());
+                let title = match (friend, old) {
+                    (Some(p), _) => self.friends[&p].card().name.clone(),
+                    (_, Some((_, name))) => name.clone(),
+                    _ => self.groups.get(id).filter(|g| !g.open && !g.deleted)?.state.name.clone(),
                 };
                 let last = c.messages(None, 1).pop();
-                Some((last.as_ref().map_or(0, |m| m.at), ChatRow { chat: *id, title, friend, last, unread: c.unread(&me) }))
+                Some((last.as_ref().map_or(0, |m| m.at), ChatRow { chat: *id, title, friend, former: old.map(|o| o.0), last, unread: c.unread(&me) }))
             })
             .collect();
         rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.cmp(&b.1.title)));
@@ -2472,7 +2528,7 @@ impl Friends {
         let all = self.own_all();
         let mut letters = vec![Own { cards: all.cards, refused: all.refused, settings: all.settings, ..Own::default() }];
         letters.extend(all.left.chunks(1000).map(|c| Own { left: c.to_vec(), ..Own::default() }));
-        letters.extend(all.removed.chunks(1000).map(|c| Own { removed: c.to_vec(), ..Own::default() }));
+        letters.extend(all.removed.chunks(1000).map(|c| Own { removed: c.to_vec(), forget: c.iter().map(|r| r.0).filter(|p| self.forget.contains(p)).collect(), ..Own::default() }));
         let (mut some, mut size) = (vec![], 0);
         for f in all.friends {
             let n = enc(&f).len();
@@ -2503,7 +2559,7 @@ impl Friends {
             Who::Person(p) if self.chat_with(&p) == *chat => Rel::Friend(p),
             Who::Person(_) => Rel::Group(*chat),
         };
-        let mut s = Summary { chat: *chat, have: Have::default(), reply, refused: Have::default(), checks: vec![], epoch: self.groups.get(chat).map_or(0, |g| g.state.epoch) };
+        let mut s = Summary { chat: *chat, have: Have::default(), reply, refused: Have::default(), checks: vec![], epoch: self.groups.get(chat).map_or(0, |g| g.state.epoch), study: self.board_digest(chat) };
         if let Some(c) = self.chats.get(chat) {
             (s.have, s.refused) = (c.have().clone(), c.refused.clone());
             // "Angekommen" there needs more than numbers: that they are the same messages.
@@ -2575,6 +2631,7 @@ impl Friends {
             i.created = now + n as u64; // in this order
             self.enqueue(i)?;
         }
+        self.answer_board(&s.chat, s.study, to, direct, now)?;
         if s.reply {
             self.ask_summary(&s.chat, to, false, true, now)?;
         }
@@ -2852,9 +2909,14 @@ impl Friends {
             }
             self.removed.insert(p, rev);
             self.store.put("removed.bin", &self.removed)?;
-            if self.friends.remove(&p).is_some() {
+            let forget = own.forget.contains(&p);
+            if let Some(f) = self.friends.remove(&p) {
                 self.save_friend(&p)?;
                 self.purge(&p);
+                self.part(&p, f.card().name.clone(), forget)?;
+                self.events.push_back(Event::FriendChanged { person: p });
+            } else if forget {
+                self.part(&p, String::new(), true)?;
                 self.events.push_back(Event::FriendChanged { person: p });
             }
         }
@@ -2929,6 +2991,9 @@ impl Friends {
                 (_, true) if !was_out => Event::GroupLeft { chat: id },
                 _ => Event::Group { chat: id },
             });
+        }
+        for s in own.studies {
+            self.on_study(me, self.device(), s, None, now)?;
         }
         self.say_doubts(&doubts);
         Ok(())
@@ -3133,7 +3198,8 @@ impl Friends {
         }
         q.letters += 1;
         q.bytes += bytes as u64;
-        let ok = q.letters <= HOUR_LETTERS && q.bytes <= HOUR_BYTES;
+        let most = if matches!(who, Payer::Study(_)) { HOUR_STUDY } else { (HOUR_LETTERS, HOUR_BYTES) };
+        let ok = q.letters <= most.0 && q.bytes <= most.1;
         if !ok
             && !std::mem::replace(&mut q.told, true)
             && let Payer::Person(person, _) = who
@@ -3210,6 +3276,11 @@ impl Friends {
                 (Rel::Root(p), Some(Payer::Person(p, direct)))
             }
         };
+        let sent_by = payer;
+        let payer = match payer {
+            Some(Payer::Person(p, _)) if l.kind == STUDY => Some(Payer::Study(p)),
+            p => p,
+        };
         let who = if matches!(rel, Rel::Friend(_) | Rel::Group(_)) { Who::Person(l.from) } else { Who::Device(device) };
         let key = (device, l.item);
         let transient = matches!(l.kind, RECEIPT | SIGNAL);
@@ -3219,7 +3290,7 @@ impl Friends {
             _ => rel,
         };
         if direct && l.at.abs_diff(now) < HOUR {
-            match payer {
+            match sent_by {
                 Some(Payer::Person(p, _)) if matches!(rel, Rel::Friend(_) | Rel::Group(_)) => drop(self.clock.people.insert(p)),
                 None if rel == Rel::Own => drop(self.clock.people.insert(me)),
                 _ => {}
@@ -3326,6 +3397,7 @@ impl Friends {
             self.tell_off(vec![d], now)?;
         }
         if m.changed {
+            self.adopt_all(now)?;
             self.events.push_back(Event::Me);
             // What two devices know was put together here: nobody has heard of that yet.
             if c.mark() != self.id.me.cards().mark() {
@@ -3454,6 +3526,10 @@ impl Friends {
             (Rel::Group(g), LEAVE) => {
                 let l: Leave = dec(d)?;
                 if l.chat == g { self.on_leave(p, l, now) } else { Err(Error::Forged) }
+            }
+            (Rel::Group(_) | Rel::Own, STUDY) => {
+                let s: StudyNews = dec(d)?;
+                if group.is_some_and(|g| g != s.chat) { Err(Error::Forged) } else { self.on_study(p, device, s, direct.then_some(l.at), now) }
             }
             (Rel::Friend(_), CARRY) if !carried => {
                 self.on_carry(p, l.item, dec(d)?, now)?;
@@ -3738,6 +3814,7 @@ impl Friends {
             })
             .collect();
         ways.sort_by_key(|w| (w.kind(), w.delay()));
+        self.pump_boards(now);
 
         for (p, s) in std::mem::take(&mut self.signals) {
             let _ = self.pump_signal(&p, &s, &ways, &mut out, now);
@@ -3776,6 +3853,7 @@ impl Friends {
 
     /// Expired things go. Messages stay in the conversation and are compared at the next meeting.
     fn tidy(&mut self) {
+        self.tidy_boards();
         let age = self.age;
         let (mut old, mut last) = (Vec::new(), Vec::new());
         for i in self.out.values_mut() {
@@ -4066,7 +4144,7 @@ impl Friends {
 
     /// When to pump again at the latest, if nothing happens before.
     pub fn next(&self, now: Millis) -> Millis {
-        let soon = self.out.values().flat_map(|i| i.tries.values()).filter(|t| !t.dead).map(|t| t.next).filter(|t| *t > now).min().unwrap_or(now + HOUR);
+        let soon = self.out.values().flat_map(|i| i.tries.values()).filter(|t| !t.dead).map(|t| t.next).filter(|t| *t > now).chain(self.boards_next()).min().unwrap_or(now + HOUR);
         let renew = self.renewed.values().filter(|r| r.1).map(|r| r.0 + RENEW_PAUSE).min().unwrap_or(soon);
         soon.min(renew).clamp(now + 1000, now + HOUR)
     }
@@ -4076,6 +4154,8 @@ impl Friends {
         self.out.values().filter(|i| i.msgs.is_some() && i.rel != Rel::Own).count()
     }
 }
+
+mod study;
 
 #[cfg(test)]
 mod hostile;
