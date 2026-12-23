@@ -144,7 +144,7 @@ impl World {
         let (dir, e, mut rng) = self.dir();
         let new = NewDevice::new(e, name, &mut *rng);
         let now = self.now;
-        let bundle = self.devs[of].f.add_device(&new.entry(now), now).unwrap();
+        let bundle = self.devs[of].f.add_device(&new.entry(now), &e, now).unwrap();
         let f = Friends::join(&dir, new, &bundle, rng).unwrap();
         self.put(f, dir, e)
     }

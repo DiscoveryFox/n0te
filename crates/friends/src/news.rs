@@ -9,8 +9,10 @@ use crate::chat::{ChatId, Check, Have, Known, Marks, MsgId, Record};
 use crate::friends::{Friend, Settings};
 use crate::group::Group;
 use crate::outbox::{ItemId, Rel, Who};
-use crate::person::{Cards, PersonId, StepId};
-use crate::Millis;
+use crate::codec::{dec, enc};
+use crate::person::{Cards, Entry, PersonId, StepId};
+use crate::store::{unwrap, wrap};
+use crate::{Millis, Result};
 
 pub(crate) const RECORDS: u16 = 1;
 pub(crate) const RECEIPT: u16 = 2;
@@ -163,6 +165,25 @@ pub(crate) struct Pass {
     pub created: Millis,
     /// How long it is still tried.
     pub life: Millis,
+}
+
+const VAULT: &[u8; 4] = b"n0v1";
+const DEVICE: &[u8; 4] = b"n0d1";
+
+impl Bundle {
+    pub(crate) fn write(&self) -> Vec<u8> {
+        wrap(VAULT, &enc(self))
+    }
+    pub(crate) fn read(b: &[u8]) -> Result<Bundle> {
+        dec(&unwrap(VAULT, b)?)
+    }
+}
+/// What a new device shows the one that puts it on the list.
+pub(crate) fn write_entry(e: &Entry) -> Vec<u8> {
+    wrap(DEVICE, &enc(e))
+}
+pub(crate) fn read_entry(b: &[u8]) -> Result<Entry> {
+    dec(&unwrap(DEVICE, b)?)
 }
 
 /// All a new own device or the vault needs.

@@ -51,10 +51,8 @@ fn the_first_page_asks_for_a_name_and_starts() {
     let at = h.bounds_of(shelf::side_id("friends")).unwrap().center();
     h.click(at);
     settle(&mut h);
-    assert_shows(&mut h, &["Dein Name", "Los geht's", "Aus der Cloud zurückholen"]);
+    assert_shows(&mut h, &["Dein Name", "Los geht's"]);
     shot(&mut h, "first");
-    tap(&mut h, "vault");
-    assert_shows(&mut h, &["Zurückholen"]);
     tap(&mut h, "start");
     assert_eq!(heard("start")[1], "Alex", "the name the person gave n0te");
     assert!(h.app.friends.ready());
@@ -471,7 +469,6 @@ fn settings_explain_each_switch() {
     with(|w| {
         w.o.ways.relays = vec![RelayRow { name: "wss://relay.example".into(), state: "line".into(), ..RelayRow::default() }];
         w.o.twin = Some(Twin { device: "d9".into(), device_name: "Windows-PC".into(), name: "Alex".into(), friends: 2 });
-        w.o.vault.state = "saved".into();
     });
     reload(&mut h);
     h.message(Message::ShowSettings(true));
@@ -487,7 +484,7 @@ fn settings_explain_each_switch() {
     assert_eq!(heard("set"), ["set", "relays", "off"]);
     h.message(fm(F::Settings(n0te_desktop::friends::settings::Msg::Open(Some(n0te_desktop::friends::Sub::Safe)))));
     settle(&mut h);
-    assert_shows(&mut h, &["Wiederherstellungscode", "Auf diesem Gerät", "Verlorenes Gerät"]);
+    assert_shows(&mut h, &["Auf diesem Gerät", "Verlorenes Gerät"]);
 }
 
 /// Every screen in five designs, and narrow; to be looked at.
@@ -498,7 +495,6 @@ fn pictures_of_every_screen() {
     people(&id);
     with(|w| {
         w.o.ways.relays = vec![RelayRow { name: "wss://relay.example".into(), state: "line".into(), ..RelayRow::default() }, RelayRow { name: "wss://zwei.example".into(), state: "rests".into(), until: now() + 900_000, ..RelayRow::default() }];
-        w.o.vault.state = "saved".into();
         w.o.friends[1].heard = false;
         let late = w.say("c-jonas", "", now() - 60_000, say("Kannst du mir die Lösung zeigen?"));
         w.note("c-jonas", &late).sent = Some(Sent { stage: Stage::Late, ..Sent::default() });

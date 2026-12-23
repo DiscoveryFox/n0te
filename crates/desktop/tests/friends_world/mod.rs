@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use iced::Size;
-use n0te_core::friends::{Code, Friend, Group, Member, Me, Message as Note, MyDevice, News, Overview, Part, Request, Rules, Sent, Stage, Vault, ChatRow};
+use n0te_core::friends::{Code, Friend, Group, Member, Me, Message as Note, MyDevice, News, Overview, Part, Request, Rules, Sent, Stage, ChatRow};
 use n0te_core::store::Library;
 use n0te_desktop::App;
 use n0te_desktop::app::Message;
@@ -257,7 +257,6 @@ impl World {
                 self.o.friends.iter_mut().find(|f| f.person == *p).unwrap().blocked = *on == "on";
                 j!(serde_json::json!({}))
             }
-            ["vault", "find"] => j!(Vault { state: "found".into(), name: "Alex".into(), friends: 3, at: now }),
             _ => j!(serde_json::json!({})),
         }
     }

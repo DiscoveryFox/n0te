@@ -22,8 +22,6 @@ pub(super) enum Cmd {
     Create { name: String, colour: u32, done: Sender<Result<()>> },
     /// This device gives its profile up: for the one of an own device, or for none.
     GiveUp { take: Option<Node>, done: Sender<Result<()>> },
-    /// The person back from the cloud's vault.
-    Restore { bundle: Vec<u8>, done: Sender<Result<()>> },
     /// Sessions with own devices.
     OwnUp(Node),
     OwnDown(Node),
@@ -55,8 +53,8 @@ pub(super) enum Cmd {
     Around,
     Network,
     Cloud,
-    /// The copy for the cloud's vault is there, or isn't.
-    Saved(std::result::Result<super::notes::Saved, String>),
+    /// A test version's copy of the profile was taken out of this vault, or not (`None`).
+    Swept(Option<String>),
     /// The own devices changed.
     Me,
     /// Tests: whether anything is due, ever.
@@ -67,7 +65,7 @@ pub(super) enum Cmd {
 impl Cmd {
     /// Whether it matters although nobody uses friends here.
     pub fn starts(&self) -> bool {
-        matches!(self, Cmd::Open | Cmd::Create { .. } | Cmd::Restore { .. } | Cmd::Own { .. })
+        matches!(self, Cmd::Open | Cmd::Create { .. } | Cmd::Own { .. })
     }
 }
 
@@ -147,6 +145,7 @@ fn pause(tries: u32, wanted: bool) -> Duration {
 /// Another own device, as it told.
 struct Theirs {
     person: PersonId,
+    device: DeviceId,
     name: String,
     weight: u8,
     friends: u32,
@@ -187,9 +186,9 @@ struct Hub {
     /// Somebody else has the folder open (a look in the background, usually): tried again then,
     /// and how often still.
     busy: Option<(Instant, u32)>,
-    /// When the next copy for the cloud's vault is due.
-    save: Option<Instant>,
-    saving: bool,
+    /// Looking for a test version's copy of the profile in the cloud, and when again.
+    sweeping: bool,
+    sweep: Option<Instant>,
     changed: bool,
     told: Option<Instant>,
     noted: bool,
@@ -241,8 +240,8 @@ impl Hub {
             shown: false,
             again: None,
             busy: None,
-            save: None,
-            saving: false,
+            sweeping: false,
+            sweep: None,
             changed: false,
             told: None,
             noted: false,
@@ -284,7 +283,7 @@ impl Hub {
         let dial = self.may_dial().then(|| self.dials.values().filter(|d| !d.busy).map(|d| d.next).min()).flatten();
         let tell = self.changed.then(|| self.told.map_or(now, |t| t + QUIET));
         let write = self.noted.then_some(self.written + Duration::from_secs(5));
-        [dial, tell, write, self.again, self.save, self.busy.map(|b| b.0)].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
+        [dial, tell, write, self.again, self.sweep, self.busy.map(|b| b.0)].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
     }
 
     fn may_dial(&self) -> bool {
@@ -303,8 +302,8 @@ impl Hub {
         if self.again.is_some_and(|t| t <= now) {
             self.show(true);
         }
-        if self.save.is_some_and(|t| t <= now) {
-            self.save_now();
+        if self.sweep.is_some_and(|t| t <= now) {
+            self.sweep();
         }
         if self.changed && self.told.is_none_or(|t| t + QUIET <= now) {
             (self.changed, self.told) = (false, Some(now));
@@ -354,6 +353,7 @@ impl Hub {
                 part.set_trouble(match e {
                     n0te_friends::Error::InUse => "busy",
                     n0te_friends::Error::Newer => "newer",
+                    n0te_friends::Error::TooOld => "old",
                     n0te_friends::Error::Io(_) => "disk",
                     _ => "key",
                 });
@@ -376,6 +376,8 @@ impl Hub {
             net.road(Arc::new(Direct(links.clone())));
             let mut notes = Notes::read(&part.dir.join("notes.json"));
             notes.tidy(clock());
+            // (Said again if it still is so: this n0te may be the newer one by now.)
+            notes.newer.clear();
             let run = Run {
                 friends,
                 net,
@@ -389,6 +391,7 @@ impl Hub {
                 typing: Mutex::default(),
                 moving: Mutex::default(),
                 twin: Mutex::default(),
+                taking: Mutex::default(),
                 drive: AtomicBool::new(false),
                 removed: AtomicBool::new(false),
             };
@@ -433,7 +436,7 @@ impl Hub {
             run.net.stop();
         }
         self.dials.clear();
-        (self.again, self.busy, self.save, self.saving) = (None, None, None, false);
+        (self.again, self.busy, self.sweep, self.sweeping) = (None, None, None, false);
         if let Some(rt) = self.rt.take() {
             rt.shutdown_background();
         }
@@ -459,9 +462,6 @@ impl Hub {
             }
             Cmd::GiveUp { take, done } => {
                 let _ = done.send(self.give_up(take));
-            }
-            Cmd::Restore { bundle, done } => {
-                let _ = done.send(self.restore(&bundle));
             }
             Cmd::OwnUp(e) => {
                 self.own.insert(e, None);
@@ -536,7 +536,7 @@ impl Hub {
                 self.sooner();
             }
             Cmd::Cloud => self.cloud(),
-            Cmd::Saved(how) => self.saved(how),
+            Cmd::Swept(vault) => self.swept(vault),
             Cmd::Me => {
                 self.me_changed();
                 self.look();
@@ -598,7 +598,7 @@ impl Hub {
                 files::give_all(&run);
             }
         }
-        self.plan_save();
+        self.sweep();
     }
 
     /// The driver has something new to show, or stopped.
@@ -613,42 +613,35 @@ impl Hub {
         }
     }
 
-    /// Plans the next copy for the cloud's vault, if one is due and there is a place for it.
-    fn plan_save(&mut self) {
+    /// Test versions put a copy of the profile into the cloud, where a lost device could fetch it.
+    /// Out with it, once per vault.
+    fn sweep(&mut self) {
+        self.sweep = None;
         let (Some(run), Some(inner)) = (self.run.clone(), self.inner.upgrade()) else { return };
-        if self.saving {
+        if self.sweeping {
             return;
         }
-        self.save = vault::due(&inner, &run).map(|d| {
-            let t = Instant::now() + d;
-            self.save.map_or(t, |old| old.min(t))
-        });
-    }
-
-    fn save_now(&mut self) {
-        self.save = None;
-        let (Some(run), Some(inner)) = (self.run.clone(), self.inner.upgrade()) else { return };
-        let Some(side) = vault::place(&inner) else { return };
-        self.saving = true;
+        let Some(side) = inner.cloud.get().and_then(|c| c.sides().into_iter().find(|s| !lock(&run.notes).swept.contains(s.vault()))) else { return };
+        self.sweeping = true;
         let tx = self.tx.clone();
-        run.rt.clone().spawn_blocking(move || {
-            let _ = tx.send(Cmd::Saved(vault::save(&run, &side)));
+        run.rt.spawn_blocking(move || {
+            let how = side.clear();
+            if let Err(e) = &how {
+                n0te_platform::diag::log("friends", format!("old copy in the cloud: {e}"));
+            }
+            let _ = tx.send(Cmd::Swept(how.is_ok().then(|| side.vault().to_string())));
         });
     }
 
-    fn saved(&mut self, how: std::result::Result<super::notes::Saved, String>) {
-        self.saving = false;
+    fn swept(&mut self, vault: Option<String>) {
+        self.sweeping = false;
         let Some(run) = self.run.clone() else { return };
-        match how {
-            Ok(s) => {
-                lock(&run.notes).saved = s;
-                (self.noted, self.changed) = (true, true);
-                self.plan_save();
+        match vault {
+            Some(v) => {
+                run.note(|n| n.swept.insert(v));
+                self.sweep();
             }
-            Err(e) => {
-                n0te_platform::diag::error("friends", format!("vault: {e}"));
-                self.save = Some(Instant::now() + Duration::from_secs(30 * 60));
-            }
+            None => self.sweep = Some(Instant::now() + Duration::from_secs(30 * 60)),
         }
     }
 
@@ -675,6 +668,7 @@ impl Hub {
         let part = &inner.friends;
         let instant = self.run.as_ref().is_some_and(|r| lock(&r.notes).instant);
         self.close();
+        part.pause(&inner, |p| (p.all, p.by_hand) = (false, Default::default()));
         if !part.exists() {
             return Ok(None);
         }
@@ -730,25 +724,6 @@ impl Hub {
         Ok(())
     }
 
-    fn restore(&mut self, bundle: &[u8]) -> Result<()> {
-        let inner = self.inner.upgrade().ok_or_else(|| Error::Net("n0te ist zu".into()))?;
-        let part = &inner.friends;
-        let old = self.put_aside()?;
-        private_dir(&part.dir)?;
-        let now = part.opts.clock.as_ref().map_or_else(now_ms, |c| c());
-        match Friends::restore(&part.person(), bundle, *inner.ep.id().as_bytes(), &inner.device_name(), now, Box::new(OsRandom)) {
-            Ok(f) => {
-                self.start(&inner, f);
-                self.changed = true;
-                Ok(())
-            }
-            Err(e) => {
-                self.put_back(old);
-                Err(plain(e))
-            }
-        }
-    }
-
     // --- own devices ---
 
     fn to_own(&self, e: &Node, m: &Ours) {
@@ -761,16 +736,16 @@ impl Hub {
     fn here(&self) -> Option<Ours> {
         let run = self.run.as_ref()?;
         let now = run.now();
-        Some(run.read(|f| Ours::Here { person: f.my_card().person, name: f.my_card().name.clone(), weight: weight(f, now), friends: f.friends().len() as u32 }))
+        Some(run.read(|f| Ours::Here { person: f.my_card().person, device: f.my_device(), name: f.my_card().name.clone(), weight: weight(f, now), friends: f.friends().len() as u32 }))
     }
 
     /// To every own device, when it is something new.
     fn say_here(&mut self) {
-        let Some(Ours::Here { person, name, weight, friends }) = self.here() else { return };
+        let Some(Ours::Here { person, device, name, weight, friends }) = self.here() else { return };
         let new = (person, name.clone(), weight, friends);
         if self.said.as_ref() != Some(&new) {
             self.said = Some(new);
-            let h = Ours::Here { person, name, weight, friends };
+            let h = Ours::Here { person, device, name, weight, friends };
             for e in self.own.keys() {
                 self.to_own(e, &h);
             }
@@ -783,7 +758,9 @@ impl Hub {
         if self.joining.as_ref().is_some_and(|j| j.from != from) {
             return;
         }
-        let new = NewDevice::new(*inner.ep.id().as_bytes(), &inner.device_name(), &mut OsRandom);
+        // Asked again before the answer came (paired anew, another connection): the same question,
+        // so that either answer fits.
+        let new = self.joining.take().and_then(|j| j.new).unwrap_or_else(|| NewDevice::new(*inner.ep.id().as_bytes(), &inner.device_name(), &mut OsRandom));
         let entry = new.entry(inner.friends.opts.clock.as_ref().map_or_else(now_ms, |c| c()));
         self.joining = Some(Joining { from, new: Some(new), parts: vec![] });
         self.to_own(&from, &Ours::Entry { entry });
@@ -792,8 +769,8 @@ impl Hub {
     fn from_own(&mut self, from: Node, data: &[u8]) {
         let Ok(m) = proto::decode::<Ours>(data) else { return };
         match m {
-            Ours::Here { person, name, weight, friends } => {
-                self.own.insert(from, Some(Theirs { person, name: n0te_friends::clean(&name, 64), weight, friends }));
+            Ours::Here { person, device, name, weight, friends } => {
+                self.own.insert(from, Some(Theirs { person, device, name: n0te_friends::clean(&name, 64), weight, friends }));
                 self.meet(from);
             }
             Ours::Entry { entry } => self.take_on(from, &entry),
@@ -820,6 +797,10 @@ impl Hub {
 
     /// An own device told of its profile.
     fn meet(&mut self, from: Node) {
+        if let Some(Some(t)) = self.own.get(&from) {
+            let (person, device) = (t.person, t.device);
+            self.belongs(from, &person, &device);
+        }
         let Some(Some(t)) = self.own.get(&from) else { return };
         let Some(run) = self.run.clone() else {
             // Nobody used friends here so far: the same friends as over there. (Broken ones
@@ -851,6 +832,94 @@ impl Hub {
             self.ask(from);
         }
         self.twins();
+    }
+
+    /// The device paired as `from` says which one of the profile it is. Kept if the list says the
+    /// same, and the first time only: a lost one can't pass itself off as another one later.
+    fn belongs(&mut self, from: Node, person: &PersonId, d: &DeviceId) {
+        let Some(run) = self.run.clone() else { return };
+        let (right, on) = run.read(|f| {
+            let c = f.my_card();
+            (c.person == *person && *d != f.my_device() && c.device(d).is_some_and(|x| x.endpoint == from), own_ids(f))
+        });
+        if !right {
+            return;
+        }
+        let mut n = lock(&run.notes);
+        let (id, at) = (d.to_string(), node(&from));
+        // (The same one with a new key: it was taken on again.)
+        n.through.retain(|x, e| *e != at || on.contains(x));
+        if !n.through.contains_key(&id) && !n.through.values().any(|e| *e == at) {
+            n.through.insert(id, at);
+            self.noted = true;
+        }
+    }
+
+    /// With whom sync rests: own devices that others took off the profile, until the user says
+    /// whether that is right. (The word of one that is lost and still on the list counts too, so
+    /// nothing ends by itself.) A device that is off itself rests altogether. While the own
+    /// devices disagree it stays as it is. Only what the user took off here ends at once.
+    fn rests(&mut self) {
+        let (Some(run), Some(inner)) = (self.run.clone(), self.inner.upgrade()) else { return };
+        // (While the user takes one off here: until it is noted who that was.)
+        let took = lock(&run.taking);
+        let (removed, sure, on, ends) = run.read(|f| {
+            let ends: HashSet<String> = f.my_card().devices.iter().map(|d| node(&d.endpoint)).collect();
+            (f.is_removed(), f.devices_in_question().is_empty(), own_ids(f), ends)
+        });
+        // (Who said so, for the question.)
+        let off: Vec<String> = lock(&run.notes).off.keys().cloned().collect();
+        let by: HashMap<String, String> = run.read(|f| {
+            let who = |d: &String| f.removed_by(&d.parse().ok()?).filter(|x| x.id != f.my_device()).map(|x| n0te_friends::clean(&x.name, 64));
+            off.iter().filter_map(|d| Some((d.clone(), who(d)?))).collect()
+        });
+        let paired = inner.device_names();
+        let (mut asks, mut over) = (vec![], vec![]);
+        {
+            let mut n = lock(&run.notes);
+            n.off.retain(|d, _| !on.contains(d));
+            n.taken.retain(|d| !on.contains(d));
+            inner.friends.pause(&inner, |p| {
+                p.all = removed;
+                if !removed {
+                    p.by_hand.clear();
+                }
+                p.devices.retain(|e, q| !on.contains(&q.id) && !ends.contains(e) && paired.contains_key(e));
+                if removed || !sure {
+                    return;
+                }
+                for (d, e) in std::mem::take(&mut n.off) {
+                    // (An address in the list is only claimed. Whoever is still on it is left alone.)
+                    let Some(name) = paired.get(&e).filter(|_| !ends.contains(&e)) else { continue };
+                    if !p.devices.contains_key(&e) {
+                        let by = by.get(&d).cloned().unwrap_or_default();
+                        p.devices.insert(e, PausedDevice { id: d, name: n0te_friends::clean(name, 64), by });
+                    }
+                }
+                for (e, q) in &p.devices {
+                    // Only the pairing it is known to have come through ends without a question.
+                    if n.taken.contains(&q.id) && n.through.get(&q.id) == Some(e) {
+                        over.push((q.id.clone(), e.clone()));
+                    } else if !n.asked.contains(&q.id) {
+                        asks.push(q.clone());
+                    }
+                }
+                over.iter().for_each(|(_, e)| drop(p.devices.remove(e)));
+                n.asked = p.devices.values().map(|q| q.id.clone()).collect();
+            });
+        }
+        drop(took);
+        for (d, e) in over {
+            inner.forget_device(&e);
+            run.note(|n| n.removed.iter_mut().filter(|r| r.id == d).for_each(|r| r.unpaired = true));
+            self.changed = true;
+        }
+        for q in asks {
+            n0te_platform::diag::log("friends", "sync rests with a device that was taken off the profile");
+            self.emit(News::Paused { name: q.name, by: q.by });
+            self.changed = true;
+        }
+        self.noted = true;
     }
 
     /// Two profiles with friends in both: the user has to say.
@@ -885,26 +954,21 @@ impl Hub {
         // now and never showed up with the profile only didn't get its answer.)
         let now = run.now();
         let waits = lock(&run.notes).awaited.get(&node(&from)).is_some_and(|t| now.abs_diff(*t) < n0te_friends::DAY);
-        if !waits && run.read(|f| f.my_card().has_endpoint(&from)) && self.by_hand.get(&from).is_none_or(|t| t.elapsed() > BY_HAND) {
+        if !waits && run.read(|f| f.my_card().has_endpoint(&from) || f.had_endpoint(&from)) && self.by_hand.get(&from).is_none_or(|t| t.elapsed() > BY_HAND) {
             n0te_platform::diag::log("friends", "a device that was on the profile before has to be paired anew");
             return no(self);
         }
-        let bundle = run.change(|f, now| {
-            let b = f.add_device(entry, now)?;
-            // For the device at the other end and no other.
-            let mine = f.my_card().devices.iter().max_by_key(|d| d.added).map(|d| (d.id, d.endpoint));
-            match mine {
-                Some((_, e)) if e == from => Ok(b),
-                _ if f.my_card().has_endpoint(&from) => Ok(b),
-                Some((id, _)) => {
-                    let _ = f.remove_device(&id, &[], now);
-                    Err(n0te_friends::Error::Forged)
-                }
-                None => Err(n0te_friends::Error::Unknown),
+        // (An entry for another device than the one at the other end is refused before it counts.)
+        let bundle = run.change(|f, now| f.add_device(entry, &from, now));
+        let Ok(bundle) = bundle else { return no(self) };
+        let id = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == from).map(|d| d.id.to_string()));
+        run.note(|n| {
+            n.awaited.insert(node(&from), now);
+            n.through.retain(|_, e| *e != node(&from));
+            if let Some(id) = id {
+                n.through.insert(id, node(&from));
             }
         });
-        let Ok(bundle) = bundle else { return no(self) };
-        run.note(|n| n.awaited.insert(node(&from), now));
         let of = bundle.len().div_ceil(PIECE).max(1) as u32;
         if of > PIECES {
             return no(self);
@@ -918,6 +982,9 @@ impl Hub {
 
     fn bundle(&mut self, from: Node, n: u32, of: u32, bytes: Vec<u8>) {
         let Some(j) = self.joining.as_mut().filter(|j| j.from == from) else { return };
+        if n == 0 {
+            j.parts.clear();
+        }
         if of == 0 || of > PIECES || n as usize != j.parts.len() || bytes.len() > PIECE {
             self.joining = None;
             return;
@@ -958,20 +1025,39 @@ impl Hub {
         self.changed = true;
     }
 
+    /// Lost or given away: friends are told at once, nothing is sealed to it any more. Whatever it
+    /// let in goes with it, nobody is kept because of an address; the user is told whom that hit.
     fn unpaired(&mut self, e: Node) {
         self.own.remove(&e);
         let Some(run) = self.run.clone() else { return };
         run.links.set_own(e, false);
-        let device = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == e && d.id != f.my_device()).map(|d| (d.id, f.brought_by(&d.id))));
-        if let Some((d, brought)) = device {
-            // Lost or given away: friends are told at once, nothing is sealed to it any more. What
-            // came by way of it stays if this device is paired with it too: the user sees it in the
-            // list this one was just taken off. Whatever else the lost one let in goes with it.
-            let paired: HashSet<String> = self.inner.upgrade().and_then(|i| i.state.lock().ok().map(|st| st.devices.iter().map(|d| d.id.clone()).collect())).unwrap_or_default();
-            let keep: Vec<_> = brought.iter().filter(|d| paired.contains(&node(&d.endpoint))).map(|d| d.id).collect();
-            let _ = run.change(|f, now| f.remove_device(&d, &keep, now));
-            run.note(|n| n.gone.insert(node(&e)));
+        let at = node(&e);
+        let through = lock(&run.notes).through.clone();
+        let list = |f: &Friends| f.my_card().devices.iter().filter(|d| d.id != f.my_device()).cloned().collect::<Vec<_>>();
+        let before = run.read(list);
+        // (Whoever claims its address goes as well.)
+        let it: Vec<_> = before.iter().filter(|d| d.endpoint == e || through.get(&d.id.to_string()) == Some(&at)).collect();
+        for d in &it {
+            if let Err(e) = run.change(|f, now| f.remove_device(&d.id, &[], now)) {
+                n0te_platform::diag::error("friends", format!("an unpaired device stays on the profile: {e}"));
+            }
         }
+        let left = run.read(list);
+        let off = |d: &n0te_friends::Device| left.iter().all(|x| x.id != d.id);
+        if let Some(first) = it.iter().find(|d| through.contains_key(&d.id.to_string())).or(it.first()).filter(|d| off(d)) {
+            let clean = |n: &str| n0te_friends::clean(n, 64);
+            let others: Vec<String> = before.iter().filter(|d| d.id != first.id && off(d)).map(|d| clean(&d.name)).collect();
+            if !others.is_empty() {
+                self.emit(News::WentWith { name: clean(&first.name), others: others.clone() });
+            }
+            let cloud = self.inner.upgrade().is_some_and(|i| i.cloud_linked());
+            // (Is one of the others paired with this device too, sync rests with it: `rests`.)
+            run.note(|n| {
+                n.tell_removed(Removed { id: first.id.to_string(), name: clean(&first.name), others, unpaired: true, cloud });
+            });
+            self.changed = true;
+        }
+        run.note(|n| n.gone.insert(at));
         self.twins();
     }
 
@@ -986,6 +1072,10 @@ impl Hub {
         {
             let mut n = lock(&run.notes);
             let was = std::mem::take(&mut n.mine);
+            for (d, e) in was.iter().filter(|(d, _)| gone.contains(*d)) {
+                let e = n.through.get(d).unwrap_or(e).clone();
+                n.off.insert(d.clone(), e);
+            }
             n.gone.extend(was.into_iter().filter(|(d, _)| gone.contains(d)).map(|(_, e)| e));
             for (_, e) in &devices {
                 n.gone.remove(e);
@@ -993,6 +1083,7 @@ impl Hub {
             n.mine = devices.into_iter().collect();
         }
         self.noted = true;
+        self.rests();
         let own: Vec<Node> = self.own.iter().filter(|(_, t)| t.is_some()).map(|(e, _)| *e).collect();
         for e in own {
             self.meet(e);
@@ -1038,7 +1129,6 @@ impl Hub {
             if shows { self.show(true) } else { run.links.close_all(b"again") }
         }
         self.say_here();
-        self.plan_save();
     }
 
     /// Everybody is tried again soon: another network, or the app is in front again.

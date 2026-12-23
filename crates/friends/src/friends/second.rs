@@ -355,7 +355,7 @@ fn r10_a_member_cannot_make_the_founder_renew_without_pause() {
             let old = m.my_card().devices.iter().map(|d| d.id).find(|d| *d != m.device()).unwrap();
             m.remove_device(&old, &[], now).unwrap();
         }
-        m.add_device(&new.entry(now), now).unwrap();
+        m.add_device(&new.entry(now), &new.endpoint, now).unwrap();
         round(&mut m, &mut a, now);
         now += 1000;
     }
@@ -416,6 +416,58 @@ fn r09_only_so_many_places_for_each_friend() {
     assert_eq!(lies(&mut a), LIES);
     // What isn't taken isn't confirmed.
     assert_eq!(b.out.values().filter(|i| i.kind == LIES_AT).count(), LIES);
+}
+
+/// A phone that joined after the tablet was taken off knows where that one was reached.
+#[test]
+fn a_new_device_knows_where_a_lost_one_was() {
+    let r = Root::new("had-endpoint");
+    let mut now = T;
+    let mut laptop = r.person(1, "Lea");
+    let mut tablet = r.device(&mut laptop, 2, now);
+    let (at, own) = (tablet.id.endpoint, laptop.id.endpoint);
+    talk(&mut laptop, &mut tablet, &mut now, 2);
+    assert!(!laptop.had_endpoint(&at) && !laptop.had_endpoint(&[7; 32]));
+    laptop.remove_device(&tablet.device(), &[], now).unwrap();
+    let phone = r.device(&mut laptop, 3, now);
+    drop(phone);
+    for f in [&laptop, &r.open(3, 5)] {
+        assert!(f.had_endpoint(&at) && !f.had_endpoint(&own) && !f.had_endpoint(&[3; 32]));
+    }
+}
+
+/// "Handy hat Laptop entfernt. Stimmt das?" "Nein": the laptop is back, though nothing was unclear.
+#[test]
+fn who_took_it_off_and_no_it_was_not_me() {
+    let r = Root::new("removed-by");
+    let mut now = T;
+    let mut tablet = r.person(1, "Lea");
+    let mut phone = r.device(&mut tablet, 2, now);
+    let mut laptop = r.device(&mut tablet, 3, now);
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    let (t, p, l) = (tablet.device(), phone.device(), laptop.device());
+    assert!(tablet.removed_by(&l).is_none());
+    phone.remove_device(&l, &[], now).unwrap();
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    for f in [&tablet, &phone] {
+        assert!(f.my_card().device(&l).is_none() && f.devices_in_question().is_empty());
+        assert_eq!(f.removed_by(&l).unwrap().id, p);
+        assert!(f.removed_by(&t).is_none());
+    }
+    tablet.settle_devices(&[t, p, l], now).unwrap();
+    assert!(tablet.my_card().device(&l).is_some() && tablet.my_card().device(&p).is_some() && tablet.removed_by(&l).is_none());
+    // The phone said something else, so it is asked too; the laptop as well, if it had heard.
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    assert!(!phone.devices_in_question().is_empty());
+    phone.settle_devices(&[t, p, l], now).unwrap();
+    for _ in 0..2 {
+        talk(&mut tablet, &mut phone, &mut now, 2);
+        talk(&mut tablet, &mut laptop, &mut now, 2);
+        talk(&mut phone, &mut laptop, &mut now, 2);
+    }
+    for f in [&tablet, &phone, &laptop] {
+        assert_eq!((f.my_card().devices.len(), f.devices_in_question().len(), f.is_removed()), (3, 0, false));
+    }
 }
 
 /// M5 once more: a laptop that came by the phone, and the tablet hasn't heard of it when the phone is

@@ -65,7 +65,8 @@
 //! Every struct is written with its length ([`codec`]), so letters and files may get new fields at
 //! the end: a later n0te gives missing ones their default, today's skips what it doesn't know. A
 //! file says which version is needed to read it; one from a too new n0te is left alone and said
-//! ([`Error::Newer`]).
+//! ([`Error::Newer`]). The same goes for the vault ([`Friends::check_vault`]), for lists of devices,
+//! and for what lies in Drive or at a relay, which are the parcels.
 
 pub mod chat;
 mod codec;
@@ -107,8 +108,13 @@ pub enum Error {
     Forged,
     #[error("nicht für dieses Gerät")]
     NotForUs,
+    /// A newer n0te wrote this. Nothing was changed: update, and never offer to begin anew.
     #[error("braucht ein neueres n0te")]
     Newer,
+    /// Only test versions before the first release with friends wrote this. Nothing was changed.
+    /// (Older formats since then are read.)
+    #[error("von einer alten Testversion")]
+    TooOld,
     #[error("zu groß")]
     TooBig,
     #[error("zu viele")]
@@ -134,6 +140,7 @@ pub enum Error {
     Twice,
     #[error("die Datei hat sich geändert")]
     Changed,
+    /// Really damaged, both copies of it.
     #[error("der Freunde-Schlüssel dieses Geräts ist beschädigt")]
     KeyDamaged,
     #[error("Freunde sind schon in einem anderen n0te offen")]
