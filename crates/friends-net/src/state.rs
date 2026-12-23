@@ -63,7 +63,7 @@ pub(crate) struct Fetch {
 }
 
 /// What waits at most, for everybody together.
-const FETCHES: usize = 40 * n0te_friends::friends::LIES;
+const FETCHES: usize = 40 * n0te_friends::LIES;
 
 /// Notes one more. With no room left it takes the place of the latest of whoever has the most
 /// waiting: one friend alone can't push out what the others sent.
