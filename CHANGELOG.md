@@ -6,6 +6,70 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [1.0.0-alpha.1] - 2026-12-23
+
+A preview of n0te 1.0: your own bars, designs for the whole app, new settings, and your devices
+working together. It is a pre-release and may have faults, so make a backup before you try it.
+n0te offers pre-releases only to people who turn on "Vorabversionen anbieten" (Einstellungen ›
+Über n0te); coming from 0.53.0, which has no such switch, you install this one by hand.
+
+### Friends
+
+- "Freunde" in the library: add someone by QR code or link and compare four words. No account and
+  no n0te server; until you start, nothing goes out.
+- Write to each other with text or handwriting, send pages, cuttings, files, a pen, a bar or a
+  design, stick notes onto pages (never part of the PDF) and share a notebook with a tap.
+- Groups of up to eight, each with a "Lerngruppe": who is on which page, a shared timer and tasks.
+- Messages are encrypted and arrive even if you are never online at the same time: directly,
+  through free relays, your own Google Drive or a mutual friend. Each message says where it is;
+  you choose what each friend sees and may do, and can block or remove them.
+- Limits: on an iPad messages arrive only while n0te is open; on the laptop you are notified only
+  while its window is open; Android looks about every 15 minutes (less often in deep sleep) unless
+  "Sofort" is on. Relays can't read messages but see your internet address and when something
+  comes. There is no copy in the cloud: if all your own devices are lost, you have to add your
+  friends anew.
+
+### Added
+
+- Your own bars: several of them, at the top, bottom, sides or floating, with drawers ("Fach"),
+  sequences of steps ("Ablauf") and "Regeln" that switch bars by folder, while presenting, in
+  split screen or while typing. Two and three fingers and the pen's double tap do what you choose;
+  the bar can be mirrored for left-handed people and shared as a file.
+- Designs change the whole app: shapes, icons, typefaces, words, backdrop, motion and sounds.
+  Seven worlds (Skizzenbuch, Werkbank, Morgenzeitung, Arcade, Aquarell, Terminal, Glas), a
+  "Werkstatt" for your own, a design per folder, another one at night, and "Lesbarkeit zuerst".
+- Your devices work together: "Weitermachen" opens where another one was, what you copy can be
+  pasted on all of them, one can be the other's pen or follow it, and you choose what is the same
+  everywhere.
+- Holding a finger on the page opens big tiles, a bar or a ring — your choice, with the tiles you
+  want in your order.
+- "Vorabversionen anbieten" for the updates, off unless you turn it on.
+
+### Changed
+
+- Settings are rebuilt: a start page with "Oft gebraucht" and "Zuletzt geändert" (each change can
+  be undone), a search that knows other words for things, an explanation beside each setting, a
+  picture of what your pen is doing and a page for your devices.
+- A new notebook lies on a desk: title on the label, cover in any colour, and on its first page you
+  drag the squares and the format.
+- "Seiten teilen" is a map of the notebook: tap or frame pages, side pages, boards and groups and
+  see the order in the PDF.
+- "Verschieben", "Tags" and "Cover" are small menus, also for several notebooks; dragging works
+  onto folder tiles and the path above, with "Rückgängig" afterwards.
+- The guest, invitation, joining, colour and pen menus are small menus too, like the rest.
+- Leaving a presentation returns to the page and zoom you came from.
+
+### Fixed
+
+- Windows: web pages could stop reacting altogether after a lot of input, show an old or half-drawn
+  picture, or lose the keyboard; live pictures (browser, videos, webcam) flickered.
+- Windows: n0te could close by itself while reading handwriting, or crash while ending; on PCs
+  without a graphics card it now draws without Windows' software graphics, which crashed now and
+  then.
+- A page that couldn't be saved on a receiving device is asked for again.
+- Android: no screen-high bar while presenting, and "Strecken" stays after turning a slide.
+- Windows: syncing through a folder shows the free space; videos added at once keep their order.
+
 ## [0.53.0] - 2026-12-17
 
 A new "Daneben öffnen" window for the split screen, and every menu of the notebook and the

@@ -11,6 +11,19 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("1.0.0-alpha.1", "23. Dez. 2026", "Vorschau auf 1.0: deine Leisten, Designs und Geräte", listOf(
+            "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut. Weitere Vorabversionen kommen nur mit „Vorabversionen anbieten“ (Einstellungen › Über n0te)",
+            "Freunde (in der Bibliothek): per QR-Code oder Link, Chat mit Text und Handschrift, Seiten, Dateien, Zettel, Notizbücher teilen, Gruppen mit Lerngruppe; verschlüsselt und ohne Konto. Am iPad kommen Nachrichten nur, solange n0te offen ist, am Laptop meldet n0te sie nur bei offenem Fenster, und sind alle eigenen Geräte weg, fügst du Freunde neu hinzu (keine Kopie in der Cloud)",
+            "Eigene Leisten: mehrere, oben, unten, seitlich oder frei schwebend, mit Fächern, Abläufen und Regeln; Gesten mit zwei und drei Fingern und dem Stift zum Aussuchen; für Linkshänder spiegelbar",
+            "Designs für die ganze App: sieben Welten von Skizzenbuch bis Glas, eine Werkstatt für eigene, je Ordner oder Tag und Nacht, dazu „Lesbarkeit zuerst“",
+            "Deine Geräte arbeiten zusammen: „Weitermachen“, Kopiertes auf allen Geräten einfügen, ein Gerät als Stift für das andere, und du wählst, was überall gleich ist",
+            "Einstellungen neu: Startseite mit „Oft gebraucht“ und „Zuletzt geändert“ (jede Änderung rückgängig), Suche, Erklärung neben jeder Einstellung, Stift-Anzeige und Geräteseite",
+            "Finger halten: Karte, Leiste oder Ring, mit deinen Kacheln in deiner Reihenfolge",
+            "Neues Notizbuch liegt auf dem Schreibtisch; Cover in jeder Farbe. „Seiten teilen“ ist eine Landkarte des Notizbuchs",
+            "Verschieben, Tags, Cover, Gäste, Einladen, Farbe und Stift sind kleine Menüs; Ziehen geht auch auf Ordner-Kacheln und den Pfad",
+            "Präsentieren beenden führt zurück zu Seite und Zoom von vorher; behoben: auf Android kein bildschirmhoher Balken mehr, „Strecken“ bleibt nach dem Blättern",
+            "Behoben unter Windows: Webseiten, die nicht mehr reagierten, veraltete oder flackernde Bilder, Abstürze beim Lesen der Handschrift und beim Beenden",
+        )),
         Entry("0.53.0", "17. Dez. 2026", "Daneben öffnen und ruhige Menüs", listOf(
             "⧉ „Daneben öffnen“ ist ein Fenster in der Mitte: oben Links/Rechts (bei zwei offenen: welches ersetzt wird), Reiter Notizbücher (Zuletzt, Angeheftet, Alle, deine Ordner, Geteilt mit mir, mit Covern und einer Suche durch alles), Seiten von hier und Webseite. Ein Tipp öffnet",
             "Alle Menüs sind klein und am Knopf: eine Breite, kurze Zeilen ohne Erklärtexte, Seltenes in kleineren Menüs an Ort und Stelle, Schalter statt AN/AUS, höchstens gut halb so hoch wie der Bildschirm",
