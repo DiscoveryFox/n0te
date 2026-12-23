@@ -720,7 +720,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
     list = list.push(container(row![container(theme::caption(tr("Ordner"))).width(Length::Fill), plus].align_y(Alignment::Center)).padding(Padding { top: 16.0, right: 0.0, bottom: 2.0, left: 10.0 }));
     let rows = folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
     if rows.is_empty() {
-        list = list.push(container(text(tr("Noch keine. Über + anlegen, dann Notizbücher hineinziehen.")).size(12).color(muted)).padding(Padding { top: 2.0, right: 8.0, bottom: 0.0, left: 10.0 }));
+        list = list.push(container(crate::rows::words(tr("Noch keine. Über + anlegen, dann Notizbücher hineinziehen."), 12.0).color(muted)).padding(Padding { top: 2.0, right: 8.0, bottom: 0.0, left: 10.0 }));
     }
     for r in visible(&rows, &s.folded) {
         let on = picked(&Pick::Folder(r.path.clone()));
