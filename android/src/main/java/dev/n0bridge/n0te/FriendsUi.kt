@@ -410,7 +410,8 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
     Column(Modifier.fillMaxSize()) {
         PageHead(Ui.word("friends", "Freunde"), if (LocalFriendsClose.current != null) null else ({ if (chosen != null) nav.open(FriendsPage.Home); nav.back() })) {
             Box {
-                RoundBtn(Glyph.PLUS, "Hinzufügen", accent = true) { menu = true }
+                // While they can't be read here nobody can be added either.
+                if (!FriendsLogic.unread(o)) RoundBtn(Glyph.PLUS, "Hinzufügen", accent = true) { menu = true }
                 if (menu) UnderMenu({ menu = false }) {
                     MenuRow(Glyph.PERSON, "Freund hinzufügen") { menu = false; nav.open(FriendsPage.Add) }
                     MenuRow(Glyph.PEOPLE, "Neue Gruppe", enabled = o.friends.any { !it.blocked }) { menu = false; nav.open(FriendsPage.NewGroup) }
@@ -450,7 +451,7 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
             val rows = FriendsLogic.rows(o, Friends.typists, now, Friends.words)
             if (rows.isNotEmpty()) Caption("Gespräche", Modifier.padding(start = 8.dp, top = 6.dp))
             Column { rows.forEach { r -> TalkRow(r, on = chosen == FriendsPage.Talk(r.chat)) { nav.open(FriendsPage.Talk(r.chat)) } } }
-            if (FriendsLogic.empty(o)) Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (FriendsLogic.nobody(o)) Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 GlyphIcon(Glyph.PEOPLE, Ui.Muted, 44.dp)
                 Plain("Noch niemand hier", muted = true)
                 Btn("Freund hinzufügen", BtnKind.PRIMARY) { nav.open(FriendsPage.Add) }
