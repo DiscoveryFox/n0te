@@ -22,8 +22,8 @@
 //!    Such a chain holds if every removal that takes off somebody in it also names the next one, as
 //!    gone or as staying ([`Net::trace`]). So with a device goes everybody who is there only
 //!    through it, over any number of steps, also those that the one who signs has never heard of.
-//!    The person is asked about devices that would go like this ([`Me::brought`]); without an
-//!    answer they go.
+//!    The person is asked about devices that would go like this, and about those that only the one
+//!    who goes had taken off ([`Me::brought`]); without an answer they go, or stay off.
 //! 4. **A removal ends every vault key** but those it names and those that were made knowing of
 //!    it: whoever holds a device can have read the vault. The next vault gets a new key. Who came by
 //!    a key that ended needs to be named, as in rule 3; and only who can be traced back themselves
@@ -31,10 +31,12 @@
 //! 5. **Every removal counts**, also one by a device that is off itself. So two devices that take
 //!    each other off are both off, and only who stays by both belongs to the person.
 //! 6. **Conflict.** Removals whose signers take each other off (also in a ring) leave it open who
-//!    is right, and so does one that says of another one that it was not the person ([`Word::Off`],
-//!    `against`). That is always said ([`Trust::odd`]). It ends when a device that all of them leave on
-//!    the list takes off all the others, or when the person decides: friends compare the four words
-//!    again, and the person says on their own device which ones are theirs ([`Me::settle`]).
+//!    is right. So does a removal by a device that is off itself, if it takes off somebody who
+//!    would be on the list else; and one that says of another one that it was not the person
+//!    ([`Word::Off`], `against`). That is always said ([`Trust::odd`]). It ends when a device that
+//!    all of them leave on the list takes off all the others, or when the person decides: friends
+//!    compare the four words again, and the person says on their own device which ones are theirs
+//!    ([`Me::settle`]).
 //! 7. **Too late.** A device that was on the list here and was taken off can object for
 //!    [`OBJECT_DAYS`] days after that was heard of here, and so can those that came by it. Later
 //!    removals from there, and those of anybody else who is off, are refused (and that is said once). Where the person
@@ -355,6 +357,10 @@ impl Net {
         let (on, ended) = self.trace(against);
         self.known.keys().filter(|d| !on.contains_key(d) || ended.contains(d)).copied().collect()
     }
+    /// The first device and everybody whom somebody put on the list as a device.
+    fn put(&self) -> Ids {
+        self.known.iter().filter(|k| *k.1 == 0).map(|k| *k.0).chain(self.devices.iter().map(|e| e.1)).collect()
+    }
     /// `keys`: it ends vault keys too (rule 4).
     fn removal(&self, s: &Step, keys: bool) -> Option<Removal> {
         let Word::Off { off, stay, .. } = s.word() else { return None };
@@ -424,7 +430,7 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     count.extend(out.iter().map(|b| Removal { off: b.off.clone(), stay: b.stay.clone(), ends: None }));
     let (from, gone) = (net.trace(&count).0, net.gone(&count));
     // Conflicts: take away every removal whose signer nobody left takes off; what remains is a ring.
-    // (Who is taken off by somebody who is on the list has no say: that settled it.)
+    // (Who is taken off by somebody who is on the list doesn't contradict them: that settled it.)
     let mut ring: BTreeMap<DeviceId, Ids> = BTreeMap::new();
     off.values().for_each(|(by, o)| ring.entry(*by).or_default().extend(o.iter().copied()));
     let settled: Ids = off.values().filter(|(by, _)| !gone.contains(by)).flat_map(|o| &o.1).copied().collect();
@@ -439,6 +445,18 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     }
     let mut clash: Ids = ring.iter().flat_map(|(by, o)| o.iter().chain([by])).copied().collect();
     let denied: BTreeSet<StepId> = all.iter().filter(|s| off.contains_key(&s.id()) && !gone.contains(&s.by())).flat_map(|s| s.against()).copied().collect();
+    // And who is off only by the word of somebody who is off themselves, and would be on the list
+    // else: nobody who belongs to the person says so.
+    let theirs = count.into_iter().zip(left.iter().map(|s| gone.contains(&s.by())).chain(std::iter::repeat(false))).filter(|x| !x.1).map(|x| x.0).collect::<Vec<Removal>>();
+    let without = net.gone(&theirs);
+    let who: Ids = net.put().into_iter().filter(|d| gone.contains(d) && !without.contains(d)).collect();
+    if !who.is_empty() {
+        // (Those who said so; also if it only follows from several of them together.)
+        let said: Vec<&(DeviceId, Ids)> = off.values().filter(|(by, _)| gone.contains(by)).collect();
+        let named: Vec<DeviceId> = said.iter().filter(|x| !x.1.is_disjoint(&who)).map(|x| x.0).collect();
+        clash.extend(if named.is_empty() { said.iter().map(|x| x.0).collect() } else { named });
+        clash.extend(who);
+    }
     clash.extend(off.iter().filter(|(id, _)| denied.contains(*id)).flat_map(|(_, (by, o))| o.iter().chain([by])).copied());
 
     let mut devices: BTreeMap<DeviceId, (StepId, &Entry)> = BTreeMap::new();
@@ -460,7 +478,7 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     let mut recovery: Vec<DeviceId> = net.keys.keys().map(|k| &k.1).filter(on).copied().collect::<Ids>().into_iter().collect();
     recovery.sort_by_key(|k| (net.known[k], *k));
     recovery.truncate(MAX_KEYS);
-    let face = faces.into_iter().max_by_key(|(on, n, _)| (*on, *n)).ok_or(Error::Unreadable)?.2;
+    let (said, _, face) = faces.into_iter().max_by_key(|(on, n, _)| (*on, *n)).ok_or(Error::Unreadable)?;
     let Word::Face { name, colour, counter, hints, .. } = face.word() else { unreachable!("a face") };
     let card = Card {
         person,
@@ -470,7 +488,8 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
         gone: gone.iter().chain(&named).filter(|d| list.iter().all(|x| x.id != **d) && !recovery.contains(d)).copied().collect::<Ids>().into_iter().collect(),
         devices: list,
         recovery: recovery.iter().map(|k| k.0).collect(),
-        hints: hints.iter().filter(|h| !h.is_empty() && h.chars().all(|c| !c.is_control() && !c.is_whitespace())).cloned().collect(),
+        // (A name is needed, also one by somebody who is off. Where to deliver isn't: never there.)
+        hints: hints.iter().filter(|h| said && !h.is_empty() && h.chars().all(|c| !c.is_control() && !c.is_whitespace())).cloned().collect(),
     };
     Ok(View { card, off, gone, from, odd: !clash.is_empty(), clash, face: face.id() })
 }
@@ -499,7 +518,7 @@ fn needed(v: &View, steps: &[Step], all: bool, me: Option<DeviceId>) -> Vec<Step
     // in question.
     let mut taken: Vec<DeviceId> = v.clash.iter().filter(|d| net.known.contains_key(d)).copied().collect();
     taken.sort_by_key(|d| net.known[d]);
-    taken.truncate(if all { 2 * MAX_DEVICES } else { 0 });
+    taken.truncate(2 * MAX_DEVICES);
     for s in kept.iter().filter(|s| s.is_off()) {
         let (Word::Off { off, .. }, set) = (s.word(), net.removed(s)) else { continue };
         taken.extend(off.iter().filter(|d| net.known.contains_key(d) && net.brought.iter().any(|(b, c)| !set.contains(b) && c.contains(d))));
@@ -515,15 +534,31 @@ fn needed(v: &View, steps: &[Step], all: bool, me: Option<DeviceId>) -> Vec<Step
         }
         let short = |s: &Step| net.known.get(&s.by()).filter(|n| **n < net.known[&d]).map(|n| (*n, s.id()));
         let adds: Vec<&Step> = steps.iter().filter(|s| s.root.is_empty() && s.adds() == Some(d) && net.known.contains_key(&s.by()) && s.by() != d).collect();
-        let first = match v.from.get(&d) {
+        let first: Option<&&Step> = match v.from.get(&d) {
             Some(b) => adds.iter().filter(|s| s.by() == *b && !s.is_key()).min_by_key(|s| s.id()),
             None => adds.iter().filter(|s| short(s).is_some()).min_by_key(|s| short(s)),
         };
-        // (Every word about a vault key: they know of different removals.)
-        let keys = adds.iter().filter(|s| s.is_key() && v.from.get(&d) == Some(&s.by()));
+        // About a vault key everybody's word counts who can be traced back: they know of different
+        // removals, and what one of them knew is enough. (Of each only what no other word of theirs
+        // says too; and if somebody made very many, those by who is on the list.)
+        let knew = |s: &Step| if let Word::Key { seen, .. } = s.word() { seen.iter().filter(|r| v.off.contains_key(*r)).copied().collect::<BTreeSet<StepId>>() } else { BTreeSet::new() };
+        let mut keys: Vec<(BTreeSet<StepId>, &Step)> = adds.iter().filter(|s| s.is_key() && v.from.contains_key(&s.by())).map(|s| (knew(s), *s)).collect();
+        keys.sort_by_key(|(k, s)| (v.from.get(&d) != Some(&s.by()), v.gone.contains(&s.by()), std::cmp::Reverse(k.len()), s.id()));
+        let mut said: Vec<(BTreeSet<StepId>, &Step)> = vec![];
+        for (k, s) in keys {
+            if !said.iter().any(|(o, x)| x.by == s.by && k.is_subset(o)) {
+                said.push((k, s));
+            }
+        }
+        // (By whoever it is traced through one is enough, if others are there.)
+        said.sort_by_key(|(k, s)| (v.gone.contains(&s.by()), std::cmp::Reverse(k.len()), s.id()));
+        let through = said.iter().map(|x| x.1).find(|s| v.from.get(&d) == Some(&s.by()));
+        let keys = through.into_iter().chain(said.iter().map(|x| x.1).take(MAX_KEYS));
+        // (Somebody called a vault key a device as well: then it doesn't end like one.)
+        let both = adds.iter().filter(|s| !s.is_key() && v.from.contains_key(&s.by()) && adds.iter().any(|s| s.is_key())).copied().take(MAX_DEVICES);
         let once = |s: &Step| s.is_key() || !adds.iter().any(|o| o.by == s.by && !o.is_key() && o.id() < s.id());
         let others = adds.iter().filter(|s| all && !v.gone.contains(&d) && !v.gone.contains(&s.by()) && once(s)).take(MAX_DEVICES + MAX_KEYS);
-        let add: Vec<&Step> = first.into_iter().chain(keys).chain(others).copied().collect();
+        let add: Vec<&Step> = first.into_iter().chain(others).copied().chain(keys).chain(both).collect();
         next.extend(add.iter().map(|s| s.by()));
         kept.extend(add);
     }
@@ -1052,7 +1087,8 @@ impl Me {
     }
 
     /// Devices that go with `d` unless the person says that they have them: those that came onto
-    /// the list through it, or that are still on it only by its word.
+    /// the list through it, or that are still on it only by its word; and those that are off only
+    /// because it said so.
     pub(crate) fn brought(&self, d: &DeviceId, me: &DeviceId) -> Vec<Device> {
         let (net, v) = (Net::new(&self.cards().steps), self.list.view());
         let off: Ids = v.gone.iter().copied().chain([*d]).collect();
@@ -1069,7 +1105,21 @@ impl Me {
                 next.extend(kept.filter_map(|s| net.removal(s, false)).flat_map(|r| r.stay));
             }
         }
-        v.card.devices.iter().filter(|x| x.id != *d && !sure.contains(&x.id)).cloned().collect()
+        let mut ask: Vec<Device> = v.card.devices.iter().filter(|x| x.id != *d && !sure.contains(&x.id)).cloned().collect();
+        // And whom only it took off, or one that goes with it, or somebody with a vault key, or who is
+        // off already: that may not have been the person.
+        let stays = |x: &DeviceId| x != d && v.card.device(x).is_some() && ask.iter().all(|a| a.id != *x);
+        let others: Vec<Removal> = self.cards().steps.iter().filter(|s| v.off.contains_key(&s.id()) && stays(&s.by())).filter_map(|s| net.removal(s, true)).collect();
+        let off = net.gone(&others);
+        let mut more: Vec<DeviceId> = net.put().into_iter().filter(|x| x != d && v.gone.contains(x) && !off.contains(x)).collect();
+        // Those that didn't come by `d` first: of its own ones it may have put very many on the list
+        // and taken them off again. (Only so many fit.)
+        let without: Vec<Removal> = others.into_iter().chain([Removal { off: Ids::from([*d]), stay: Ids::new(), ends: None }]).collect();
+        let by_it = net.gone(&without);
+        let mut more: Vec<(bool, Device)> = more.drain(..).filter_map(|x| Some((by_it.contains(&x), self.cards().entry(&x)?))).collect();
+        more.sort_by_key(|(by, x)| (*by, net.known[&x.id], x.added, x.id));
+        ask.extend(more.into_iter().map(|x| x.1).take(MAX_DEVICES));
+        ask
     }
 
     /// Takes `off` off the list; `keep`: devices that would go with it but don't. `keys`: vault
@@ -1077,6 +1127,11 @@ impl Me {
     pub(crate) fn take_off(&mut self, by: &Secret, off: &DeviceId, keep: &[DeviceId], keys: &[[u8; 32]]) -> Result<()> {
         let me = DeviceId(sign_public(by));
         let ask: Ids = self.brought(off, &me).iter().map(|d| d.id).collect();
+        // One that `off` had taken off is theirs all the same: that removal was not the person.
+        if keep.iter().any(|d| ask.contains(d) && self.card().device(d).is_none()) {
+            let mine: Vec<DeviceId> = self.card().devices.iter().map(|d| d.id).filter(|d| d != off && !ask.contains(d)).chain(ask.iter().filter(|d| keep.contains(d)).copied()).collect();
+            return self.settle(by, &mine, &[]);
+        }
         let stay: Ids = self.card().devices.iter().map(|d| d.id).filter(|d| d != off && (!ask.contains(d) || keep.contains(d))).chain(keys.iter().map(|k| DeviceId(*k))).collect();
         self.only(by, Some(*off), stay, vec![])
     }
@@ -1177,6 +1232,28 @@ pub(crate) fn pair(a: &PersonId, b: &PersonId) -> [u8; 32] {
 }
 
 #[cfg(test)]
+impl Trust {
+    /// All of it in short, for looking at.
+    pub(crate) fn tell(&self) -> String {
+        let n = |b: &[u8]| hex(b)[..4].to_string();
+        let ns = |v: &[DeviceId]| v.iter().map(|d| n(&d.0)).collect::<Vec<_>>().join(",");
+        let ids = |v: &[StepId]| v.iter().map(|d| n(d)).collect::<Vec<_>>().join(",");
+        let steps = self.cards.steps.iter().map(|s| {
+            let word = match s.word() {
+                Word::Device(e) => format!("device {}{}", n(&e.device.id.0), if s.root.is_empty() { "" } else { " first" }),
+                Word::Key { key, seen } => format!("key {} seen {}", n(key), ids(seen)),
+                Word::Off { off, stay, against } => format!("off {} stay {} against {}", ns(off), ns(stay), ids(against)),
+                Word::Face { name, counter, seen, .. } => format!("face {name:?} {counter} seen {}", ids(seen)),
+            };
+            format!("\n      {} by {}: {word}", n(&s.id()), n(&s.by))
+        });
+        let since = self.since.iter().map(|(d, t)| format!("{}@{t}", n(&d.0))).collect::<Vec<_>>().join(",");
+        let some = |v: &BTreeSet<StepId>| ids(&v.iter().copied().collect::<Vec<_>>());
+        format!("on {} odd {} since {since} refused {} late {} told {}{}", ns(&self.card().devices.iter().map(|d| d.id).collect::<Vec<_>>()), self.odd(), some(&self.refused), some(&self.late), ns(&self.told.iter().copied().collect::<Vec<_>>()), steps.collect::<String>())
+    }
+}
+
+#[cfg(test)]
 impl Me {
     /// What a changed client does: signs anything, whoever is off.
     pub(crate) fn forge(&mut self, by: &Secret, word: Word) {
@@ -1209,6 +1286,11 @@ impl Me {
         steps.retain(|s| s.root.is_empty());
         steps.push(Step::make(&p, Word::Device(e.clone()), by, Some(&self.secret)));
         self.list = Trust::new(Cards { person: p, steps, now: None }.looked(&[]).unwrap());
+    }
+    /// Both the right first step and this one: never read again.
+    pub(crate) fn two_roots(&mut self, by: &Secret, e: &Entry) {
+        let step = Step::make(&self.cards().person, Word::Device(e.clone()), by, Some(&self.secret));
+        self.list.cards.steps.push(step);
     }
     pub(crate) fn known(&self) -> Vec<DeviceId> {
         Net::new(&self.cards().steps).known.into_keys().collect()
@@ -1358,7 +1440,8 @@ mod tests {
         assert!(ask(&tablet, &laptop).is_empty());
         let mut laptop = laptop;
         laptop.hear(&tablet.cards(), T);
-        assert_eq!(ask(&laptop, &tablet), set(&[&pc]));
+        // (The phone too: only the tablet says that it is off.)
+        assert_eq!(ask(&laptop, &tablet), set(&[&pc, &phone]));
         laptop.off(&tablet, &[pc.id()]);
         assert_eq!(laptop.ids(), set(&[&laptop, &pc]));
         // And off is for good.
@@ -1732,9 +1815,16 @@ mod tests {
                 let by_owner = t.view().off.values().any(|(by, off)| honest.contains(by) && off.contains(&lost.id()));
                 assert!(!by_owner || ours(t.card()), "{seed} {n}: {:?}", t.card());
                 assert!(!by_owner || t.card().recovery.iter().all(|k| !f.keys.iter().any(|x| sign_public(x) == *k)), "{seed} {n}");
+                // And nobody who belongs to them is missing without a word.
+                assert!(!by_owner || t.odd() || honest.iter().all(|d| !t.cards.names(d) || t.card().device(d).is_some()), "{seed} {n} {}", t.tell());
                 assert!(t.cards.steps.len() <= 2 * FULL);
                 let again: Trust = dec::<Trust>(&enc(t)).unwrap().read().unwrap();
                 assert!(again == *t, "{seed}: read back");
+                // What goes into a code, and to friends, says the same.
+                if t.out.is_empty() {
+                    let c = Cards::meet(dec(&enc(&t.cards.short())).unwrap()).unwrap();
+                    assert_eq!((ids(c.card()), c.view().odd), (ids(t.card()), t.odd()), "{seed} {n}: short {}\n{}", Trust::new(t.cards.short()).tell(), t.tell());
+                }
             }
         }
         // The own devices meet: they agree, or say that they don't.
@@ -1807,11 +1897,12 @@ mod tests {
     /// More of them: N0TE_STORMS=5000. One again: N0TE_STORM=17.
     #[test]
     fn a_lost_device_does_anything_it_can() {
+        many(200, finder);
+    }
+    /// All of `least` seeds and more.
+    fn many(least: u64, f: fn(u64)) {
         let var = |n| std::env::var(n).ok().and_then(|n| n.parse::<u64>().ok());
-        let seeds = var("N0TE_STORM").map_or(0..200.max(20 * var("N0TE_STORMS").unwrap_or(0)), |n| n..n + 1);
-        for seed in seeds {
-            finder(seed);
-        }
+        crate::testing::each(var("N0TE_STORM").map_or(0..least.max(20 * var("N0TE_STORMS").unwrap_or(0)), |n| n..n + 1), f);
     }
 
     /// Someone who came by two lost devices, each taken off by somebody who doesn't know of the other.

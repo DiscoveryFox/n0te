@@ -167,3 +167,118 @@ fn u06_a_wrong_answer() {
     for _ in 0..3 { meet(&mut b, &mut b2, &mut now); }
     println!("then: tablet {} q {} | laptop {} q {} out {}", b.my_card().devices.len(), q(&b), b2.my_card().devices.len(), q(&b2), b2.removed_here);
 }
+
+/// Whatever makes a part unreadable, also a later n0te with stricter rules: only that part is
+/// missing. (Here: a friend, a group and somebody who is becoming a friend, each with a list that
+/// has two first steps, in both copies.)
+#[test]
+fn one_part_that_cannot_be_read_costs_only_itself() {
+    let r = Root::new("one-part");
+    let mut now = T;
+    let (mut a, mut b, mut m) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Max"));
+    befriend(&mut a, &mut b, &mut now);
+    befriend(&mut a, &mut m, &mut now);
+    let g = a.create_group("G", &[b.me(), m.me()], now).unwrap();
+    let g2 = a.create_group("G2", &[b.me()], now).unwrap();
+    let k = r.person(4, "Kim");
+    let code = Code::parse(&{ let mut k = k; k.make_code(now).unwrap() }).unwrap();
+    let kim = a.add_friend(&code, now).unwrap();
+    let mut two = m.id.me.clone();
+    two.two_roots(&m.id.keys.sign.clone(), &m.id.keys.entry([3; 32], "Handy", now));
+    let bad = two.cards().clone();
+    let (lea, max, tablet) = (b.me(), m.me(), a.device());
+    // What n0te itself would never write.
+    let write = |a: &Friends, name: &str, b: Vec<u8>| ["bin", "copy"].iter().for_each(|end| a.store.put_bytes(&format!("{name}.{end}"), &b).unwrap());
+    let mut f = a.friends[&max].clone();
+    f.trust = two.list.clone();
+    assert!(a.store.keep(&format!("friends/{max}.bin"), &f).is_err());
+    write(&a, &format!("friends/{max}"), enc(&f));
+    let mut x = a.groups[&g].clone();
+    x.state.members.iter_mut().for_each(|m| m.cards = bad.clone());
+    write(&a, &format!("groups/{g}"), enc(&x));
+    let mut p = a.pending.remove(&kim).unwrap();
+    p.cards = bad.clone();
+    write(&a, &format!("pending/{kim}"), enc(&p));
+    a.id.split.insert(m.device(), (vec![], bad));
+    write(&a, "me", enc(&a.id));
+    drop(a);
+    let mut a = r.open(1, 77);
+    assert_eq!((a.device(), a.friends(), a.id.split.len(), a.pending.len()), (tablet, vec![lea], 0, 0));
+    assert_eq!(a.groups.keys().copied().collect::<Vec<_>>(), [g2]);
+    assert!(a.events().iter().filter(|e| matches!(e, Event::Damaged { .. })).count() >= 3);
+    let chat = a.chat_with(&lea);
+    say(&mut a, &chat, "geht noch", now);
+    talk(&mut a, &mut b, &mut now, 3);
+    assert_eq!(texts(&b, &chat), ["geht noch"]);
+}
+
+/// "Alex weiß es" only if Alex believes it. The laptop hears an old removal from the lost phone, and
+/// has never heard that the phone is off; Alex has, long ago.
+#[test]
+fn what_is_not_believed_is_not_confirmed() {
+    let r = Root::new("not-believed");
+    let mut now = T;
+    let (mut a, mut tablet) = (r.person(1, "Alex"), r.person(2, "Lea"));
+    let mut laptop = r.device(&mut tablet, 3, now);
+    let mut phone = r.device(&mut tablet, 4, now);
+    talk(&mut laptop, &mut tablet, &mut now, 3);
+    befriend(&mut a, &mut tablet, &mut now);
+    talk(&mut laptop, &mut tablet, &mut now, 4);
+    talk(&mut phone, &mut tablet, &mut now, 4);
+    talk(&mut a, &mut laptop, &mut now, 4);
+    assert_eq!(laptop.heard(), [(a.me(), true)]);
+    tablet.remove_device(&phone.device(), &[laptop.device()], now).unwrap();
+    talk(&mut a, &mut tablet, &mut now, 4);
+    now += 20 * DAY;
+    phone.remove_device(&tablet.device(), &[laptop.device()], now).unwrap();
+    talk(&mut phone, &mut laptop, &mut now, 4);
+    assert!(laptop.my_card().device(&tablet.device()).is_none());
+    talk(&mut a, &mut laptop, &mut now, 6);
+    assert_eq!(a.friend(&tablet.me()).unwrap().devices.len(), 2);
+    assert_eq!(laptop.heard(), [(a.me(), false)]);
+}
+
+/// Somebody's clock ran far ahead before they were taken out of a group: what the founder has of
+/// them the others still take.
+#[test]
+fn the_last_words_of_somebody_whose_clock_ran_ahead() {
+    let r = Root::new("last-words");
+    let mut now = T;
+    let (mut a, mut b, mut m) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Max"));
+    befriend(&mut a, &mut b, &mut now);
+    befriend(&mut a, &mut m, &mut now);
+    let g = a.create_group("G", &[b.me(), m.me()], now).unwrap();
+    talk(&mut a, &mut b, &mut now, 3);
+    talk(&mut a, &mut m, &mut now, 3);
+    b.accept_group(&g, now).unwrap();
+    m.accept_group(&g, now).unwrap();
+    talk(&mut a, &mut b, &mut now, 3);
+    talk(&mut a, &mut m, &mut now, 3);
+    say(&mut m, &g, "vorher", now);
+    m.chats.get_mut(&g).unwrap().begin(1 << 40);
+    say(&mut m, &g, "zuletzt", now);
+    talk(&mut a, &mut m, &mut now, 3);
+    assert_eq!(texts(&a, &g), ["vorher", "zuletzt"]);
+    a.remove_member(&g, &m.me(), now).unwrap();
+    for _ in 0..4 {
+        meet(&mut a, &mut b, &mut now);
+    }
+    assert_eq!(texts(&b, &g), ["vorher", "zuletzt"]);
+}
+
+/// What lay in a folder before is still there if becoming a device in it fails.
+#[test]
+fn a_failed_start_takes_only_its_own_files_away() {
+    let r = Root::new("failed-start");
+    let mut a = r.person(1, "Alex");
+    let vault = a.vault(true, T).unwrap();
+    let mut b: Bundle = dec(&vault).unwrap();
+    b.chats.push((a.chat_with(&a.me()), vec![0xFF; 9]));
+    let dir = r.0.join("5");
+    std::fs::create_dir_all(dir.join("chats")).unwrap();
+    std::fs::write(dir.join("chats/alt.loro"), b"alt").unwrap();
+    assert!(Friends::restore(&dir, &enc(&b), [5; 32], "Neu", T, Box::new(SeededRandom::new(5))).is_err());
+    assert!(!Friends::exists(&dir));
+    assert_eq!(std::fs::read(dir.join("chats/alt.loro")).unwrap(), b"alt");
+    assert!(Friends::restore(&dir, &vault, [5; 32], "Neu", T, Box::new(SeededRandom::new(5))).is_ok());
+}

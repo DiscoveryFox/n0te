@@ -89,7 +89,7 @@ pub use codec::clean;
 pub use contact::Code;
 pub use content::{FileKind, FileOffer, Part, Place, Stroke};
 pub use crypto::{OsRandom, Random};
-pub use friends::{ChatRow, Event, Friends, GroupInfo, Mailbox, NewDevice, PendingInfo, Received, Rules, Settings, Signal};
+pub use friends::{ChatRow, Event, Friends, GroupInfo, LIES, Mailbox, NewDevice, PendingInfo, Received, Rules, Settings, Signal};
 pub use outbox::{Dispatch, Outcome, State, Target, Way, WayKind};
 pub use person::{Card, Device, DeviceId, Endpoint, PersonId};
 

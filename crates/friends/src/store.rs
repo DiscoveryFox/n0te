@@ -2,11 +2,16 @@
 //! checksum. A damaged file is set aside and the rest goes on without it (a conversation comes back
 //! from whoever still has it, see [`crate::chat::Chat::load`]; a damaged key is never replaced).
 //!
+//! Nothing gets onto the disk that can't be read again: what is written is read back first, with
+//! every check that opening the folder makes. If it doesn't pass, the last good state stays. And who
+//! this person is, who the friends and groups are lies there twice.
+//!
 //! Every file begins with two numbers: which format it was written in, and which one is needed to
 //! read it. Fields that are only added ([`crate::codec`]) raise the first; anything an older n0te
 //! can't make sense of raises the second. Then the older one says "braucht ein neueres n0te" and
 //! touches nothing. A newer one reads every older format: it knows the first number.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +32,8 @@ const HEAD: usize = 14;
 /// The same with the snapshot's name in front of the checksum.
 const LOG_HEAD: usize = HEAD + 16;
 
+const FOLDERS: [&str; 7] = ["", "friends", "groups", "chats", "out", "codes", "pending"];
+
 pub(crate) struct Store {
     dir: PathBuf,
     /// Wait until the disk has it (off only in tests with thousands of files).
@@ -41,6 +48,15 @@ fn sum(numbers: &[u8], data: &[u8]) -> [u8; 8] {
     h.finalize().as_bytes()[..8].try_into().expect("8 bytes")
 }
 
+/// What has to hold for something before it counts, from the disk or for it.
+pub(crate) trait Whole: Serialize + DeserializeOwned {
+    fn whole(self) -> Result<Self>;
+}
+
+fn copy_of(name: &str) -> String {
+    name.replace(".bin", ".copy")
+}
+
 /// A log as it lies on the disk.
 pub(crate) struct Log {
     /// The snapshot it goes on from; none: its head is damaged.
@@ -52,7 +68,7 @@ pub(crate) struct Log {
 
 impl Store {
     pub(crate) fn open(dir: &Path, durable: bool) -> Result<Store> {
-        for d in ["", "friends", "groups", "chats", "out", "codes", "pending"] {
+        for d in FOLDERS {
             let d = dir.join(d);
             fs::create_dir_all(&d)?;
             #[cfg(unix)]
@@ -125,12 +141,62 @@ impl Store {
 
     pub(crate) fn set_aside(&mut self, name: &str) {
         let p = self.path(name);
-        let _ = fs::rename(&p, p.with_extension("broken"));
+        let ending = if name.ends_with(".copy") { "broken-copy" } else { "broken" };
+        let _ = fs::rename(&p, p.with_extension(ending));
         self.damaged.push(name.to_string());
     }
 
-    pub(crate) fn put<T: Serialize>(&self, name: &str, v: &T) -> Result<()> {
-        self.put_bytes(name, &enc(v))
+    pub(crate) fn put<T: Serialize + DeserializeOwned>(&self, name: &str, v: &T) -> Result<()> {
+        let b = enc(v);
+        dec::<T>(&b)?;
+        self.put_bytes(name, &b)
+    }
+
+    /// Writes something that has to hold when it is read again, twice; and as it will be read.
+    pub(crate) fn keep<T: Whole>(&self, name: &str, v: &T) -> Result<T> {
+        let b = enc(v);
+        let again = dec::<T>(&b)?.whole()?;
+        self.put_bytes(name, &b)?;
+        self.put_bytes(&copy_of(name), &b)?;
+        Ok(again)
+    }
+
+    /// Reads it; from the copy if the first one is damaged.
+    pub(crate) fn kept<T: Whole>(&mut self, name: &str) -> Result<Option<T>> {
+        for n in [name.to_string(), copy_of(name)] {
+            let Some(b) = self.get_bytes(&n)? else { continue };
+            match dec::<T>(&b).and_then(T::whole) {
+                Ok(v) => {
+                    if n != name {
+                        self.put_bytes(name, &b)?;
+                    }
+                    return Ok(Some(v));
+                }
+                Err(_) => self.set_aside(&n),
+            }
+        }
+        Ok(None)
+    }
+    pub(crate) fn all_kept<T: Whole>(&mut self, folder: &str) -> Result<Vec<T>> {
+        let names: BTreeSet<String> = self.names(folder, "bin")?.into_iter().chain(self.names(folder, "copy")?).collect();
+        names.into_iter().filter_map(|n| self.kept(&format!("{folder}/{n}.bin")).transpose()).collect()
+    }
+    /// (The copy first: alone it would count.)
+    pub(crate) fn remove_kept(&self, name: &str) -> Result<()> {
+        self.remove(&copy_of(name))?;
+        self.remove(name)
+    }
+
+    /// Every file in there.
+    pub(crate) fn files(dir: &Path) -> BTreeSet<PathBuf> {
+        let all = FOLDERS.iter().flat_map(|d| fs::read_dir(dir.join(d)).into_iter().flatten().flatten());
+        all.map(|f| f.path()).filter(|p| p.is_file()).collect()
+    }
+    /// What wasn't there `before` goes: a folder that was only just begun.
+    pub(crate) fn clear(&self, before: &BTreeSet<PathBuf>) {
+        for f in Self::files(&self.path("")).difference(before).filter(|f| f.file_name().is_some_and(|n| n != "lock")) {
+            let _ = fs::remove_file(f);
+        }
     }
 
     pub(crate) fn get<T: DeserializeOwned>(&mut self, name: &str) -> Result<Option<T>> {
