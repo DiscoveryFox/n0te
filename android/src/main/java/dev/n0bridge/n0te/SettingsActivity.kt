@@ -326,7 +326,7 @@ class SettingsActivity : ComponentActivity() {
         val pick: () -> Unit = { if (found) goTo(key) else { SettingsPick.key = if (picked && inline) null else key; SettingsPick.adhoc = null } }
         val value = SettingsModel.shown(e, raw)
         when (e.kind) {
-            "switch" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) { RowSwitch(raw == "1") { set(key, if (it) "1" else "0") } }
+            "switch" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub ?: if (key == "web_block_ads") listsLine() else null, onPick = pick) { RowSwitch(raw == "1") { set(key, if (it) "1" else "0") } }
             "segments" -> {
                 val c = SettingsModel.choices(e)
                 SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) { RowSegments(c.map { it.second }, c.indexOfFirst { it.first == raw }) { i -> set(key, c[i].first) } }
@@ -410,6 +410,10 @@ class SettingsActivity : ComponentActivity() {
         "update_token" -> if (Settings.str("update_token", "").isBlank()) "Keins" else "••••••"
         else -> SettingsModel.raw(key) ?: ""
     }
+
+    /** The state of the blocker's lists: "Geladen: EasyList, …", or that none is there yet. */
+    @Composable
+    private fun listsLine(): String = remember(tick) { WebBlock.lists(this) }
 
     /** The line under a button's name (what it is about now). */
     private fun buttonSub(key: String): String? = when (key) {

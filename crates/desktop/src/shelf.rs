@@ -262,7 +262,8 @@ pub enum Msg {
     /// Notebooks into a folder ("" = none) at once, with "Rückgängig" in the toast; into a new
     /// folder in the one shown (named in its heading).
     MoveTo(Vec<String>, String),
-    MoveNew(Vec<String>),
+    /// "Neuer Ordner" in "Verschieben": in this folder (None: in the one shown), they go in.
+    MoveNew(Vec<String>, Option<String>),
     /// The tags' "Suchen oder neu"; a tag on / off for all of them; Enter: the tag typed (made
     /// when there is none of that name).
     TagQuery(String),
@@ -1208,7 +1209,13 @@ fn move_menu<'a>(app: &'a App, ids: &'a [String]) -> (Vec<Element<'a, Message>>,
         if on {
             r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
         }
-        container(button(r).padding([10, 16]).width(Length::Fill).on_press(sm(Msg::MoveTo(ids.to_vec(), path.clone()))).style(ui::item_style(false))).id(pick_id(&path)).into()
+        let pick = container(button(r).padding([10, 16]).width(Length::Fill).on_press(sm(Msg::MoveTo(ids.to_vec(), path.clone()))).style(ui::item_style(false))).width(Length::Fill).id(pick_id(&path));
+        if path.is_empty() {
+            return pick.into();
+        }
+        // A new folder in this one, they go in.
+        let new = button(container(ui::glyph(Glyph::NewFolder, theme::p().muted, 17.0)).center(34)).padding(0).width(34).height(34).on_press(sm(Msg::MoveNew(ids.to_vec(), Some(path.clone())))).style(ui::item_style(false));
+        row![pick, container(widgets::tip(new, tr("Neuer Unterordner"))).id(move_new_in_id(&path))].padding(Padding { right: 6.0, ..Padding::ZERO }).align_y(Alignment::Center).into()
     };
     let rows = folder_rows(app.entries.iter().map(|e| e.folder.as_str()), app.shelf.empty.iter().map(String::as_str));
     let mut items = vec![ui::back_item(&theme::word("move"), sm(Msg::Sub(None))), line(Glyph::Page, tr("Ohne Ordner").into(), String::new(), 0)];
@@ -1216,7 +1223,7 @@ fn move_menu<'a>(app: &'a App, ids: &'a [String]) -> (Vec<Element<'a, Message>>,
         items.push(line(Glyph::Folder, r.name.clone(), r.path.clone(), r.depth));
     }
     items.push(ui::divider());
-    items.push(container(ui::item(Glyph::NewFolder, &theme::word("new_folder"), None, sm(Msg::MoveNew(ids.to_vec())))).id(move_new_id()).into());
+    items.push(container(ui::item(Glyph::NewFolder, &theme::word("new_folder"), None, sm(Msg::MoveNew(ids.to_vec(), None)))).id(move_new_id()).into());
     let height = 52.0 + (rows.len() + 1) as f32 * 40.0 + 13.0 + 40.0;
     (items, height)
 }
@@ -1323,6 +1330,11 @@ pub fn tag_new_id() -> iced::widget::Id {
 /// "Neuer Ordner" in "Verschieben".
 pub fn move_new_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-move-new")
+}
+
+/// The new folder at a folder's row in "Verschieben".
+pub fn move_new_in_id(path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-move-new-{path}"))
 }
 
 /// A colour in "Cover".
@@ -1731,10 +1743,11 @@ impl App {
                     self.shelf.selected = None;
                 }
             }
-            Msg::MoveNew(ids) => {
+            Msg::MoveNew(ids, parent) => {
                 self.shelf.menu = None;
-                let parent = match &self.shelf.pick {
-                    Pick::Folder(f) if self.shelf.query.trim().is_empty() => f.clone(),
+                let parent = match (parent, &self.shelf.pick) {
+                    (Some(p), _) => p,
+                    (None, Pick::Folder(f)) if self.shelf.query.trim().is_empty() => f.clone(),
                     _ => String::new(),
                 };
                 return self.make_folder(&parent, &ids);

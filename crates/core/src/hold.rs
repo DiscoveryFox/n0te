@@ -154,9 +154,9 @@ impl Tile {
             Tile::Select => here,
             Tile::Text => here && (!spot.board || spot.text_on_boards),
             Tile::Graph => here && !spot.text_page,
-            Tile::Picture => edit && !spot.text_page,
+            Tile::Picture => edit && (!spot.text_page || spot.pictures_on_text),
             Tile::Space => here && spot.space && !spot.text_page && !spot.board,
-            Tile::Loupe => here && spot.loupe && !spot.loupe_open && !spot.board && !spot.text_page,
+            Tile::Loupe => here && spot.loupe && !spot.loupe_open && !spot.board,
             Tile::Web | Tile::Video | Tile::Pdf => edit,
             Tile::Link => edit && spot.link,
             Tile::Snip | Tile::Ruler => here && !spot.text_page,
@@ -186,6 +186,8 @@ pub struct Spot {
     pub space: bool,
     /// A text box can go onto a board here (Android: yes; n0te Tablet: not yet).
     pub text_on_boards: bool,
+    /// A picture can go onto a text page here (Android: yes; n0te Laptop and Tablet refuse it).
+    pub pictures_on_text: bool,
     /// Beside the pages (no page under the finger): nothing that needs the paper.
     pub off_page: bool,
 }
@@ -193,7 +195,7 @@ pub struct Spot {
 impl Spot {
     /// A page anyone may write on, nothing copied, every tool offered.
     pub fn plain() -> Spot {
-        Spot { loupe: true, space: true, text_on_boards: true, ..Spot::default() }
+        Spot { loupe: true, space: true, text_on_boards: true, pictures_on_text: true, ..Spot::default() }
     }
 }
 
@@ -344,12 +346,14 @@ mod tests {
         assert_eq!(shown(&all, &plain).len(), 13);
         assert!(!shown(&all, &plain).contains(&Tile::Link));
         assert!(shown(&all, &Spot { link: true, ..plain }).contains(&Tile::Link));
-        // A text page: no pictures, graphs, space, magnifier, cut-outs or ruler.
+        // A text page: no graphs, space, cut-outs or ruler; pictures only where the app can put
+        // them there. (Both and the magnifier were there in 0.53.0.)
         let text_page = shown(&all, &Spot { text_page: true, ..plain });
-        for t in [Tile::Picture, Tile::Graph, Tile::Space, Tile::Loupe, Tile::Snip, Tile::Ruler] {
+        for t in [Tile::Graph, Tile::Space, Tile::Snip, Tile::Ruler] {
             assert!(!text_page.contains(&t), "{t:?}");
         }
-        assert!(text_page.contains(&Tile::Text));
+        assert!(text_page.contains(&Tile::Text) && text_page.contains(&Tile::Picture) && text_page.contains(&Tile::Loupe));
+        assert!(!shown(&all, &Spot { text_page: true, pictures_on_text: false, ..plain }).contains(&Tile::Picture));
         // A board: no space, no magnifier; text only where the app can put it there.
         let board = shown(&all, &Spot { board: true, ..plain });
         assert!(!board.contains(&Tile::Space) && !board.contains(&Tile::Loupe) && board.contains(&Tile::Text));

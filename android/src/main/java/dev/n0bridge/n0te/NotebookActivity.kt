@@ -4109,7 +4109,7 @@ class NotebookActivity : ComponentActivity() {
         /** What the hold menu offers at the held spot (core `hold` over the FFI). */
         fun holdMenuNow(): uniffi.n0te_ffi.FfiHoldMenu {
             val at = holdAt
-            val p = view.pageAt(at.x, at.y)?.first
+            val p = view.spotAt(at.x, at.y)?.first
             val spot = uniffi.n0te_ffi.FfiHoldSpot(
                 readOnly = readOnly, board = p?.isBoard == true || view.board != null, textPage = p?.spec?.background == FfiBackground.TEXT,
                 paste = N0te.snipping || N0te.clip != null || clipHasImage(), link = clipHasText() && !clipHasImage(),
@@ -4123,7 +4123,7 @@ class NotebookActivity : ComponentActivity() {
             val at = holdAt
             menu = null
             holdMore = false
-            val pp = view.pageAt(at.x, at.y)
+            val pp = view.spotAt(at.x, at.y)
             when (key) {
                 "select" -> if (holdOn) view.selectAt(at.x, at.y) else {
                     selectMode = if (Settings.selectMode == "rect") "rect" else "free"; Settings.set("select_mode", selectMode); tool = NotebookView.Tool.LASSO; applyTools(); tick++
@@ -4169,7 +4169,7 @@ class NotebookActivity : ComponentActivity() {
         /** The hold menu's page row: the page's menu, a new page after it, mark it, turn it a quarter. */
         fun holdPage(act: String) {
             val at = holdAt
-            val p = view.pageAt(at.x, at.y)?.first ?: return
+            val p = view.spotAt(at.x, at.y)?.first ?: return
             when (act) {
                 "menu" -> {
                     holdMore = false
@@ -4192,7 +4192,7 @@ class NotebookActivity : ComponentActivity() {
 
         /** The page held on: its name in the hold menu ("Seite 2", "Seite 2 · links", "Board"). */
         fun holdPageName(): String? {
-            val p = view.pageAt(holdAt.x, holdAt.y)?.first ?: return null
+            val p = view.spotAt(holdAt.x, holdAt.y)?.first ?: return null
             return when {
                 p.isBoard -> "Board"
                 p.side < 0 -> "Seite ${p.label} · links"
@@ -4211,7 +4211,7 @@ class NotebookActivity : ComponentActivity() {
             val m = remember(holdAt, tick, readOnly) { holdMenuNow() }
             val paste = remember(holdAt) { holdPaste() }
             val page = remember(holdAt) { holdPageName() }
-            val marked = view.pageAt(holdAt.x, holdAt.y)?.first?.node?.let { it in marks } == true
+            val marked = view.spotAt(holdAt.x, holdAt.y)?.first?.node?.let { it in marks } == true
             val style = uniffi.n0te_ffi.holdStyle(Settings.holdMenu)
             val settings = { menu = null; startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "hold_tiles")) }
             when {
@@ -4746,7 +4746,7 @@ class NotebookActivity : ComponentActivity() {
             toText?.let { ToTextDialog(it) }
             pagePicker?.let { pk ->
                 androidx.compose.runtime.DisposableEffect(pk) { onDispose { dropPreviewPictures() } }
-                SharePicker(pk, upload = uploading != null, laptop = SyncHub.laptop?.online == true, friends = uploading != null && forFriends,
+                SharePicker(pk, upload = uploading != null, friends = uploading != null && forFriends,
                     picture = { id, px, key -> sheetImage(id, false, px, key) },
                     onShare = { order, toLaptop -> exportPicked(order, toLaptop) }, onClose = { pickerClosed() })
             }

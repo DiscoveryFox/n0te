@@ -871,4 +871,17 @@ mod tests {
         let old = Settings::parse("web_engine=google\n");
         assert!(old.web_block_ads && old.web_block_cookies && old.web_mark_snap && old.web_mark_keep);
     }
+
+    /// A person who never changed a setting keeps 0.53.0's value of each (its file of defaults;
+    /// the keys that came later aren't in it).
+    #[test]
+    fn a_setting_never_changed_is_as_in_0_53() {
+        let now = Settings::default().text();
+        if std::env::var_os("N0TE_PRINT_DEFAULTS").is_some() {
+            println!("{now}");
+        }
+        for line in include_str!("../tests/data/settings-0.53.0.txt").lines() {
+            assert!(now.lines().any(|l| l == line), "0.53.0 had {line}");
+        }
+    }
 }

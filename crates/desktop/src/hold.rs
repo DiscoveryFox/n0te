@@ -124,6 +124,8 @@ pub fn spot(app: &App, o: &Open, at: Point) -> Spot {
         space: true,
         // n0te Tablet puts text boxes on pages only.
         text_on_boards: false,
+        // (images.rs `put_pictures` says so.)
+        pictures_on_text: false,
         off_page: page.is_none(),
     }
 }

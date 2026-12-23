@@ -390,6 +390,8 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     for label in ["Suche und Startseite", "Suchmaschine", "Startseite", "Links aus Notizen und PDFs", "Webseiten dunkel", "Tabs wiederherstellen", "Werbung & Cookie-Banner", "Daten", "Verlauf löschen"] {
         assert!(shows(&mut h, label), "{label}");
     }
+    // The state of the blocker's lists, as in 0.53.0 (nothing is downloaded here).
+    assert!(shows(&mut h, "Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist."));
     // The engine: its field opens the list.
     let field = find_any(&mut h, "Google").expect("the engine's field");
     h.click(middle(field));

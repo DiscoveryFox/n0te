@@ -275,6 +275,11 @@ impl Cache {
         std::fs::read_to_string(path).ok().filter(|t| looks_like_list(t))
     }
 
+    /// The names of the lists kept (what the settings say is downloaded).
+    pub fn names(&self) -> Vec<&'static str> {
+        LISTS.iter().filter(|l| self.file(l.id, "txt").is_file()).map(|l| l.name).collect()
+    }
+
     /// The lists due for a download now ([`due`]).
     pub fn due(&self, now: i64) -> Vec<List> {
         LISTS.iter().copied().filter(|l| due(self.meta(l.id).as_ref(), now)).collect()

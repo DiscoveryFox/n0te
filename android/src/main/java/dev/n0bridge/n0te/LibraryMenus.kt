@@ -64,28 +64,32 @@ object CoverKinds {
 
 /** A folder's row in "Verschieben": indented by its depth, ✓ where all of them lie. */
 @Composable
-private fun FolderLine(g: Glyph, name: String, depth: Int, on: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).clickable(onClick = onClick).padding(start = (14 + depth * 16).dp, end = 14.dp),
+private fun FolderLine(g: Glyph, name: String, depth: Int, on: Boolean, onNew: (() -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).clickable(onClick = onClick).padding(start = (14 + depth * 16).dp, end = if (onNew == null) 14.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         GlyphIcon(g, if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.85f), 18.dp)
         Text(name, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 12.dp).weight(1f))
         if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp)
+        // A new folder in this one, they go in.
+        if (onNew != null) Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onNew).semantics { contentDescription = "Neuer Ordner in $name" }, contentAlignment = Alignment.Center) {
+            GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 17.dp)
+        }
     }
 }
 
 /**
  * "Verschieben" in a notebook's menu (no window): "Ohne Ordner", the folder [tree], "Neuer
- * Ordner". A tap moves them at once ([onPick]; the toast offers "Rückgängig").
+ * Ordner" (in the folder shown; the sign at a folder's row: in that one, [onNew]). A tap moves them at once ([onPick]; the toast offers "Rückgängig").
  */
 @Composable
-fun ColumnScope.MoveMenu(tree: List<LibraryOrg.Node>, here: List<LibraryActivity.Entry>, onBack: () -> Unit, onPick: (String) -> Unit, onNew: () -> Unit) {
+fun ColumnScope.MoveMenu(tree: List<LibraryOrg.Node>, here: List<LibraryActivity.Entry>, onBack: () -> Unit, onPick: (String) -> Unit, onNew: (parent: String?) -> Unit) {
     MenuBack(Ui.word("move", "Verschieben"), onBack)
     fun allIn(p: String) = here.isNotEmpty() && here.all { it.folder == p }
     FolderLine(Glyph.PAGE, "Ohne Ordner", 0, allIn("")) { onPick("") }
-    tree.forEach { n -> FolderLine(Glyph.FOLDER, n.name, n.depth, allIn(n.path)) { onPick(n.path) } }
+    tree.forEach { n -> FolderLine(Glyph.FOLDER, n.name, n.depth, allIn(n.path), onNew = { onNew(n.path) }) { onPick(n.path) } }
     MenuLine()
-    MenuRow(Glyph.NEW_FOLDER, Ui.word("new_folder", "Neuer Ordner"), onClick = onNew)
+    MenuRow(Glyph.NEW_FOLDER, Ui.word("new_folder", "Neuer Ordner")) { onNew(null) }
 }
 
 /**

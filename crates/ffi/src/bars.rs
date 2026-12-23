@@ -285,7 +285,13 @@ pub fn bars_move(json: String, bar: String, id: String, row: Vec<String>, k: u32
     })
 }
 
-/// Button `id` taken out (back stays).
+/// Whether button `id` can't be taken out (back; ⚙ while the outline isn't in the bar).
+#[uniffi::export]
+pub fn bars_stays(json: String, bar: String, id: String) -> bool {
+    Bars::parse(&json).and_then(|b| b.bar(&bar).map(|d| d.stays(&id))).unwrap_or(false)
+}
+
+/// Button `id` taken out (unless it stays, [`bars_stays`]).
 #[uniffi::export]
 pub fn bars_remove(json: String, bar: String, id: String) -> String {
     with_bar(&json, &bar, |d| {

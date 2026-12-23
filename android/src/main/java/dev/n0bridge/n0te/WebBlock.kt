@@ -29,6 +29,11 @@ object WebBlock {
     @Volatile private var running = false
 
     /** The switches (and the folder of the lists) to the core; nothing is built here. */
+    /** What the settings say of the lists on this device. */
+    fun lists(ctx: Context): String { configure(ctx); return listsText(uniffi.n0te_ffi.blockerLists()) }
+    fun listsText(names: List<String>): String =
+        if (names.isEmpty()) "Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist." else "Geladen: ${names.joinToString(", ")}"
+
     fun configure(ctx: Context) = blockerSetup(ctx.filesDir.path, Settings.webBlockAds, Settings.webBlockCookies, Settings.webBlockOff)
 
     /** A page opens: the rules are made if they aren't yet, lists due are downloaded (aside). */

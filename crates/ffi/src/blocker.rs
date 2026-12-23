@@ -58,10 +58,12 @@ pub fn blocker_build() -> Vec<String> {
     names
 }
 
-/// The names of the lists the rules are built from now (none: the built-in ones only).
+/// The names of the lists downloaded and kept (none: the built-in rules only), whether the rules
+/// are built from them yet or not (they are once a web page opens).
 #[uniffi::export]
 pub fn blocker_lists() -> Vec<String> {
-    RULES.read().unwrap_or_else(|p| p.into_inner()).as_ref().map(|b| b.lists.iter().map(|n| n.to_string()).collect()).unwrap_or_default()
+    let dir = crate::lock(&STATE).dir.clone();
+    dir.map(|d| blocker::cache_in(&d).names().into_iter().map(String::from).collect()).unwrap_or_default()
 }
 
 /// A list to download: its key, where its authors publish it, what to ask the server (ETag /
@@ -165,11 +167,13 @@ mod tests {
         blocker_setup(dir.to_string_lossy().into(), true, true, String::new());
         assert_eq!(blocker_due(1_000).len(), blocker::LISTS.len());
         assert!(blocker_build().is_empty(), "nothing kept yet: the built-in rules");
+        assert!(blocker_lists().is_empty());
         assert!(blocker_blocks("https://doubleclick.net/x.js".into(), "https://news.de/".into(), "*/*".into(), false));
         assert!(!blocker_blocks("https://doubleclick.net/x.js".into(), "https://news.de/".into(), "*/*".into(), true), "the page itself");
         let list = "[Adblock Plus 2.0]\n||ads.example^\n##.promo\n";
         assert!(blocker_store("easylist".into(), Some(list.into()), "\"e1\"".into(), String::new(), 2_000));
         assert!(!blocker_store("nonsense".into(), Some(list.into()), String::new(), String::new(), 2_000));
+        assert_eq!(blocker_lists(), vec!["EasyList".to_string()], "said before the rules are built");
         assert_eq!(blocker_build(), vec!["EasyList".to_string()]);
         assert!(blocker_blocks("https://ads.example/a.png".into(), "https://news.de/".into(), "image/*".into(), false));
         assert!(blocker_cosmetic_script("https://news.de/".into()).contains(".promo{display:none!important}"));

@@ -493,6 +493,7 @@ private fun Hint(st: BarEdit, geo: FfiBarGeo, to: FfiLand, v: FfiBarView) {
         to.what == "gap" -> "Loslassen setzt „$name“ in die Lücke. Nach unten ziehen nimmt einen Knopf heraus."
         to.what == "fach" -> "Loslassen legt „$name“ in „${st.def.buttons.firstOrNull { it.id == to.fach }?.name ?: ""}“."
         what.id.isNotEmpty() && what.kind == "back" -> "„Zurück“ bleibt in der Leiste."
+        what.id.isNotEmpty() && uniffi.n0te_ffi.barsStays(st.json, st.bar, what.id) -> "„Einstellungen“ bleibt, solange die Gliederung nicht in der Leiste ist."
         what.id.isNotEmpty() -> "Loslassen nimmt „$name“ heraus."
         else -> "Zieh „$name“ in die Leiste."
     }
@@ -855,6 +856,7 @@ private fun PopFoot(st: BarEdit, b: FfiButton) {
         }
         Spacer(Modifier.weight(1f))
         if (b.kind == "back") Text("Bleibt immer in der Leiste", color = Ui.Muted, fontSize = 12.5.sp)
+        else if (uniffi.n0te_ffi.barsStays(st.json, st.bar, b.id)) Text("Bleibt, solange die Gliederung fehlt", color = Ui.Muted, fontSize = 12.5.sp)
         else Row(Modifier.clickable { st.picked = null; st.set(uniffi.n0te_ffi.barsRemove(st.json, st.bar, b.id)) }.padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlyphIcon(Glyph.TRASH, Ui.Red, 16.dp); Text("Herausnehmen", color = Ui.Red, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }

@@ -850,6 +850,7 @@ fn hint<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Option<Element<'a, Mess
         (_, Land::Gap { .. }) => trf("Loslassen setzt „{}“ in die Lücke. Nach unten ziehen nimmt einen Knopf heraus.", &[&name]),
         (_, Land::Fach(f)) => trf("Loslassen legt „{}“ in „{}“.", &[&name, &d.button(f).map(|b| b.name(en())).unwrap_or_default()]),
         (What::Button(id), Land::Out) if d.button(id).is_some_and(|b| b.kind == bars::BACK) => tr("„Zurück“ bleibt in der Leiste.").to_string(),
+        (What::Button(id), Land::Out) if d.stays(id) => tr("„Einstellungen“ bleibt, solange die Gliederung nicht in der Leiste ist.").to_string(),
         (What::Button(_), Land::Out) => trf("Loslassen nimmt „{}“ heraus.", &[&name]),
         _ => trf("Zieh „{}“ in die Leiste.", &[&name]),
     };
@@ -1053,7 +1054,7 @@ fn check<'a>(g: Option<Glyph>, title: &str, on: bool, m: Msg) -> Element<'a, Mes
 fn popover(app: &App, r: Rectangle) -> Element<'_, Message> {
     let Some(b) = app.bar_edit.picked.as_ref().and_then(|i| def(app).button(i)) else { return Space::new().into() };
     let (body, foot) = match app.bar_edit.sub {
-        Sub::Main => (pop_main(app, b), pop_foot(b)),
+        Sub::Main => (pop_main(app, b), pop_foot(b, def(app).stays(&b.id))),
         Sub::Event(e) => (pop_event(b, e), None),
         Sub::NewStep => (pop_new_step(app), None),
         Sub::Step(k) => (pop_step(app, b, k), None),
@@ -1233,7 +1234,7 @@ fn pop_main<'a>(app: &'a App, b: &'a Button) -> Element<'a, Message> {
 const FOOT: f32 = 60.0;
 
 /// "Verdoppeln" and "Herausnehmen".
-fn pop_foot<'a>(b: &Button) -> Option<Element<'a, Message>> {
+fn pop_foot<'a>(b: &Button, stays: bool) -> Option<Element<'a, Message>> {
     let k = b.kind()?;
     let mut foot = Row::new().align_y(Alignment::Center);
     if k.many && b.kind != "divider" && b.kind != "space" {
@@ -1242,6 +1243,8 @@ fn pop_foot<'a>(b: &Button) -> Option<Element<'a, Message>> {
     foot = foot.push(Space::new().width(Length::Fill));
     if b.kind == bars::BACK {
         foot = foot.push(text(tr("Bleibt immer in der Leiste")).size(12.5).color(p().muted));
+    } else if stays {
+        foot = foot.push(text(tr("Bleibt, solange die Gliederung fehlt")).size(12.5).color(p().muted));
     } else {
         let out = row![ui::glyph(Glyph::Trash, p().accent, 16.0), text(tr("Herausnehmen")).size(14).font(theme::SANS_BOLD).color(p().accent)].spacing(8).align_y(Alignment::Center);
         foot = foot.push(container(button(out).padding([10, 8]).on_press(msg(Msg::TakeOut)).style(ui::item_style(true))).id(id("out")));

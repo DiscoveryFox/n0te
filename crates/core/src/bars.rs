@@ -39,6 +39,10 @@ pub const MAX_INNER: usize = 8;
 pub const MAX_STEPS: usize = 8;
 /// The button that can't be taken out.
 pub const BACK: &str = "back";
+/// ⚙ and the outline (its head carries ⚙ while the bar doesn't): one of them stays in a bar, else
+/// nothing in the notebook leads to the settings (as with 0.53's bar, toolbar.rs `shown`).
+pub const SETTINGS: &str = "settings";
+pub const OUTLINE: &str = "outline";
 /// The text box's formatting tools in [`BarDef::rows`] (while typing).
 pub const TEXT_TOOLS: &str = toolbar::TEXT_TOOLS;
 /// A rule's bar "the text tools in the bar in use" (typing, as n0te always did it).
@@ -1164,14 +1168,36 @@ impl BarDef {
         self.buttons.insert(at.min(self.buttons.len()), b);
     }
 
-    /// Takes button `id` out (back stays). Returns whether it went.
+    /// Whether something in the bar (or in a Fach) other than button `but` leads to the settings.
+    fn leads_to_settings(&self, but: &str) -> bool {
+        let leads = |b: &Button| matches!(b.kind.as_str(), SETTINGS | OUTLINE);
+        self.buttons.iter().filter(|b| b.id != but).any(|b| leads(b) || b.inner.iter().any(leads))
+    }
+
+    /// Puts ⚙ in at `at` (in the row of `lower`) when nothing leads to the settings.
+    fn keep_settings(&mut self, at: usize, lower: bool) {
+        if !self.leads_to_settings("") {
+            let mut b = Button::new(self.new_id(SETTINGS), SETTINGS);
+            b.lower = lower;
+            self.buttons.insert(at.min(self.buttons.len()), b);
+        }
+    }
+
+    /// Whether button `id` can't be taken out: back, and ⚙ while the outline isn't in the bar.
+    pub fn stays(&self, id: &str) -> bool {
+        self.button(id).is_some_and(|b| b.kind == BACK || (b.kind == SETTINGS && !self.leads_to_settings(id)))
+    }
+
+    /// Takes button `id` out (see [`BarDef::stays`]; ⚙ takes the place of an outline that was the
+    /// only way to the settings). Returns whether it went.
     pub fn remove(&mut self, id: &str) -> bool {
-        if self.button(id).is_some_and(|b| b.kind == BACK) {
+        if self.stays(id) {
             return false;
         }
-        let n = self.buttons.len();
-        self.buttons.retain(|b| b.id != id);
-        self.buttons.len() != n
+        let Some(at) = self.buttons.iter().position(|b| b.id == id) else { return false };
+        let gone = self.buttons.remove(at);
+        self.keep_settings(at, gone.lower);
+        true
     }
 
     /// A second button like `id` right after it ("Verdoppeln"; a pen becomes a pen of its own).
@@ -1231,6 +1257,9 @@ impl BarDef {
         if let Some(f) = self.button_mut(fach) {
             f.inner.retain(|i| i.id != inner);
         }
+        let at = self.buttons.iter().position(|b| b.id == fach).map_or(self.buttons.len(), |p| p + 1);
+        let lower = self.button(fach).is_some_and(|b| b.lower);
+        self.keep_settings(at, lower);
     }
 
     /// Adds a step to Ablauf `flow` (at most [`MAX_STEPS`]).
@@ -1434,7 +1463,8 @@ impl Bars {
     }
 
     /// The stored bars (None: not readable, the caller migrates the old line instead). A bar
-    /// without buttons, or without back, gets back; ids are made unique.
+    /// without buttons, or without back, gets back, one with nothing that leads to the settings ⚙;
+    /// ids are made unique.
     pub fn parse(json: &str) -> Option<Bars> {
         let mut b: Bars = serde_json::from_str(json).ok()?;
         if b.bars.is_empty() {
@@ -1454,6 +1484,9 @@ impl Bars {
             if !bar.buttons.iter().any(|x| x.kind == BACK) {
                 bar.buttons.insert(0, Button::new(BACK, BACK));
             }
+            let back = bar.buttons.iter().position(|x| x.kind == BACK).unwrap_or(0);
+            let lower = bar.buttons[back].lower;
+            bar.keep_settings(back + 1, lower);
         }
         Some(b)
     }
@@ -1544,6 +1577,7 @@ impl Bars {
             _ => BarDef::empty(&id, &named("Neue Leiste", "New bar")),
         };
         bar.name = self.unique_name(&bar.name);
+        bar.keep_settings(1, false);
         let at = after.and_then(|a| self.bars.iter().position(|b| b.id == a)).map_or(self.bars.len(), |p| p + 1);
         self.bars.insert(at, bar);
         self.active = id.clone();
@@ -2245,4 +2279,41 @@ mod tests {
         assert!(line.shown("laser") && line.shown("present"));
         assert_eq!(toolbar::Bar::parse(&line.text()), line);
     }
+
+    #[test]
+    fn something_in_every_bar_leads_to_the_settings() {
+        let kinds = |b: &BarDef| b.buttons.iter().map(|x| x.kind.clone()).collect::<Vec<_>>();
+        // The outline there: ⚙ may go (its head carries it); then the outline out: ⚙ is back in its place.
+        let mut bar = BarDef::writing();
+        assert!(!bar.stays(SETTINGS) && bar.remove(SETTINGS) && !bar.holds(SETTINGS));
+        let at = bar.buttons.iter().position(|b| b.kind == OUTLINE).unwrap();
+        assert!(bar.remove(OUTLINE));
+        assert_eq!(bar.buttons[at].kind, SETTINGS);
+        assert!(bar.stays(SETTINGS) && !bar.remove(SETTINGS) && bar.holds(SETTINGS), "it stays now");
+        // The outline first: ⚙ stays where it is, once.
+        let mut bar = BarDef::writing();
+        assert!(bar.remove(OUTLINE) && !bar.remove(SETTINGS));
+        assert_eq!(kinds(&bar).iter().filter(|k| *k == SETTINGS).count(), 1);
+        // The outline in a Fach leads there too; out of it, ⚙ comes.
+        let fach = bar.insert(&[BACK], 1, None, Button::new("", "fach"));
+        assert!(bar.add_inner(&fach, Button::new("", OUTLINE)));
+        assert!(bar.remove(SETTINGS));
+        let inner = bar.button(&fach).unwrap().inner[0].id.clone();
+        bar.remove_inner(&fach, &inner);
+        assert!(bar.holds(SETTINGS));
+        // An empty bar, one stored or shared without either.
+        let mut all = Bars::default();
+        let id = all.add_bar("empty", None, false).unwrap();
+        assert_eq!(kinds(all.bar(&id).unwrap()), [BACK, SETTINGS]);
+        all.bar_mut(&id).unwrap().buttons.retain(|b| b.kind == BACK);
+        let shared = all.share(&id).unwrap();
+        assert_eq!(kinds(Bars::parse(&all.json()).unwrap().bar(&id).unwrap()), [BACK, SETTINGS]);
+        let taken = all.import(&shared).unwrap();
+        assert_eq!(kinds(all.bar(&taken).unwrap()), [BACK, SETTINGS]);
+        for (start, ..) in STARTS {
+            let id = all.add_bar(start, None, true).unwrap();
+            assert!(all.bar(&id).unwrap().leads_to_settings(""), "{start}");
+        }
+    }
+
 }
