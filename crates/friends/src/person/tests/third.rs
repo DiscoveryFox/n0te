@@ -31,7 +31,7 @@ fn t01_a_vault_key_from_before_brings_the_finder_back() {
     steps.push(Step::make(&p, Word::Key { key: sign_public(&k2), seen: r.clone() }, &k, None));
     steps.push(Step::make(&p, Word::Key { key: sign_public(&k), seen: r }, &k2, None));
     steps.push(Step::make(&p, Word::Device(x.keys.entry([9; 32], "Fund", 7)), &k, None));
-    let evil = Cards::meet(dec(&enc(&Cards { person: p, steps, now: None })).unwrap()).unwrap();
+    let evil = Cards::meet(dec(&enc(&Cards { person: p, steps, needs: CARDS, now: None })).unwrap()).unwrap();
     let h = friend.learn(&evil, later);
     println!("friend: {h:?} believes the finder: {} odd {}", friend.card().device(&x.id()).is_some(), friend.odd());
     let m = laptop.hear(&evil, later);
@@ -55,7 +55,7 @@ fn t02_two_first_entries_are_never_read_again() {
     let mut steps = phone.me.cards().steps.clone();
     steps.retain(|s| s.root.is_empty());
     steps.push(Step::make(&p, Word::Device(phone.keys.entry([7; 32], "Handy", 9)), &phone.keys.sign, Some(&phone.me.secret)));
-    let c = Cards::meet(dec(&enc(&Cards { person: p, steps, now: None })).unwrap()).unwrap();
+    let c = Cards::meet(dec(&enc(&Cards { person: p, steps, needs: CARDS, now: None })).unwrap()).unwrap();
     let h = friend.learn(&c, T);
     println!("{h:?}, {} steps with the person key", friend.cards.steps.iter().filter(|s| !s.root.is_empty()).count());
     let r = dec::<Trust>(&enc(&friend)).unwrap().read();
@@ -122,7 +122,7 @@ fn t05_cost() {
             off.push(devs[(i + 1) % devs.len()].id());
             steps.push(Step::make(&p, Word::Off { off, stay: vec![], against: vec![] }, &devs[i % devs.len()].sign, None));
         }
-        let bytes = enc(&Cards { person: p, steps, now: None });
+        let bytes = enc(&Cards { person: p, steps, needs: CARDS, now: None });
         let t = std::time::Instant::now();
         let c = Cards::meet(dec(&bytes).unwrap()).unwrap();
         let meet = t.elapsed();
@@ -317,7 +317,7 @@ fn t13_only_the_person_key_vouches_for_the_first_device() {
     let keys = DeviceKeys::new(&mut rng);
     let list = |key: &Secret| {
         let face = Word::Face { name: "Lea".into(), colour: 1, counter: 1, hints: vec![], seen: vec![] };
-        Cards { person, steps: vec![Step::make(&person, Word::Device(keys.entry([9; 32], "Tablet", 5)), &keys.sign, Some(key)), Step::make(&person, face, &keys.sign, None)], now: None }
+        Cards { person, steps: vec![Step::make(&person, Word::Device(keys.entry([9; 32], "Tablet", 5)), &keys.sign, Some(key)), Step::make(&person, face, &keys.sign, None)], needs: CARDS, now: None }
     };
     let read = |c: Cards| Cards::meet(dec(&enc(&c)).unwrap());
     assert!(matches!(read(list(&other)), Err(Error::Forged)));
@@ -390,7 +390,7 @@ fn t16_what_was_taken_back_never_counts_again() {
     let wrong = phone.cards();
     tablet.hear(&wrong, T);
     let mine = phone.id();
-    tablet.me.settle(&tablet.keys.sign, &[mine], &[wrong.clone()]).unwrap();
+    tablet.me.settle(&tablet.keys.sign, &[mine], std::slice::from_ref(&wrong)).unwrap();
     assert_eq!(tablet.ids(), set(&[&tablet, &phone]));
     let compared = Trust::new(Cards::meet(tablet.cards()).unwrap());
     other.join(&compared, T).unwrap();
@@ -595,4 +595,36 @@ fn t27_late_only_as_long_as_they_are_off() {
     assert_eq!(ids(friend.card()), set(&[&tablet, &old, &x]));
     friend.learn(&x.cards(), later).unwrap();
     assert_eq!((ids(friend.card()), friend.odd()), (set(&[&tablet, &x]), false));
+}
+
+/// A phone came by a vault key, and the finder's removal, which names nobody, ended that key. The
+/// owner says that the phone is theirs: that holds on both, whoever is asked (seed 701944).
+#[test]
+fn t33_the_answer_holds_for_who_came_by_a_vault_key() {
+    let mut rng = SeededRandom::new(33);
+    let mut tablet = Dev::first(&mut rng);
+    let mut lost = tablet.add(2, &mut rng);
+    let k = Secret::new(&mut rng);
+    tablet.me.add_key(&tablet.keys.sign, sign_public(&k)).unwrap();
+    let keys = DeviceKeys::new(&mut rng);
+    tablet.me.sign(&k, vec![Word::Device(keys.entry([3; 32], "Handy", 6))]).unwrap();
+    let mut phone = Dev { me: Me::from(tablet.me.secret.clone(), tablet.cards()), keys };
+    lost.me.forge(&lost.keys.sign, Word::Off { off: vec![], stay: vec![], against: vec![] });
+    let phone_id = phone.id();
+    for d in [&mut tablet, &mut phone] {
+        d.hear(&lost.cards(), T);
+        assert!(d.me.card().device(&phone_id).is_none());
+    }
+    let (mine, said) = ([tablet.id(), phone.id()], [tablet.cards(), phone.cards()]);
+    for d in [&mut tablet, &mut phone] {
+        d.me.settle(&d.keys.sign, &mine, &said).unwrap();
+        assert_eq!(d.ids(), mine.iter().copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    }
+    for _ in 0..2 {
+        phone.hear(&tablet.cards(), T);
+        tablet.hear(&phone.cards(), T);
+    }
+    for d in [&tablet, &phone] {
+        assert_eq!((ids(d.me.card()), d.me.clash()), (set(&[&tablet, &phone]), vec![]));
+    }
 }

@@ -13,6 +13,7 @@ use crate::sync::SyncEngine;
 pub type FriendsOverview = view::Overview;
 pub type FriendsMe = view::Me;
 pub type FriendsDevice = view::MyDevice;
+pub type FriendsOffDevice = view::OffDevice;
 pub type FriendInfo = view::Friend;
 pub type FriendRules = view::Rules;
 pub type FriendShare = view::Share;
@@ -26,7 +27,8 @@ pub type FriendsTask = view::StudyTask;
 pub type FriendsSettings = view::Settings;
 pub type FriendsWays = view::Ways;
 pub type FriendsRelay = view::RelayRow;
-pub type FriendsVault = view::Vault;
+pub type FriendsRemoved = view::Removed;
+pub type FriendsPausedDevice = view::PausedDevice;
 pub type FriendsTwin = view::Twin;
 pub type FriendMessage = view::Message;
 pub type FriendPart = view::Part;
@@ -56,7 +58,9 @@ pub struct FriendsOverview {
     pub ways: FriendsWays,
     pub unread: u32,
     pub waiting: u32,
-    pub vault: FriendsVault,
+    pub removed: Vec<FriendsRemoved>,
+    pub newer_own: bool,
+    pub paused: Vec<FriendsPausedDevice>,
     pub twin: Option<FriendsTwin>,
 }
 
@@ -69,6 +73,13 @@ pub struct FriendsMe {
 }
 
 #[uniffi::remote(Record)]
+pub struct FriendsOffDevice {
+    pub id: String,
+    pub name: String,
+    pub added: u64,
+}
+
+#[uniffi::remote(Record)]
 pub struct FriendsDevice {
     pub id: String,
     pub name: String,
@@ -78,6 +89,7 @@ pub struct FriendsDevice {
     pub added: u64,
     pub heard: bool,
     pub brings: Vec<String>,
+    pub brings_off: Vec<FriendsOffDevice>,
 }
 
 #[uniffi::remote(Record)]
@@ -236,11 +248,19 @@ pub struct FriendsRelay {
 }
 
 #[uniffi::remote(Record)]
-pub struct FriendsVault {
-    pub state: String,
-    pub at: u64,
+pub struct FriendsRemoved {
+    pub id: String,
     pub name: String,
-    pub friends: u32,
+    pub others: Vec<String>,
+    pub unpaired: bool,
+    pub cloud: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct FriendsPausedDevice {
+    pub id: String,
+    pub name: String,
+    pub by: String,
 }
 
 #[uniffi::remote(Record)]
@@ -372,6 +392,8 @@ pub enum FriendsNews {
     File { hash: String, state: FriendFileState, done: u64, total: u64, path: String },
     RemovedHere,
     DevicesUnclear,
+    WentWith { name: String, others: Vec<String> },
+    Paused { name: String, by: String },
     Damaged,
 }
 
@@ -537,12 +559,15 @@ impl SyncEngine {
     pub fn friends_forget(&self) -> R<()> {
         Ok(self.apart()?.friends_forget()?)
     }
-    /// Asks the cloud for a profile, because the user wants to know.
-    pub fn friends_vault_find(&self) -> R<FriendsVault> {
-        Ok(self.apart()?.friends_vault_find()?)
+    /// "{name} wurde entfernt. Stimmt das?" (`FriendsOverview.paused`). Yes ends the pairing. No:
+    /// ask which are theirs, of `me.devices` and all of `paused`, and give the whole list to
+    /// `friendsSettleDevices`; only without a profile here (`ready` false) no is said by this.
+    pub fn friends_paused_answer(&self, device: String, right: bool) -> R<()> {
+        Ok(self.apart()?.friends_paused_answer(&device, right)?)
     }
-    pub fn friends_vault_restore(&self) -> R<()> {
-        Ok(self.apart()?.friends_vault_restore()?)
+    /// The notice in `FriendsOverview.removed` was read.
+    pub fn friends_removed_read(&self, device: String) -> R<()> {
+        Ok(self.apart()?.friends_removed_read(&device)?)
     }
     /// n0te is in front, or not.
     pub fn friends_awake(&self, on: bool) -> R<()> {
@@ -605,12 +630,20 @@ pub fn friends_trouble_words(id: String) -> FriendsWords {
     view::trouble(&id, false)
 }
 #[uniffi::export]
-pub fn friends_vault_words(id: String) -> FriendsWords {
-    view::vault(&id, false)
+pub fn friends_removed_words(removed: FriendsRemoved) -> FriendsWords {
+    view::removed(&removed, false)
+}
+#[uniffi::export]
+pub fn friends_paused_words(name: String, by: String) -> FriendsWords {
+    view::paused(&name, &by, false)
 }
 /// Unclear devices: "odd", "in_doubt", "doubts_us", "group", "heard", "unheard", "removed_here", "own",
 /// "brought".
 /// `founder`: who leads the group, for "group".
+#[uniffi::export]
+pub fn friends_went_with_words(name: String, others: Vec<String>) -> FriendsWords {
+    view::went_with(&name, &others, false)
+}
 #[uniffi::export]
 pub fn friends_doubt_words(id: String, name: String, founder: String) -> FriendsWords {
     view::doubt(&id, &name, &founder, false).unwrap_or(view::Words { title: id, text: String::new() })

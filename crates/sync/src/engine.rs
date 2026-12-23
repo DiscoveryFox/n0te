@@ -767,20 +767,8 @@ impl Engine {
 
     /// Forgets an own device (it can no longer sync with this one).
     pub fn remove_device(&self, id: &str) -> Result<()> {
-        let pid = parse_id(id)?;
-        {
-            let mut st = self.inner.state.lock().expect("state");
-            st.devices.retain(|d| d.id != id);
-            st.save_devices()?;
-        }
-        self.inner.together_forget(id);
-        self.inner.friends.unpaired(id);
-        if self.inner.synced.lock().expect("synced").remove(id).is_some() {
-            self.inner.synced_dirty.store(true, Ordering::SeqCst);
-        }
-        if let Some(s) = self.inner.sessions.lock().expect("sessions").remove(&own_key(pid)) {
-            s.conn.close(4u32.into(), b"unpaired");
-        }
+        parse_id(id)?;
+        self.inner.forget_device(id);
         Ok(())
     }
 
@@ -1658,6 +1646,8 @@ fn spawn_dial(rt: &tokio::runtime::Runtime, inner: &Arc<Inner>, id: EndpointId, 
 /// that ended sooner (replaced, refused as a duplicate, dropped at once) keeps the wait
 /// growing, so two connections can never take turns every second.
 const STEADY: Duration = Duration::from_secs(20);
+/// Why an own device isn't let in while sync rests with it.
+const RESTS: &str = "Abgleich ruht";
 
 /// Keeps an own device connected (redials with backoff while it is paired).
 async fn dial_loop(inner: Arc<Inner>, id: EndpointId, mut first: Option<Established>) {
@@ -1667,6 +1657,16 @@ async fn dial_loop(inner: Arc<Inner>, id: EndpointId, mut first: Option<Establis
             break;
         }
         let Some(addr) = inner.device_addr(&id) else { break };
+        // pkg F3: sync rests with it until the user has answered.
+        if inner.friends.is_paused(&id.to_string()) {
+            first = None;
+            tokio::select! {
+                _ = inner.kick.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = inner.shutdown.notified() => break,
+            }
+            continue;
+        }
         let existing = inner.sessions.lock().expect("sessions").get(&own_key(id)).cloned();
         if let Some(s) = existing {
             tokio::select! {
@@ -1688,6 +1688,8 @@ async fn dial_loop(inner: Arc<Inner>, id: EndpointId, mut first: Option<Establis
                     backoff = Duration::from_secs(1);
                 }
             }
+            // (It asks its user first: nothing to report here.)
+            Err(Error::Rejected(reason)) if reason == RESTS => {}
             Err(Error::Rejected(reason)) => (inner.emit)(Event::SyncError { message: format!("Gerät lehnt ab: {reason}") }),
             Err(_) => {}
         }
@@ -1831,7 +1833,9 @@ async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
     let mut needs_ok = false;
     let decision: std::result::Result<Kind, String> = match auth {
         Auth::Own => {
-            if inner.is_device(&peer) {
+            if inner.friends.is_paused(&peer.to_string()) {
+                Err(RESTS.into())
+            } else if inner.is_device(&peer) {
                 inner.touch_device(&peer, &name, &addr);
                 Ok(Kind::Own)
             } else {
@@ -2415,6 +2419,9 @@ impl Inner {
     }
 
     fn register(&self, s: &Arc<Session>) -> bool {
+        if matches!(s.kind, Kind::Own) && self.friends.is_paused(&s.peer.to_string()) {
+            return false;
+        }
         let replaced = {
             let mut map = self.sessions.lock().expect("sessions");
             if let Some(old) = map.get(&s.key()) {
@@ -2694,6 +2701,52 @@ impl Inner {
             }
             d.last_seen = now_secs();
             let _ = st.save_devices();
+        }
+    }
+
+    fn forget_device(&self, id: &str) {
+        let Ok(pid) = parse_id(id) else { return };
+        {
+            let mut st = self.state.lock().expect("state");
+            st.devices.retain(|d| d.id != id);
+            if let Err(e) = st.save_devices() {
+                n0te_platform::diag::error("sync", format!("devices: {e}"));
+            }
+        }
+        self.together_forget(id);
+        self.friends.unpaired(id);
+        if self.synced.lock().expect("synced").remove(id).is_some() {
+            self.synced_dirty.store(true, Ordering::SeqCst);
+        }
+        let old = self.sessions.lock().expect("sessions").remove(&own_key(pid));
+        if let Some(s) = old {
+            s.conn.close(4u32.into(), b"unpaired");
+        }
+    }
+
+    /// Own devices' names by id.
+    fn device_names(&self) -> HashMap<String, String> {
+        self.state.lock().expect("state").devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect()
+    }
+
+    fn cloud_linked(&self) -> bool {
+        self.cloud.get().is_some_and(|c| c.linked())
+    }
+
+    /// pkg F3: sync rests with other devices than before. Whoever rests is hung up on, the others
+    /// are called soon.
+    fn pause_changed(&self, was: impl Fn(&str) -> bool, is: impl Fn(&str) -> bool) {
+        let ids: Vec<String> = self.device_names().into_keys().collect();
+        for id in ids.iter().filter(|id| is(id)) {
+            let Ok(pid) = parse_id(id) else { continue };
+            let s = self.sessions.lock().expect("sessions").get(&own_key(pid)).cloned();
+            if let Some(s) = s {
+                s.conn.close(8u32.into(), b"paused");
+                self.unregister(&s);
+            }
+        }
+        if ids.iter().any(|id| was(id) && !is(id)) {
+            self.kick.notify_waiters();
         }
     }
 

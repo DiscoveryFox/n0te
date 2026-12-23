@@ -84,7 +84,6 @@ fn without_friends_the_engine_has_none_and_keeps_what_was_there() {
     assert!(!o.ready && o.trouble.is_empty() && o.friends.is_empty());
     assert!(e.friends_code().is_err());
     assert!(e.friends_start("Jonas", 0).is_err());
-    assert_eq!(e.friends_vault_find().unwrap().state, "none");
     e.friends_awake(true);
     e.network_change();
     std::thread::sleep(Duration::from_millis(500));
@@ -103,4 +102,35 @@ fn without_friends_the_engine_has_none_and_keeps_what_was_there() {
     e.shutdown();
     drop(e);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Sync rests with an own device while the user is asked whether it was rightly taken off. Without
+/// friends nobody would ask: it syncs as ever.
+#[test]
+fn without_friends_sync_rests_with_nobody() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let root = |n: &str| std::env::temp_dir().join(format!("n0te-sync-friends-off-{n}-{}-{}", std::process::id(), n0te_core::ids::new_id(9)));
+    let (here, there) = (root("rests"), root("other"));
+    let (a, b) = (engine(&here), engine(&there));
+    b.accept_pair(&a.pair_code().unwrap()).unwrap();
+    let online = |a: &Engine, b: &Engine| a.devices().iter().any(|d| d.online) && b.devices().iter().any(|d| d.online);
+    until("both online", || online(&a, &b));
+    let node = b.node_id();
+    drop(a);
+    std::fs::write(here.join("sync/friends-paused.json"), format!(r#"{{"devices":{{"{node}":{{"id":"x","name":"Tablet"}}}}}}"#)).unwrap();
+    let a = engine(&here);
+    assert_eq!(a.friends().paused.len(), 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!online(&a, &b) && a.devices().len() == 1, "the pairing is there, and rests");
+    drop(a);
+
+    n0te_core::friends::keep_off(true);
+    let a = engine(&here);
+    n0te_core::friends::keep_off(false);
+    assert!(a.friends().paused.is_empty());
+    until("it syncs", || online(&a, &b));
+    drop((a, b));
+    for r in [here, there] {
+        let _ = std::fs::remove_dir_all(r);
+    }
 }

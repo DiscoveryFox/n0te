@@ -29,7 +29,7 @@ use iced::widget::image::Handle;
 use iced::widget::qr_code;
 use iced::widget::{Space, container, row};
 use iced::{Element, Length, Rectangle, Task};
-use n0te_core::friends::{self as words, Code, Friend, Group, Message as Note, News, Overview, Part, Stage, Vault};
+use n0te_core::friends::{self as words, Code, Friend, Group, Message as Note, News, Overview, Part, Stage};
 
 use crate::app::{App, Message, Screen};
 use crate::friends_api as api;
@@ -145,7 +145,6 @@ pub struct Friends {
     // The first page.
     pub name: Option<String>,
     pub colour: Option<u32>,
-    pub vault: Option<Vault>,
     pub busy: bool,
 
     // Adding a friend.
@@ -291,9 +290,6 @@ pub enum Msg {
     Name(String),
     Colour(u32),
     Start,
-    VaultFind,
-    VaultFound(Vault),
-    VaultRestore,
     Restored,
     TakeTwin(String),
     TwinLater,
@@ -700,22 +696,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.friends.busy = true;
             return call(app, move || api::start(name.trim(), colour), |()| Msg::Restored);
         }
-        Msg::VaultFind => {
-            app.friends.busy = true;
-            return call(app, api::vault_find, Msg::VaultFound);
-        }
-        Msg::VaultFound(v) => {
-            app.friends.busy = false;
-            app.friends.vault = Some(v);
-        }
-        Msg::VaultRestore => {
-            app.friends.busy = true;
-            return call(app, api::vault_restore, |()| Msg::Say(tr("Alle früheren Geräte sind abgemeldet. Hast du noch eins, kopple es neu.").into()));
-        }
         // The profile is there.
         Msg::Restored => {
             let f = &mut app.friends;
-            (f.busy, f.vault, f.name, f.colour) = (false, None, None, None);
+            (f.busy, f.name, f.colour) = (false, None, None);
             return reload(app);
         }
         Msg::TakeTwin(d) => return call(app, move || api::use_other(&d), |()| Msg::Done),
@@ -1029,6 +1013,14 @@ pub fn on_live(app: &mut App, n: News) -> Task<Message> {
             if let Some(w) = words::doubt("own", "", "", en()) {
                 tell(app, "own", w.title, w.text);
             }
+        }
+        News::Paused { name, by } => {
+            let w = words::paused(&name, &by, en());
+            tell(app, "own", w.title, w.text);
+        }
+        News::WentWith { name, others } => {
+            let w = words::went_with(&name, &others, en());
+            tell(app, "own", w.title, w.text);
         }
         News::File { hash, state, done, total, .. } => {
             app.friends.files.insert(hash, (state, done, total));

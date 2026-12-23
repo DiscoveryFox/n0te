@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use iroh::EndpointAddr;
+use n0te_core::friends::{PausedDevice, Removed};
 use n0te_friends::{FileOffer, Millis};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,17 @@ pub(super) struct Notes {
     pub addrs: BTreeMap<String, EndpointAddr>,
     /// Own devices on the profile (device → node id): to know which one it was that is gone.
     pub mine: BTreeMap<String, String>,
+    /// Device → node id of the pairing it really came through, or said so over: no mere claim.
+    pub through: BTreeMap<String, String>,
+    /// Device → node id (that pairing, else what the list claimed) of those that went off the
+    /// profile and weren't looked at yet: the own devices disagree.
+    pub off: BTreeMap<String, String>,
+    /// Devices the user took off on this one: their pairing ends without another question.
+    pub taken: BTreeSet<String>,
+    /// Paused devices the user was already notified of.
+    pub asked: BTreeSet<String>,
+    /// Own devices that were taken off here, until the user has read it.
+    pub removed: Vec<Removed>,
     /// Node ids of own devices that were taken off the profile: they don't get it back by merely
     /// asking (a lost device is still paired with those that haven't heard of it).
     pub gone: BTreeSet<String>,
@@ -37,7 +49,30 @@ pub(super) struct Notes {
     pub gives: Vec<Give>,
     /// Files we asked for (hash →).
     pub wants: BTreeMap<String, Want>,
-    pub saved: Saved,
+    /// Cloud vaults a test version's copy of the profile was taken out of.
+    pub swept: BTreeSet<String>,
+}
+
+/// With which own devices sync rests, and why. Beside the profile, so that it holds from the first
+/// moment after a start, and without one too. Nothing of the pairing or the notes is touched: such
+/// a device counts as one that is off, and what changed meanwhile goes out when the rest ends.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Paused {
+    /// This device itself was taken off: with all, but those paired by hand since.
+    pub all: bool,
+    pub by_hand: BTreeSet<String>,
+    /// Node id → the question.
+    pub devices: BTreeMap<String, PausedDevice>,
+}
+
+impl Paused {
+    pub fn read(path: &Path) -> Paused {
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn has(&self, node: &str) -> bool {
+        self.devices.contains_key(node) || (self.all && !self.by_hand.contains(node))
+    }
 }
 
 /// A notebook shared with a friend.
@@ -84,17 +119,6 @@ pub(super) struct Want {
     pub failed: bool,
 }
 
-/// The last copy in the cloud's vault.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub(super) struct Saved {
-    pub at: Millis,
-    /// What was in it.
-    pub mark: String,
-    /// The vault it went to.
-    pub vault: String,
-}
-
 /// Somebody who names a thousand devices doesn't fill the file.
 const MANY: usize = 500;
 
@@ -105,6 +129,13 @@ impl Notes {
     pub fn write(&self, path: &Path) -> bool {
         let Ok(b) = serde_json::to_vec(self) else { return false };
         n0te_core::store::write_atomic(path, &b).is_ok() && n0te_platform::fs::make_private(path).is_ok()
+    }
+    /// The user hears of a device that is off, until they say that they read it.
+    pub fn tell_removed(&mut self, r: Removed) {
+        self.removed.retain(|x| x.id != r.id);
+        self.removed.push(r);
+        let n = self.removed.len();
+        self.removed.drain(..n.saturating_sub(16));
     }
     /// Old things go.
     pub fn tidy(&mut self, now: Millis) {

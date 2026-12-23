@@ -248,3 +248,47 @@ fn strangers_get_a_reject_not_a_session() {
     drop(a);
     let _ = std::fs::remove_dir_all(&ra);
 }
+
+/// As the engine writes to own devices about friends (`engine::friends::Ours`, its first kinds).
+#[derive(serde::Serialize)]
+enum Ours {
+    #[allow(dead_code)]
+    Here,
+    Entry { entry: Vec<u8> },
+}
+
+/// A paired device asks to be taken on the friends profile, but names the address of another one:
+/// refused before anything counts. The same with its own address is taken on.
+#[test]
+fn an_entry_for_another_device_is_refused_before_it_is_added() {
+    let ra = root("entry");
+    let a = engine(&ra, "Laptop");
+    a.friends_start("Mia", 1).unwrap();
+    let code = PairCode::parse(&a.pair_code().unwrap()).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let ep = rt.block_on(async { Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind_addr("127.0.0.1:0").unwrap().secret_key(SecretKey::generate()).alpns(vec![ALPN.to_vec()]).bind().await.unwrap() });
+    let (conn, mut send, _recv) = rt.block_on(async {
+        let conn = ep.connect(code.addr.clone(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let proof = proto::pair_proof(&code.secret, &code.addr.id, &ep.id());
+        proto::write_msg(&mut send, &Msg::Hello { proto: proto::PROTO, name: "Rogue".into(), addr: ep.addr(), auth: Auth::Pair { proof } }).await.unwrap();
+        assert!(matches!(proto::read_msg(&mut recv).await.unwrap(), Msg::Welcome { .. }));
+        (conn, send, recv)
+    });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut ask = |at: [u8; 32]| {
+        let entry = n0te_friends::NewDevice::new(at, "Tablet", &mut n0te_friends::OsRandom).entry(now);
+        let m = Msg::Live(proto::encode(&Live::Friends { data: proto::encode(&Ours::Entry { entry }) }));
+        rt.block_on(proto::write_msg(&mut send, &m)).unwrap();
+    };
+    ask([7; 32]);
+    std::thread::sleep(Duration::from_secs(1));
+    let o = a.friends();
+    assert!(o.me.devices.len() == 1 && o.removed.is_empty() && o.unclear.is_empty(), "{:?}", o.me.devices);
+    ask(*ep.id().as_bytes());
+    wait("its own is taken on", || a.friends().me.devices.len() == 2);
+    drop(conn);
+    rt.block_on(ep.close());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&ra);
+}

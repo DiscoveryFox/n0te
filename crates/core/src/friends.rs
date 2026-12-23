@@ -67,7 +67,13 @@ pub struct Overview {
     pub unread: u32,
     /// Own messages that haven't reached everybody yet.
     pub waiting: u32,
-    pub vault: Vault,
+    /// Own devices that were taken off and the user hasn't confirmed reading of yet ([`removed`]).
+    pub removed: Vec<Removed>,
+    /// Another own device has a newer n0te, and something of it can't be read here before this one is
+    /// updated ([`trouble`]: "newer_own").
+    pub newer_own: bool,
+    /// Own devices another one took off: a question each ([`paused`]).
+    pub paused: Vec<PausedDevice>,
     /// An own device has another friends profile: the user has to choose one.
     pub twin: Option<Twin>,
 }
@@ -98,6 +104,19 @@ pub struct MyDevice {
     /// The devices (`id`) that came by way of this one: they go along when it is taken off, unless
     /// the user says that they still have them.
     pub brings: Vec<String>,
+    /// Those of `brings` that are off already, only because this one had said so: they aren't among
+    /// the person's devices. To be shown apart and never ticked beforehand, one of them may be
+    /// another lost one ([`doubt`]: "brought_off").
+    pub brings_off: Vec<OffDevice>,
+}
+
+/// An own device that was taken off the profile.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OffDevice {
+    pub id: String,
+    pub name: String,
+    pub added: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -339,18 +358,29 @@ pub struct RelayRow {
     pub trouble: String,
 }
 
-/// The friends profile in the cloud's vault.
+/// An own device that sync rests with: another own one took it off ([`paused`]). Until the user has
+/// answered nothing goes there and nothing comes from there; nothing is lost either.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Vault {
-    /// "none" (no cloud), "open" (the vault has no recovery code: the profile isn't put there),
-    /// "saved", "due" (soon), "found" (one lies there and this device has none: it can be brought
-    /// back; only known after asking for it).
-    pub state: String,
-    pub at: u64,
-    /// For "found": whose it is.
+pub struct PausedDevice {
+    pub id: String,
     pub name: String,
-    pub friends: u32,
+    /// Which one took it off; "" if that isn't known.
+    pub by: String,
+}
+
+/// An own device that was taken off here, for a notice that stays until it was read ([`removed`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Removed {
+    pub id: String,
+    pub name: String,
+    /// Who went with it without being asked about.
+    pub others: Vec<String>,
+    /// Its pairing ended too.
+    pub unpaired: bool,
+    /// The cloud is linked: its login there still counts.
+    pub cloud: bool,
 }
 
 /// Another profile on an own device.
@@ -557,8 +587,70 @@ pub enum News {
     RemovedHere,
     /// The own devices disagree which of them are this person's ([`Overview::unclear`]).
     DevicesUnclear,
+    /// An own device was unpaired, and `others` went off the profile with it: it had let them in,
+    /// and this device isn't paired with them ([`went_with`]).
+    WentWith { name: String, others: Vec<String> },
+    /// Another own device took this one off, and sync rests with it ([`Overview::paused`]).
+    Paused { name: String, by: String },
     /// Something on the disk was damaged and set aside; the rest goes on.
     Damaged,
+}
+
+/// The question about a [`PausedDevice`].
+pub fn paused(name: &str, by: &str, english: bool) -> Words {
+    let mut w = if by.is_empty() {
+        words(
+            english,
+            ("{} wurde entfernt. Stimmt das?", "Es ist von der Liste deiner Geräte. Bis du antwortest, ruht der Abgleich mit {}. Es geht nichts verloren."),
+            ("{} was removed. Is that right?", "It is off the list of your devices. Until you answer, syncing with {} is paused. Nothing gets lost."),
+        )
+    } else {
+        words(
+            english,
+            ("{} wurde von {by} entfernt. Stimmt das?", "Bis du antwortest, ruht der Abgleich mit {}. Es geht nichts verloren. Hast du {by} verloren, sag nein."),
+            ("{by} removed {}. Is that right?", "Until you answer, syncing with {} is paused. Nothing gets lost. If you have lost {by}, say no."),
+        )
+    };
+    for t in [&mut w.title, &mut w.text] {
+        *t = t.replace("{by}", by).replace("{}", name);
+    }
+    w
+}
+
+/// The notice about a [`Removed`] device.
+pub fn removed(r: &Removed, english: bool) -> Words {
+    let w = |de: &'static str, en: &'static str| if english { en } else { de };
+    let mut t = vec![if r.unpaired {
+        w("Es gehört nicht mehr zu deinen Geräten und gleicht nichts mehr mit diesem hier ab.", "It is no longer one of your devices and doesn't sync with this one any more.").to_string()
+    } else {
+        w("Es gehört nicht mehr zu deinen Geräten. Steht es noch in der Geräteliste, entferne es auch dort.", "It is no longer one of your devices. If it is still in the list of devices, remove it there too.").to_string()
+    }];
+    if !r.others.is_empty() {
+        t.push(w("Mit entfernt, weil sie darüber dazukamen: {}. Hast du eins davon noch, kopple es neu.", "Removed with it, because they were added by way of it: {}. If you still have one of them, pair it again.").replace("{}", &r.others.join(", ")));
+    }
+    if r.cloud {
+        t.push(
+            w(
+                "Was n0te nicht kann: Seine Anmeldung bei deiner Cloud gilt weiter. Beende sie im Konto bei Google oder Microsoft. Nutzt du einen Wiederherstellungscode, schalte den Schutz danach aus und wieder ein: Dann gilt ein neuer.",
+                "What n0te can't do: its login to your cloud still counts. End it in your account at Google or Microsoft. If you use a recovery code, then switch the protection off and on again: a new one counts from then on.",
+            )
+            .to_string(),
+        );
+    }
+    Words { title: w("{} ist entfernt", "{} is removed").replace("{}", &r.name), text: t.join(" ") }
+}
+
+/// The words for [`News::WentWith`].
+pub fn went_with(name: &str, others: &[String], english: bool) -> Words {
+    let mut w = words(
+        english,
+        ("Mit {} entfernt", "Diese Geräte kamen über {} dazu und gelten nicht mehr als deine: {others}. Hast du eins davon noch, kopple es neu."),
+        ("Removed with {}", "These devices were added by way of {} and no longer count as yours: {others}. If you still have one of them, pair it again."),
+    );
+    for t in [&mut w.title, &mut w.text] {
+        *t = t.replace("{others}", &others.join(", ")).replace("{}", name);
+    }
+    w
 }
 
 /// How many characters a notification shows.
@@ -785,9 +877,19 @@ pub fn trouble(id: &str, english: bool) -> Words {
             english,
             (
                 "Der Schlüssel ist beschädigt",
-                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Fang hier neu an und verbinde dieses Gerät dann noch einmal mit einem anderen eigenen: So kommen Freunde und Unterhaltungen von dort zurück.",
+                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Fang hier neu an und kopple dieses Gerät dann noch einmal mit einem anderen eigenen: So kommen Freunde und Unterhaltungen von dort zurück.",
             ),
             ("The key is damaged", "This device's friends key can't be read any more. Start anew here, then pair this device once more with another one of yours: friends and conversations come back from there."),
+        ),
+        "old" => words(
+            english,
+            ("Von einer Testversion", "Die Freunde auf diesem Gerät stammen aus einer Testversion von n0te und lassen sich nicht übernehmen. Fang hier neu an."),
+            ("From a test version", "Friends on this device come from a test version of n0te and can't be taken over. Start anew here."),
+        ),
+        "newer_own" => words(
+            english,
+            ("Ein anderes Gerät ist neuer", "Eins deiner Geräte hat ein neueres n0te und sagt etwas, das dieses hier noch nicht versteht. Aktualisiere n0te hier."),
+            ("Another device is newer", "One of your devices has a newer n0te and says something this one doesn't understand yet. Update n0te here."),
         ),
         "newer" => words(
             english,
@@ -833,8 +935,8 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
         "unheard" => words(english, ("Weiß es noch nicht", "Bis dahin schreibt {} noch an das entfernte Gerät."), ("Doesn't know yet", "Until then {} still writes to the removed device.")),
         "removed_here" => words(
             english,
-            ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
-            ("This device was removed", "Another device of yours took it off your list. Friends are off here. If that wasn't you, say so: your friends then compare the four words with you again."),
+            ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus, und der Abgleich mit deinen Geräten ruht. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
+            ("This device was removed", "Another device of yours took it off your list. Friends are off here, and syncing with your devices is paused. If that wasn't you, say so: your friends then compare the four words with you again."),
         ),
         "own" => words(
             english,
@@ -846,41 +948,22 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
             ("Welche hast du noch?", "Diese Geräte kamen über {} dazu. Was du nicht auswählst, wird mit entfernt."),
             ("Which ones do you still have?", "These devices were added by way of {}. The ones you don't choose are removed too."),
         ),
+        "remove" => words(
+            english,
+            ("{} entfernen?", "Es gehört dann nicht mehr zu deinen Geräten: Freunde schreiben ihm nicht mehr, und es wird entkoppelt. Notizen, die schon darauf sind, bleiben dort."),
+            ("Remove {}?", "It is no longer one of your devices then: friends don't write to it any more, and it is unpaired. Notes that are on it already stay there."),
+        ),
+        "brought_off" => words(
+            english,
+            ("Schon entfernt", "Wurde schon entfernt. Nur ankreuzen, wenn du es in der Hand hast."),
+            ("Removed already", "Was removed already. Only choose it if you are holding it."),
+        ),
         _ => return None,
     };
     for t in [&mut w.title, &mut w.text] {
         *t = t.replace("{founder}", founder).replace("{}", name);
     }
     Some(w)
-}
-
-/// The words for the profile's place in the cloud ([`Vault::state`]).
-pub fn vault(id: &str, english: bool) -> Words {
-    match id {
-        "open" => words(
-            english,
-            (
-                "Nicht in der Cloud gesichert",
-                "Dein Freunde-Profil kommt nur in die Cloud, wenn sie mit einem Wiederherstellungscode geschützt ist. Ohne ihn könnte jeder mit Zugang zum Konto sich als du ausgeben.",
-            ),
-            ("Not saved in the cloud", "Your friends profile only goes into the cloud when that is protected by a recovery code. Without one, anybody with access to the account could pose as you."),
-        ),
-        "saved" => words(english, ("In der Cloud gesichert", "Freunde und Unterhaltungen, mit deinem Wiederherstellungscode verschlüsselt."), ("Saved in the cloud", "Friends and conversations, encrypted with your recovery code.")),
-        "due" => words(english, ("Wird gesichert", ""), ("Being saved", "")),
-        "found" => words(
-            english,
-            (
-                "In der Cloud liegt ein Freunde-Profil",
-                "Hol es nur zurück, wenn du keines der Geräte von damals mehr hast: Sie zählen dann nicht mehr als deine. Hast du noch eins, verbinde dich lieber damit.",
-            ),
-            ("There is a friends profile in the cloud", "Bring it back only if you don't have any of the devices from then: they won't count as yours any more. If you still have one, connect to it instead."),
-        ),
-        _ => words(
-            english,
-            ("Nur auf deinen Geräten", "Verlierst du alle, sind Freunde und Unterhaltungen weg. Mit einer geschützten Cloud kannst du sie zurückholen."),
-            ("Only on your devices", "If you lose all of them, friends and conversations are gone. With a protected cloud you can bring them back."),
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -910,8 +993,8 @@ mod tests {
                 let w = doubt(d, "Lena", "Alex", en).unwrap();
                 assert!(!w.title.is_empty() && !format!("{w:?}").contains("{}"), "{d}");
             }
-            for t in ["busy", "newer", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
-                assert!(!trouble(t, en).title.is_empty() && !vault(t, en).title.is_empty());
+            for t in ["busy", "newer", "newer_own", "old", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
+                assert!(!trouble(t, en).title.is_empty());
             }
         }
         // The switches are fields of the settings.

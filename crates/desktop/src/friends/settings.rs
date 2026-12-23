@@ -164,15 +164,6 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     }
     v.push(rows::card(tr("Einstellungen für Freunde"), l));
     v.push(rows::card(tr("Wege"), ways(o)));
-    let b = words::vault(&o.vault.state, en());
-    let mut c = column![strong(b.title, 14.5)].spacing(5);
-    if !b.text.is_empty() {
-        c = c.push(small(b.text).size(13.5));
-    }
-    if matches!(o.vault.state.as_str(), "saved" | "due") {
-        c = c.push(small(tr("Wer den Wiederherstellungscode hat, ist für deine Freunde du. Bewahre ihn wie ein Gerät auf.")).size(13.5));
-    }
-    v.push(column![rows::card_title(tr("Sicherung")), look::card(c)].spacing(9).into());
     v.push(rows::card("", vec![go(tr("Wie sicher ist das?"), None, "", sm(Msg::Open(Some(Sub::Safe))))]));
     v
 }
@@ -281,7 +272,6 @@ fn safe<'a>() -> Vec<Element<'a, Message>> {
         (tr("Lesen könnt es nur ihr"), tr("Alles ist verschlüsselt, bevor es dein Gerät verlässt. Relays, Google und Freunde, die etwas weitertragen, sehen nicht, was drin steht.")),
         (tr("Was andere trotzdem merken"), tr("Relays sehen Internetadresse, Zeit und Größe und können dich über Wochen wiedererkennen, aber nicht, wer du bist. Wer etwas weiterträgt, weiß, von wem es kommt und für wen es ist.")),
         (tr("Verlorenes Gerät"), tr("Wer es hat, kann mitlesen und als du schreiben, bis deine Freunde von der Entfernung wissen. Nimm es deshalb sofort von der Liste.")),
-        (tr("Wiederherstellungscode"), tr("Wer den Wiederherstellungscode hat, ist für deine Freunde du. Bewahre ihn wie ein Gerät auf.")),
         (tr("Auf diesem Gerät"), tr("Gespräche und Schlüssel liegen hier unverschlüsselt. Es schützen sie nur die Rechte deines Benutzerkontos.")),
         (tr("Alte Nachrichten"), tr("Fällt ein Gerät in fremde Hände, lassen sich damit auch früher abgefangene Nachrichten öffnen.")),
     ];

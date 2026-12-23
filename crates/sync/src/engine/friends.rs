@@ -23,15 +23,14 @@ mod hub;
 mod links;
 mod notes;
 mod study;
-mod vault;
 
 pub use alone::friends_alone;
 
 use std::sync::mpsc::Sender;
 use std::sync::{Condvar, Weak};
 
-use n0te_core::friends::{News, Twin};
-use n0te_friends::{ChatId, FileOffer, Friends, Millis, PersonId};
+use n0te_core::friends::{News, PausedDevice, Removed, Twin};
+use n0te_friends::{ChatId, DeviceId, FileOffer, Friends, Millis, PersonId};
 use n0te_friends_net::{Clock, Net, Pace, Relay, drive::Store};
 use serde::{Deserialize, Serialize};
 
@@ -52,8 +51,6 @@ pub struct FriendsOptions {
     pub store: Option<Arc<dyn Store>>,
     /// Where files shared from Drive are read.
     pub shared: Option<Vec<String>>,
-    /// How long after a change the profile is copied into the cloud's vault.
-    pub settle: Option<Duration>,
     /// Nothing by itself until the app says it is in front ([`Engine::friends_awake`]): phones
     /// and tablets.
     pub asleep: bool,
@@ -80,9 +77,9 @@ impl FriendsOptions {
 /// What the person's own devices say to each other ([`Live::Friends`]).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Ours {
-    /// "This device has a friends profile." `weight`: 2 with friends, 1 with a code somebody may
+    /// "This device has a friends profile", and is `device` on its list. `weight`: 2 with friends, 1 with a code somebody may
     /// use, 0 with nothing in it.
-    Here { person: PersonId, name: String, weight: u8, friends: u32 },
+    Here { person: PersonId, device: DeviceId, name: String, weight: u8, friends: u32 },
     /// "Take me on": a device without one, or whose own gives way (`n0te_friends::NewDevice`).
     Entry { entry: Vec<u8> },
     /// The profile, with its keys and conversations, in pieces.
@@ -123,6 +120,7 @@ pub(super) struct Part {
     trouble: Mutex<&'static str>,
     around: Mutex<Around>,
     closed: AtomicBool,
+    paused: Mutex<notes::Paused>,
     /// Pages waiting for their notes ([`Engine::friends_notes`]).
     asking: AtomicU64,
 }
@@ -143,6 +141,8 @@ pub(super) struct Run {
     /// Files on their way here or to friends: bytes so far.
     moving: Mutex<HashMap<[u8; 32], u64>>,
     twin: Mutex<Option<Twin>>,
+    /// Held while the user's own word on a device is carried out and noted.
+    taking: Mutex<()>,
     drive: AtomicBool,
     removed: AtomicBool,
 }
@@ -185,6 +185,14 @@ fn plain(e: n0te_friends::Error) -> Error {
     )
 }
 
+/// Everybody on the list, this device too.
+fn own_ids(f: &Friends) -> HashSet<String> {
+    f.my_card().devices.iter().map(|d| d.id.to_string()).collect()
+}
+
+/// [`notes::Paused`], in `<root>/sync`.
+const PAUSED: &str = "friends-paused.json";
+
 fn hex(b: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(b)
 }
@@ -213,6 +221,8 @@ impl Part {
             around: Mutex::new(around),
             // (A n0te without friends: as if they were closed for good; the disk stays as it is.)
             closed: AtomicBool::new(!n0te_core::friends::enabled()),
+            // (Without friends sync rests with nobody.)
+            paused: Mutex::new(if n0te_core::friends::enabled() { notes::Paused::read(&root.join("sync").join(PAUSED)) } else { notes::Paused::default() }),
             asking: AtomicU64::new(0),
         }
     }
@@ -258,6 +268,17 @@ impl Part {
         self.tell(Cmd::OwnDown(*e.as_bytes()));
     }
     pub fn paired(&self, id: &str) {
+        // (By hand, so it is the user's: nothing rests with it any more.)
+        if self.is_paused(id)
+            && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
+        {
+            self.pause(&inner, |p| {
+                p.devices.remove(id);
+                if p.all {
+                    p.by_hand.insert(id.to_string());
+                }
+            });
+        }
         endpoint(id).into_iter().for_each(|e| self.tell(Cmd::Paired(e)));
     }
     pub fn unpaired(&self, id: &str) {
@@ -295,6 +316,30 @@ impl Part {
     /// The open friends, if they are.
     fn run(&self) -> Option<Arc<Run>> {
         lock(&self.run).clone()
+    }
+
+    /// Whether sync rests with this own device.
+    pub fn is_paused(&self, id: &str) -> bool {
+        lock(&self.paused).has(id)
+    }
+
+    /// Changes with whom sync rests; connections end or are looked for at once.
+    fn pause(&self, inner: &Arc<Inner>, f: impl FnOnce(&mut notes::Paused)) {
+        let (was, now) = {
+            let mut p = lock(&self.paused);
+            let was = p.clone();
+            f(&mut p);
+            if *p == was {
+                return;
+            }
+            let file = self.dir.with_file_name(PAUSED);
+            let how = serde_json::to_vec(&*p).map_err(std::io::Error::other).and_then(|b| n0te_core::store::write_atomic(&file, &b).map_err(std::io::Error::other));
+            if how.is_err() || n0te_platform::fs::make_private(&file).is_err() {
+                n0te_platform::diag::error("friends", "the pause was not written");
+            }
+            (was, p.clone())
+        };
+        inner.pause_changed(|id| was.has(id), |id| now.has(id));
     }
 
     fn set_trouble(&self, t: &'static str) {
