@@ -323,11 +323,11 @@ impl Inner {
                     chat: r.chat.to_string(),
                     title: r.title.clone(),
                     person: r.friend.map(|p| p.to_string()).unwrap_or_default(),
-                    group: r.friend.is_none(),
+                    group: r.friend.is_none() && r.former.is_none(),
                     unread: r.unread as u32,
                     quiet: notes.muted.contains(&r.chat.to_string()) || r.friend.and_then(|p| f.rules(&p).map(|r| r.quiet)).unwrap_or(false),
                     last: None,
-                    former: String::new(),
+                    former: r.former.map(|p| p.to_string()).unwrap_or_default(),
                     typing: typing.iter().filter(|((c, _), at)| *c == r.chat && now.saturating_sub(**at) < TYPING).map(|((_, p), _)| name(p)).collect(),
                 })
                 .collect::<Vec<_>>();
@@ -512,7 +512,7 @@ fn allow(r: &mut Kept, id: &str, on: bool) -> bool {
 
 /// Friends. See `n0te_core::friends` for what comes back and for the words.
 impl Engine {
-    fn friends_run(&self) -> Result<Arc<Run>> {
+    pub(super) fn friends_run(&self) -> Result<Arc<Run>> {
         self.inner.friends.get()
     }
 
@@ -866,8 +866,8 @@ impl Engine {
     /// Deletes a conversation that was kept after its friend was removed
     /// ([`view::ChatRow::former`]), on every own device.
     pub fn friends_chat_delete(&self, chat: &str) -> Result<()> {
-        let (_run, _chat) = (self.friends_run()?, id::<ChatId>(chat)?);
-        Err(bad(study::LATER))
+        let (run, c) = (self.friends_run()?, id::<ChatId>(chat)?);
+        run.change(|f, now| f.delete_chat(&c, now))
     }
 
     /// Out of a group (the conversation stays to be read), or no to an invitation.

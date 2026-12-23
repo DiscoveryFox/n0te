@@ -1400,7 +1400,7 @@ impl Hub {
             }
             Told::Damaged { file } => n0te_platform::diag::error("friends", format!("damaged: {}", file.split('/').next().unwrap_or(""))),
             // Shown, or the driver's.
-            Told::Request { .. } | Told::Words { .. } | Told::ChatChanged { .. } | Told::State { .. } | Told::Lies { .. } | Told::FileTaken { .. } => {}
+            Told::Request { .. } | Told::Words { .. } | Told::ChatChanged { .. } | Told::State { .. } | Told::Lies { .. } | Told::FileTaken { .. } | Told::Study { .. } => {}
         }
     }
 
