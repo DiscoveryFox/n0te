@@ -24,12 +24,19 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
 
 /// A library with the demo notebook in the folder "Uni".
 fn library(tag: &str) -> Harness {
+    library_of(tag, 1)
+}
+
+/// The same with `n` notebooks.
+fn library_of(tag: &str, n: usize) -> Harness {
     let root = temp_root(tag);
     let lib = Library::open(&root).unwrap();
-    let id = demo::save_into(&lib);
-    let nb = lib.load_notebook(&id).unwrap();
-    nb.set_folder("Uni").unwrap();
-    lib.save_notebook(&nb).unwrap();
+    for _ in 0..n {
+        let id = demo::save_into(&lib);
+        let nb = lib.load_notebook(&id).unwrap();
+        nb.set_folder("Uni").unwrap();
+        lib.save_notebook(&nb).unwrap();
+    }
     let size = Size::new(1440.0, 900.0);
     let mut h = Harness::new(App::new(&root), "tiny-skia", size, 1.0).expect("tiny-skia renderer");
     h.message(Message::WindowSize(size));
@@ -79,7 +86,7 @@ fn every_world_draws_library_settings_and_workshop() {
 #[test]
 fn what_is_on_never_looks_off() {
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = library("controls");
+    let mut h = library_of("controls", 2);
     let rgb = |c: iced::Color| {
         let [r, g, b, _] = c.into_rgba8();
         (r as u32) << 16 | (g as u32) << 8 | b as u32
@@ -104,7 +111,19 @@ fn what_is_on_never_looks_off() {
                 h.message(Message::SettingsUi(Settings::Section(area)));
                 shot(&mut h, &format!("{id}-regler-{area:?}"));
             }
+            // A switch's row picked: "An | Aus" and "Gilt für"; the big choices as tiles.
+            for key in ["page_scale", "snip_paper"] {
+                h.message(Message::SettingsUi(Settings::Goto(key)));
+                shot(&mut h, &format!("{id}-wahl-{key}"));
+            }
             h.message(Message::ShowSettings(false));
+            // Ticks: one card picked, one not.
+            h.message(Message::Shelf(Shelf::Pick(Pick::All)));
+            h.message(Message::Shelf(Shelf::Select(true)));
+            let first = h.app.entries[0].id.clone();
+            h.message(Message::Shelf(Shelf::Tick(first)));
+            shot(&mut h, &format!("{id}-haken"));
+            h.message(Message::Shelf(Shelf::Select(false)));
         }
     }
     wear(&mut h, "nothing");

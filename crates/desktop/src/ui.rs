@@ -360,7 +360,7 @@ pub fn seg<'a, M: Clone + 'a>(options: &[&str], selected: usize, pick: impl Fn(u
 pub fn icon_cell<'a, M: Clone + 'a>(g: Glyph, label: &str, selected: bool, danger: bool, on: Option<M>) -> Element<'a, M> {
     let enabled = on.is_some();
     let fg = if !enabled { alpha(p().text, 0.4) } else if danger { p().accent } else { p().text };
-    let words = text(label.to_string()).size(10).color(if danger && enabled { p().accent } else { p().muted }).align_x(Horizontal::Center).width(Length::Fill);
+    let words = crate::rows::words(label, 10.5).color(if danger && enabled { p().accent } else { p().muted }).align_x(Horizontal::Center).width(Length::Fill);
     let c = column![glyph(g, fg, 20.0), words].spacing(3).align_x(Alignment::Center);
     let mut b = button(container(c).center_x(Length::Fill)).padding([7, 2]).width(Length::Fill).style(move |_, status| button::Style {
         background: if selected { Some(p().surface_2.into()) } else { over(None, status) },
@@ -562,7 +562,7 @@ pub fn small_choice_content<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>
 /// A button of the floating bar (picking several notebooks): an icon over a small word (BarBtn).
 pub fn bar_btn<'a, M: Clone + 'a>(g: Glyph, label: &str, on: Option<M>) -> button::Button<'a, M> {
     let tint = if on.is_some() { p().text } else { alpha(p().muted, 0.5) };
-    let content = column![glyph(g, tint, 20.0), text(label.to_string()).size(10).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
+    let content = column![glyph(g, tint, 20.0), crate::rows::words(label, 10.5).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
     button(content).padding([2, 8]).on_press_maybe(on).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() })
 }
 
@@ -586,7 +586,7 @@ pub fn change_item<'a, M: 'a>(line: &str) -> Element<'a, M> {
 
 /// An icon with a small label under it (LabeledBtn: the selection's actions, the hold menu).
 pub fn labeled_btn<'a, M: Clone + 'a>(g: Glyph, label: &str, on: M) -> Element<'a, M> {
-    let content = column![glyph(g, p().text, 20.0), text(label.to_string()).size(10).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
+    let content = column![glyph(g, p().text, 20.0), crate::rows::words(label, 10.5).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
     button(content).padding([2, 6]).on_press(on).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() }).into()
 }
 

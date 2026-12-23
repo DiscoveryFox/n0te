@@ -997,7 +997,8 @@ fn continue_chip(app: &App) -> Option<Element<'_, Message>> {
     }
     let at = &o.place;
     let what = if at.page > 0 { trf("Seite {}", &[&at.page]) } else { at.title.clone() };
-    let title = if at.page > 0 && app.pane_showing(&at.notebook).is_none() { format!("{} · {what}", crate::library::fit(&at.title, 24)) } else { what };
+    // (A long title is shortened, its page stays.)
+    let title = if at.page > 0 && app.pane_showing(&at.notebook).is_none() { format!("{} · {what}", crate::library::fit(&at.title, 24)) } else { crate::library::fit(&what, 40) };
     let r = row![
         ui::glyph(kind_glyph(&o.kind), p().text, 16.0),
         text(title).size(14).color(p().text).wrapping(text::Wrapping::None),

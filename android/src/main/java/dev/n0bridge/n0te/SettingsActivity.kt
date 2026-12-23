@@ -649,7 +649,7 @@ class SettingsActivity : ComponentActivity() {
         val d = devs.firstOrNull { it.online } ?: devs.firstOrNull()
         val devices = when {
             SyncHub.engine == null -> Lamp(Glyph.LAPTOP, "Sync", if (SyncHub.startError != null) "Startet nicht" else "Startet …", if (SyncHub.startError != null) 2 else 0, "devices")
-            d == null -> Lamp(Glyph.LAPTOP, "Laptop", "Noch keins", 0, "devices")
+            d == null -> Lamp(Glyph.LAPTOP, "Laptop", if (SyncHub.devicesKnown) "Noch keins" else "…", 0, "devices")
             else -> Lamp(Glyph.LAPTOP, d.name, if (d.online) "Verbunden" else "Nicht da", if (d.online) 1 else 0, "devices")
         }
         val accounts = CloudUi.status?.optJSONArray("accounts")

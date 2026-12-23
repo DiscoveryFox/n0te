@@ -29,7 +29,7 @@ fn a_service_that_hangs_costs_one_short_wait_not_a_frozen_window() {
     // The next quick requests don't wait again.
     let started = Instant::now();
     for _ in 0..5 {
-        assert!(n0te_desktop::live::devices().is_empty());
+        assert!(n0te_desktop::live::devices().is_none());
     }
     assert!(started.elapsed() < Duration::from_millis(300), "failed at once: {:?}", started.elapsed());
     assert!(n0te_desktop::live::limit_for("accept") > n0te_desktop::live::limit_for("devices-json"));
