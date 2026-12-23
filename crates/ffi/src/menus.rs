@@ -19,7 +19,7 @@ pub struct FfiHoldSpot {
 }
 
 fn spot(s: FfiHoldSpot) -> Spot {
-    Spot { read_only: s.read_only, board: s.board, text_page: s.text_page, paste: s.paste, link: s.link, loupe_open: s.loupe_open, loupe: s.loupe, space: s.space, text_on_boards: true, off_page: s.off_page }
+    Spot { read_only: s.read_only, board: s.board, text_page: s.text_page, paste: s.paste, link: s.link, loupe_open: s.loupe_open, loupe: s.loupe, space: s.space, text_on_boards: true, pictures_on_text: true, off_page: s.off_page }
 }
 
 /// What the hold menu shows at a spot, for the user's tiles (the setting's text): the tiles in

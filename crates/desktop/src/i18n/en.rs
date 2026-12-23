@@ -1467,6 +1467,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Reihe", "Row"),
     ("Verdoppeln", "Duplicate"),
     ("Bleibt immer in der Leiste", "Always stays in the bar"),
+    ("Bleibt, solange die Gliederung fehlt", "Stays while the outline isn't here"),
+    ("„Einstellungen“ bleibt, solange die Gliederung nicht in der Leiste ist.", "“Settings” stays while the outline isn't in the bar."),
     ("Herausnehmen", "Take out"),
     ("Früher", "Earlier"),
     ("Regel hinzufügen", "Add a rule"),

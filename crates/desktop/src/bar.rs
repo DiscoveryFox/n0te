@@ -602,12 +602,12 @@ fn face<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
     let pull = b.action(Event::Pull) != "none";
     let touch = Touched { content: container(content).id(button_id(b)).into(), on: Box::new(move |e, at| bm(Msg::Touch(id.clone(), e, at))), pull: pull.then(|| (lk.out(), Box::new(move |pl, at| bm(Msg::Pull(id2.clone(), pl, at))) as Box<dyn Fn(Pull, Rectangle) -> Message + 'a>)) };
     // (An open Fach's buttons hang where its name would.)
-    let tip: Element<'a, Message> = if fach && picked { Space::new().into() } else { container(text(tip_of(b)).size(12)).padding([3, 8]).style(theme::chip).into() };
+    let tip: Element<'a, Message> = if fach && picked { Space::new().into() } else { container(text(tip_of(o, b)).size(12)).padding([3, 8]).style(theme::chip).into() };
     iced::widget::tooltip(touch, tip, iced::widget::tooltip::Position::Bottom).gap(4).into()
 }
 
 /// What a button does, said while the pointer rests on it.
-fn tip_of(b: &Button) -> String {
+fn tip_of(o: &Open, b: &Button) -> String {
     if !b.name.is_empty() || b.pen.is_some() {
         return b.name(en());
     }
@@ -622,6 +622,8 @@ fn tip_of(b: &Button) -> String {
         "instrument" => tr("Lineal · Rechtsklick: Instrument wählen"),
         "loupe" => tr("Lupe zum Schreiben"),
         "present" => tr("Präsentieren"),
+        "board" if editor::board_here(o) == Some(true) => tr("Zurück zu den Seiten"),
+        "board" => tr("Board für sich öffnen"),
         "add" => tr("Neue Seite, einfügen"),
         "share" => tr("Exportieren & teilen"),
         "pen" => tr("Stift · nochmal klicken: Stiftart"),

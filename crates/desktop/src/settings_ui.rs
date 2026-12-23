@@ -1019,11 +1019,22 @@ fn row_lead<'a>(app: &'a App, e: &'static Entry, sub: Option<String>, mark: Opti
     // A Knopf may say something about itself under its name, a Regler its value.
     let sub = sub.or_else(|| match e.kind {
         Kind::Button => map::action_note(app, key),
+        Kind::Switch if key == "web_block_ads" => Some(blocker_lists_line(app)),
         Kind::Slider => Some(if key == "jump_zoom" && raw.parse::<f32>().unwrap_or(0.0) <= 0.0 { tr("Aus: Zoom bleibt").to_string() } else { map::shown(e, &raw) }),
         _ => None,
     });
     let name = if key == "spacing" { spacing_name(app.settings.paper).to_string() } else { e.name(en).to_string() };
     rows::item(lead, &name, sub.as_deref(), mark, control, picked, select)
+}
+
+/// The state of the blocker's lists: "Geladen: EasyList, …", or that none is there yet.
+fn blocker_lists_line(app: &App) -> String {
+    // (Those in use; before a web page was opened, those kept from last time.)
+    let mut lists = crate::web::block::active().map(|a| a.blocker.lists.clone()).unwrap_or_default();
+    if lists.is_empty() && app.persist_settings {
+        lists = n0te_core::blocker::cache_in(&n0te_platform::paths::cache_dir()).names();
+    }
+    if lists.is_empty() { tr("Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist.").into() } else { trf("Geladen: {}", &[&lists.join(", ")]) }
 }
 
 /// "Kästchengröße", "Linienabstand" or "Punktabstand", as the paper is.

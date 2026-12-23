@@ -3408,6 +3408,14 @@ fn verschieben_tags_and_cover_are_small_menus_that_act_at_once() {
     h.type_text("Labor");
     h.press(Named::Enter);
     assert_eq!(filed(&root, &ideen).1, "Uni/Labor");
+    // At any other folder's row: a new one in that folder, wherever the library is.
+    h.message(Message::Shelf(Msg::Pick(Pick::All)));
+    h.message(Message::Shelf(Msg::Act(n0te_desktop::shelf::Target::Notebooks(vec![ideen.clone()]), Action::Move)));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-move-menu-in.png"));
+    }
+    click_on(&mut h, shelf::move_new_in_id("Uni/SS25"));
+    assert_eq!(filed(&root, &ideen).1, "Uni/SS25/Neuer Ordner");
     // Tags: the field searches, a tap switches, Enter makes a new one; the menu stays.
     h.message(Message::Shelf(Msg::Pick(Pick::All)));
     let physik = ids["Physik"].clone();

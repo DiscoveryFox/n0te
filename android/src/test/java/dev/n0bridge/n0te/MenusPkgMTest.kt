@@ -43,8 +43,11 @@ class MenusPkgMTest {
         assertFalse(plain.more.contains("link"))
         assertTrue(uniffi.n0te_ffi.holdMenu("", spot(link = true)).more.contains("link"))
         val text = uniffi.n0te_ffi.holdMenu("", spot(textPage = true)).tiles
-        assertFalse(text.contains("graph") || text.contains("space") || text.contains("loupe"))
-        assertTrue(text.contains("text"))
+        assertFalse(text.contains("graph") || text.contains("space"))
+        // (A picture and the magnifier were there in 0.53.0.)
+        assertTrue(text.contains("text") && text.contains("picture") && text.contains("loupe"))
+        val board = uniffi.n0te_ffi.holdMenu("", spot(board = true)).tiles
+        assertTrue(board.contains("select") && board.contains("picture"))
         val read = uniffi.n0te_ffi.holdMenu("", spot(readOnly = true, paste = true))
         assertTrue(read.tiles.isEmpty() && !read.pageRow)
         assertEquals(listOf("browser", "laser"), read.more)

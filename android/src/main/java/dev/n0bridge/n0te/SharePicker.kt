@@ -108,6 +108,12 @@ class SharePick(val map: PageMapHandle, val layout: FfiPageMap, val first: List<
 
 /** What the picker writes and decides, apart from drawing (unit-tested). */
 object SharePicks {
+    /**
+     * "Laptop" is there whenever the PDF is for sharing, n0te Laptop connected or not: it goes
+     * through n0bridge, which finds the laptop by itself (without n0bridge: Android's share sheet).
+     */
+    fun toLaptop(upload: Boolean): Boolean = !upload
+
     /** A page in the PDF's list: "Seite 3", "2 · links", "2 · rechts 1", "5 · Board". */
     fun label(t: FfiMapTile): String = when {
         t.side == 0 && t.spec.width <= 0f -> "${t.number} · Board"
@@ -185,7 +191,6 @@ private class MapView(val x: Float, val y: Float, val z: Float, val gl: Float, v
 fun SharePicker(
     pick: SharePick,
     upload: Boolean,
-    laptop: Boolean,
     /** For a conversation with friends (an [upload] too). */
     friends: Boolean = false,
     picture: @Composable (sheetId: String, px: Int, key: String) -> ImageBitmap?,
@@ -218,7 +223,7 @@ fun SharePicker(
                             Settings.set("export_sides_at_end", on)
                             // The order as the notebook has it then (a hand-made one starts over).
                             order = pick.map.order(picked, on)
-                        }, upload, laptop, friends, narrow, m, onShare)
+                        }, upload, friends, narrow, m, onShare)
                     }
                     if (wide) Row(Modifier.weight(1f)) {
                         Box(Modifier.weight(1f).fillMaxHeight()) { pane(Modifier.fillMaxSize()) }
@@ -646,13 +651,13 @@ private fun PageList(pick: SharePick, picked: List<String>, order: List<String>,
 
 /**
  * "So wird das PDF · 7 Seiten": the order with a picture each, dragged by its handle; where the
- * side pages go; "Laptop" (only with one online) and "7 teilen". [narrow]: a sheet under the map.
+ * side pages go; "Laptop" (see [SharePicks.toLaptop]) and "7 teilen". [narrow]: a sheet under the map.
  */
 @Composable
 private fun OrderPanel(
     pick: SharePick, order: List<String>, setOrder: (List<String>) -> Unit, picture: @Composable (String, Int) -> ImageBitmap?,
     sidesAtEnd: Boolean, setSides: (Boolean) -> Unit,
-    upload: Boolean, laptop: Boolean, friends: Boolean, narrow: Boolean, modifier: Modifier, onShare: (List<String>, Boolean) -> Unit,
+    upload: Boolean, friends: Boolean, narrow: Boolean, modifier: Modifier, onShare: (List<String>, Boolean) -> Unit,
 ) {
     val n = order.size
     val formats = SharePicks.showFormats(order, pick.tiles)
@@ -709,7 +714,7 @@ private fun OrderPanel(
         val seg = @Composable { m: Modifier -> SidesSeg(sidesAtEnd, setSides, m) }
         val buttons = @Composable {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (laptop && !upload) IconBtn(Glyph.LAPTOP, "Laptop", primary = false, enabled = n > 0) { onShare(order, true) }
+                if (SharePicks.toLaptop(upload)) IconBtn(Glyph.LAPTOP, "Laptop", primary = false, enabled = n > 0) { onShare(order, true) }
                 IconBtn(if (upload) Glyph.SEND else Glyph.SHARE, if (friends) (if (n == 0) "Anhängen" else "$n anhängen") else if (upload) "An die Seite geben" else SharePicks.shareLabel(n, Ui.word("share", "Teilen")), primary = true, enabled = n > 0) { onShare(order, false) }
             }
         }

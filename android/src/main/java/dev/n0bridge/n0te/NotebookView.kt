@@ -1638,6 +1638,14 @@ class NotebookView(context: Context) : View(context) {
         return p to android.graphics.PointF(wx - p.rect.left, wy - p.rect.top)
     }
 
+    /** As [pageAt], boards too (the board shown alone is everywhere): where a finger is held. */
+    fun spotAt(x: Float, y: Float): Pair<Placed, android.graphics.PointF>? {
+        val m = model ?: return null
+        val wx = toWorldX(x); val wy = toWorldY(y)
+        val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return null
+        return p to android.graphics.PointF(wx - p.rect.left, wy - p.rect.top)
+    }
+
     /** A device left: its frame goes. */
     fun hideRemote(device: String) {
         // Followed and looking nowhere: nothing to go back to meanwhile.

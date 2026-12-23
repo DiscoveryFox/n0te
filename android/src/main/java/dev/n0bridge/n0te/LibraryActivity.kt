@@ -1371,7 +1371,7 @@ class LibraryActivity : ComponentActivity() {
                     }
                     "move" -> {
                         MoveMenu(LibraryOrg.tree(all.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), listOf(e), { sub = null },
-                            onPick = { close(); moveTo(listOf(e), it) }, onNew = { close(); makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "", listOf(e)) })
+                            onPick = { close(); moveTo(listOf(e), it) }, onNew = { close(); makeFolder(it ?: (place as? LibraryOrg.Place.Folder)?.path ?: "", listOf(e)) })
                         return@MenuPanel
                     }
                     "tags" -> {
@@ -1413,7 +1413,7 @@ class LibraryActivity : ComponentActivity() {
         androidx.compose.ui.window.Popup(popupPositionProvider = pos, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
             MenuPanel {
                 if (what == "move") MoveMenu(LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), chosen, close,
-                    onPick = { close(); moveTo(chosen, it); picked = null }, onNew = { close(); makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "", chosen) })
+                    onPick = { close(); moveTo(chosen, it); picked = null }, onNew = { close(); makeFolder(it ?: (place as? LibraryOrg.Place.Folder)?.path ?: "", chosen) })
                 else TagsMenu(tagsOf(list).map { it.first }, chosen, close, onFlip = { flipTag(chosen, it) }, onNew = { flipTag(chosen, it, on = true) })
             }
         }
