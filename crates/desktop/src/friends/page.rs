@@ -127,6 +127,7 @@ fn intro<'a>(app: &'a App) -> Element<'a, Message> {
     }
     col = col.push(look::words(tr("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.")).size(look::sz(16.0)).font(rows::body_font()));
     col = col.push(small(tr("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.")).size(look::sz(14.0)).font(rows::body_font()));
+    col = col.push(small(tr("Noch eine Vorschau: Die Verschlüsselung hat noch niemand von außen geprüft. Schreib hier nichts, was geheim bleiben muss.")).size(look::sz(14.0)).font(rows::body_font()));
     if let Some(t) = twin(app, o) {
         col = col.push(t);
     }

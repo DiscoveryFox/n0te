@@ -2626,6 +2626,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Einen Moment …", "One moment …"),
     ("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.", "Share notebooks with a tap and write to each other, even if you are never online at the same time."),
     ("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.", "No account, no n0te server. Only you can read what you send. Nothing goes online before you start."),
+    ("Noch eine Vorschau: Die Verschlüsselung hat noch niemand von außen geprüft. Schreib hier nichts, was geheim bleiben muss.", "Still a preview: nobody from outside has checked the encryption yet. Don't write anything here that must stay secret."),
     ("Freunde sehen auch die Namen deiner Geräte: {}.", "Friends also see the names of your devices: {}."),
     ("Erst dein Name, dann geht es mit dem Code weiter.", "Your name first, then on with the code."),
     ("Los geht's", "Let's go"),
