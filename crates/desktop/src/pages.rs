@@ -386,11 +386,13 @@ fn image_handle(path: &std::path::Path) -> Option<iced::advanced::image::Handle>
 }
 
 /// What stands where a picture will be (not read yet, or its file hasn't come from the other
-/// device): one quiet pixel, which every renderer has at once.
+/// device): a quiet tint, which every renderer has at once. (Not one pixel stretched: the
+/// software renderer puts a picture where its own whole pixels lie, up to one of them off.)
 fn waiting_picture() -> iced::advanced::image::Handle {
+    const SIDE: u32 = 128;
     thread_local!(static ONE: iced::advanced::image::Handle = {
         let c = theme::alpha(theme::PAPER_MUTED, 0.16).into_rgba8();
-        iced::advanced::image::Handle::from_rgba(1, 1, c.to_vec())
+        iced::advanced::image::Handle::from_rgba(SIDE, SIDE, c.repeat((SIDE * SIDE) as usize))
     });
     ONE.with(Clone::clone)
 }
