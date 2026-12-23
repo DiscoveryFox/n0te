@@ -141,25 +141,10 @@ fn intro<'a>(app: &'a App) -> Element<'a, Message> {
     }
     let ok = !profile(app).0.trim().is_empty() && !f.busy;
     col = col.push(
-        row![
-            container(btn(tr("Los geht's"), Kind::Primary, ok.then_some(F::Start))).id(id("start")),
-            container(btn(tr("Aus der Cloud zurückholen"), Kind::Secondary, (!f.busy).then_some(F::VaultFind))).id(id("vault"))
-        ]
-        .spacing(10)
-        .wrap()
-        .vertical_spacing(10),
+        container(btn(tr("Los geht's"), Kind::Primary, ok.then_some(F::Start))).id(id("start")),
     );
     if f.busy {
         col = col.push(small(tr("Einen Moment …")));
-    }
-    if let Some(v) = &f.vault {
-        col = col.push(if v.state == "found" {
-            let mut w = words::vault("found", en());
-            w.text = format!("{} · {}\n{}", v.name, friends_n(v.friends), w.text);
-            notice(&w, vec![btn(tr("Zurückholen"), Kind::Primary, (!f.busy).then_some(F::VaultRestore))], false)
-        } else {
-            card(look::words(tr("In der Cloud liegt kein Freunde-Profil.")))
-        });
     }
     col.into()
 }

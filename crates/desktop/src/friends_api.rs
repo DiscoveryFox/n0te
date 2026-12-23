@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use n0te_core::friends::{Code, Message, News, Overview, Part, Vault};
+use n0te_core::friends::{Code, Message, News, Overview, Part};
 use serde_json::Value;
 
 type R<T> = Result<T, String>;
@@ -215,12 +215,6 @@ pub fn study_task_delete(chat: &str, id: &str) -> R<()> {
 }
 pub fn forget() -> R<()> {
     ask(&["forget"], LONG).map(drop)
-}
-pub fn vault_find() -> R<Vault> {
-    get!(&["vault", "find"], LONG)
-}
-pub fn vault_restore() -> R<()> {
-    ask(&["vault", "restore"], LONG).map(drop)
 }
 
 /// pkg F2: news from friends, for the screens and the notifications.

@@ -1337,7 +1337,7 @@ impl Cloud {
                         }
                         let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
                         let key = Key::from_b64(&acc.key)?;
-                        // pkg F3: what may only lie in a protected vault goes first.
+                        // pkg F3: what a test version may have left in it goes first.
                         side::clear(&**repo.backend())?;
                         repo::set_protection(&**repo.backend(), &key, false)?;
                         self.update(id, |x| {

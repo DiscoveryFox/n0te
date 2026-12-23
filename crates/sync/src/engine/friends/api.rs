@@ -251,7 +251,8 @@ impl Inner {
     /// Everything but the messages.
     fn overview(&self) -> Overview {
         let trouble = lock(&self.friends.trouble).to_string();
-        let Some(run) = self.friends.run() else { return Overview { ready: self.friends.exists(), trouble, ..Overview::default() } };
+        let paused: Vec<_> = lock(&self.friends.paused).devices.values().cloned().collect();
+        let Some(run) = self.friends.run() else { return Overview { ready: self.friends.exists(), trouble, paused, ..Overview::default() } };
         let now = run.now();
         let there = lock(&run.there).clone();
         let typing = lock(&run.typing).clone();
@@ -276,6 +277,7 @@ impl Inner {
                 added: d.added,
                 heard: d.id == f.my_device() || know.contains(&(d.id, true)),
                 brings: f.brought_by(&d.id).iter().map(|d| d.id.to_string()).collect(),
+                brings_off: f.brought_by(&d.id).iter().filter(|d| mine.device(&d.id).is_none()).map(|d| view::OffDevice { id: d.id.to_string(), name: n0te_friends::clean(&d.name, 64), added: d.added }).collect(),
             };
             let friends: Vec<view::Friend> = f
                 .friends()
@@ -397,8 +399,8 @@ impl Inner {
         o.ways.drive_linked = run.drive.load(Ordering::Relaxed);
         (o.ways.drive_things, o.ways.drive_bytes, o.ways.drive_rests) = (status.drive.things as u32, status.drive.bytes, status.drive.rests.unwrap_or(0));
         o.ways.clock_off = status.clock_off;
-        o.vault = vault::shown(self, &run);
         o.twin = lock(&run.twin).clone();
+        (o.removed, o.paused) = (notes.removed, paused);
         o
     }
 
@@ -945,26 +947,72 @@ impl Engine {
     }
 
     /// Takes an own device off the profile (lost, sold): friends are told, nothing more goes to
-    /// it. Of those that came by way of it ([`view::MyDevice::brings`]) only `keep` stay. Sync with
-    /// it is another matter ([`Engine::remove_device`] ends both).
+    /// it. Of those that came by way of it ([`view::MyDevice::brings`]) only `keep` stay. Their
+    /// pairing with this device ends too. (Other own devices ask first: [`Overview::paused`].)
     pub fn friends_remove_device(&self, device: &str, keep: &[String]) -> Result<()> {
         let (run, d) = (self.friends_run()?, id(device)?);
         if run.read(|f| f.my_device() == d) {
             return Err(bad("Das geht nur von einem anderen Gerät aus."));
         }
         let keep = keep.iter().map(|k| id(k)).collect::<Result<Vec<_>>>()?;
-        run.change(|f, now| f.remove_device(&d, &keep, now))
+        let took = lock(&run.taking);
+        let (before, name) = run.read(|f| (own_ids(f), f.my_card().device(&d).map(|d| n0te_friends::clean(&d.name, 64)).unwrap_or_default()));
+        run.change(|f, now| f.remove_device(&d, &keep, now))?;
+        let left = run.read(own_ids);
+        let cloud = self.inner.cloud_linked();
+        run.note(|n| {
+            n.taken.extend(before.into_iter().filter(|d| !left.contains(d)));
+            n.tell_removed(view::Removed { id: d.to_string(), name, cloud, ..view::Removed::default() });
+        });
+        drop(took);
+        self.inner.friends.tell(Cmd::Me);
+        Ok(())
+    }
+
+    /// The notice about a device that was taken off here ([`Overview::removed`]) was read.
+    pub fn friends_removed_read(&self, device: &str) -> Result<()> {
+        self.friends_run()?.note(|n| n.removed.retain(|r| r.id != device));
+        self.inner.friends.tell(Cmd::Me);
+        Ok(())
+    }
+
+    /// "{name} wurde entfernt. Stimmt das?" ([`Overview::paused`]). Yes: the pairing ends here too.
+    /// No, while there is a profile: the user says which devices are theirs, all of them
+    /// ([`Engine::friends_settle_devices`]), and sync goes on by that.
+    pub fn friends_paused_answer(&self, device: &str, right: bool) -> Result<()> {
+        let part = &self.inner.friends;
+        let node = lock(&part.paused).devices.iter().find(|(_, q)| q.id == device).map(|(e, _)| e.clone()).ok_or_else(|| bad("Das ist schon beantwortet."))?;
+        if !right && part.exists() {
+            return Err(bad("Sag n0te, welche Geräte dir gehören."));
+        }
+        if right {
+            self.inner.forget_device(&node);
+        }
+        part.pause(&self.inner, |p| drop(p.devices.remove(&node)));
+        part.tell(Cmd::Me);
+        Ok(())
     }
 
     /// "Diese gehören mir", of the devices in [`Overview::unclear`]: this one always does. All
-    /// others go, for good. Friends who heard of both sides compare words again.
+    /// others go, for good. Also the "no" to a device in [`Overview::paused`]: then of all own
+    /// devices and all paused ones. Friends who heard of both sides compare words again.
     pub fn friends_settle_devices(&self, mine: &[String]) -> Result<()> {
         let run = self.friends_run()?;
-        if run.read(|f| f.devices_in_question().is_empty()) {
+        let part = &self.inner.friends;
+        if run.read(|f| f.devices_in_question().is_empty()) && lock(&part.paused).devices.is_empty() {
             return Err(bad("Deine Geräte sind sich einig."));
         }
-        let mine = mine.iter().map(|k| id(k)).collect::<Result<Vec<_>>>()?;
+        let mine = mine.iter().map(|k| id(k)).collect::<Result<Vec<DeviceId>>>()?;
+        let took = lock(&run.taking);
+        let said: HashSet<String> = mine.iter().map(|d| d.to_string()).collect();
+        let mut others = run.read(|f| f.devices_in_question().iter().map(|d| d.id.to_string()).chain(own_ids(f)).collect::<HashSet<_>>());
+        others.extend(lock(&part.paused).devices.values().map(|q| q.id.clone()));
+        others.retain(|d| !said.contains(d));
         run.change(|f, now| f.settle_devices(&mine, now))?;
+        run.note(|n| n.taken.extend(others));
+        drop(took);
+        // (Their own word, whatever the list still knows of it.)
+        part.pause(&self.inner, |p| p.devices.retain(|_, q| !said.contains(&q.id)));
         self.inner.friends.tell(Cmd::Me);
         Ok(())
     }
