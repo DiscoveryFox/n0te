@@ -9,7 +9,7 @@ mod harness;
 use friends_world::*;
 use harness::Harness;
 use iced::Size;
-use n0te_core::friends::{File, FileState, Group, Member, MyDevice, News, Part, RelayRow, Request, Sent, Stage, Study, StudyTask, StudyTimer, Twin};
+use n0te_core::friends::{File, FileState, Group, Member, MyDevice, News, OffDevice, Part, RelayRow, Request, Sent, Stage, Study, StudyTask, StudyTimer, Twin};
 use n0te_desktop::app::{Message, Screen};
 use n0te_desktop::friends::{Menu, Msg as F, View, chat, give, study};
 use n0te_desktop::shelf::{self, Pick};
@@ -553,6 +553,87 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     assert_shows(&mut h, &["Windows-PC"]);
     tap(&mut h, "yes");
     assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3"]);
+}
+
+/// A device that is off already may be the very one that was lost: shown apart, and nothing
+/// happens to it unless it was ticked by hand.
+#[test]
+fn a_device_that_is_off_already_stays_off_unless_it_is_ticked_by_hand() {
+    use n0te_desktop::friends::Sure;
+    let _t = turn();
+    let off = OffDevice { id: "d8".into(), name: "Handy".into(), added: now() - 40 * 86_400_000 };
+    let begin = |tag: &str, brings: &[&str]| {
+        let (mut h, id) = start(tag, WIDE);
+        people(&id);
+        with(|w| {
+            w.o.me.devices = devices();
+            w.o.me.devices[1].brings = brings.iter().map(|b| b.to_string()).collect();
+            w.o.me.devices[1].brings_off = vec![off.clone()];
+        });
+        reload(&mut h);
+        open_page(&mut h);
+        h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
+        assert_shows(&mut h, &["Schon entfernt", "Wurde schon entfernt. Nur ankreuzen, wenn du es in der Hand hast.", "Handy"]);
+        assert!(h.app.friends.brought.1.is_empty(), "nothing is ticked");
+        h
+    };
+    let there = || with(|w| w.o.me.devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>());
+    // Only the other one is ticked: this one stays off.
+    let mut h = begin("off-stays", &["d3", "d8"]);
+    assert_shows(&mut h, &["Welche hast du noch?", "Altes Tablet"]);
+    shot(&mut h, "brought-off");
+    h.message(fm(F::Keep("d3".into())));
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3"]);
+    assert_eq!(there(), ["d1", "d3"]);
+    // Nothing ticked, and only such a one: no question about others.
+    let mut h = begin("off-alone", &["d8"]);
+    assert_not(&mut h, &["Welche hast du noch?"]);
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2"]);
+    // Ticked by hand: it comes back.
+    let mut h = begin("off-back", &["d8"]);
+    tap(&mut h, "own-d8");
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d8"]);
+    assert!(there().contains(&"d8".to_string()));
+    // Ticked while it still was on the list, then taken off elsewhere: the tick is gone.
+    let (mut h, id) = start("off-meanwhile", WIDE);
+    people(&id);
+    with(|w| {
+        w.o.me.devices = devices();
+        w.o.me.devices[1].brings = vec!["d3".into()];
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
+    tap(&mut h, "own-d3");
+    with(|w| {
+        let d = w.o.me.devices.remove(2);
+        w.o.me.devices[1].brings_off = vec![OffDevice { id: d.id, name: d.name, added: d.added }];
+    });
+    reload(&mut h);
+    tap(&mut h, "yes");
+    assert_eq!(times("remove-device"), 0, "asked again");
+    assert_shows(&mut h, &["Schon entfernt", "Altes Tablet"]);
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2"]);
+}
+
+/// "Hier neu anfangen" only where what is there can't be used any more.
+#[test]
+fn starting_anew_is_offered_for_a_damaged_or_too_old_folder_only() {
+    let _t = turn();
+    let (mut h, id) = start("anew", WIDE);
+    people(&id);
+    open_page(&mut h);
+    for (trouble, anew) in [("key", true), ("old", true), ("newer", false), ("disk", false), ("busy", false), ("something", false)] {
+        with(|w| w.o.trouble = trouble.into());
+        reload(&mut h);
+        let title = n0te_core::friends::trouble(trouble, false).title;
+        assert_shows(&mut h, &[title.as_str()]);
+        if anew { assert_shows(&mut h, &["Hier neu anfangen"]) } else { assert_not(&mut h, &["Hier neu anfangen"]) }
+    }
 }
 
 /// "Nur entfernen": the conversation stays, to read and to delete.

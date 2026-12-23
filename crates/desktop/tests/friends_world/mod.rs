@@ -247,6 +247,8 @@ impl World {
             ["nudge", _] => j!(serde_json::json!({ "there": true })),
             ["remove-device", d, keep @ ..] => {
                 let brings = self.o.me.devices.iter().find(|x| x.id == *d).map(|x| x.brings.clone()).unwrap_or_default();
+                let back: Vec<_> = self.o.me.devices.iter().filter(|x| x.id == *d).flat_map(|x| &x.brings_off).filter(|x| keep.contains(&x.id.as_str())).map(|x| MyDevice { id: x.id.clone(), name: x.name.clone(), added: x.added, ..MyDevice::default() }).collect();
+                self.o.me.devices.extend(back);
                 self.o.me.devices.retain(|x| x.id != *d && (!brings.contains(&x.id) || keep.contains(&x.id.as_str())));
                 for f in &mut self.o.friends {
                     f.heard = f.online;

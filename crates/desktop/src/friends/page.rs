@@ -5,7 +5,7 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, responsive, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Theme};
-use n0te_core::friends::{self as words, Friend, Group, Member, MyDevice, Overview, Request, Words};
+use n0te_core::friends::{self as words, Friend, Group, Member, Overview, Request, Words};
 
 use super::look::{self, Mark, btn, card, notice, person_row, round, small, strong};
 use super::{Menu, Msg as F, Sure, View, chat, fm, id, study};
@@ -178,7 +178,8 @@ pub fn trouble<'a>(app: &'a App, o: &Overview) -> Option<Element<'a, Message>> {
         return None;
     }
     let w = words::trouble(&o.trouble, en());
-    let b = if o.trouble == "key" { vec![btn(tr("Hier neu anfangen"), Kind::Primary, Some(F::Sure(Some(Sure::Anew))))] } else { vec![] };
+    // (Never for "newer": what is there is fine, only this n0te is too old for it.)
+    let b = if matches!(o.trouble.as_str(), "key" | "old") { vec![btn(tr("Hier neu anfangen"), Kind::Primary, Some(F::Sure(Some(Sure::Anew))))] } else { vec![] };
     let _ = app;
     Some(notice(&w, b, true))
 }
@@ -207,22 +208,23 @@ pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
     };
     let mut c = column![strong(tr("Welche davon gehören dir?"), 15.0)].spacing(6);
     for d in &o.unclear {
-        let line = if d.this { tr("Dieses Gerät").to_string() } else { added(d) };
-        c = c.push(own_row(d, line, d.this || mine.contains(&d.id), (!d.this).then(|| F::OwnTick(d.id.clone()))));
+        let line = if d.this { tr("Dieses Gerät").to_string() } else { added(d.added) };
+        c = c.push(own_row(&d.id, &d.name, line, d.this || mine.contains(&d.id), (!d.this).then(|| F::OwnTick(d.id.clone()))));
     }
     c = c.push(text(tr("Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.")).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
     c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))).id(id("own-settle")).into()]));
     Some(container(c).padding(16).width(Length::Fill).style(look::alert_style).into())
 }
 
-fn added(d: &MyDevice) -> String {
-    if d.added == 0 { String::new() } else { trf("Hinzugefügt am {}", &[&look::date(d.added)]) }
+fn added(at: u64) -> String {
+    if at == 0 { String::new() } else { trf("Hinzugefügt am {}", &[&look::date(at)]) }
 }
 
 /// An own device to tick.
-fn own_row<'a>(d: &MyDevice, line: String, on: bool, m: Option<F>) -> Element<'a, Message> {
-    let row = person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), &d.name, (!line.is_empty()).then(|| (line, look::muted())), look::tick(on), m.map(fm), false);
-    container(row).id(id(&format!("own-{}", d.id))).into()
+fn own_row<'a>(device: &str, name: &str, line: String, on: bool, m: Option<F>) -> Element<'a, Message> {
+    let name = if name.trim().is_empty() { tr("Unbekanntes Gerät") } else { name };
+    let row = person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), name, (!line.is_empty()).then(|| (line, look::muted())), look::tick(on), m.map(fm), false);
+    container(row).id(id(&format!("own-{device}"))).into()
 }
 
 // --- the list ----------------------------------------------------------------------------------------
@@ -259,9 +261,7 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     for g in o.groups.iter().filter(|g| !g.invited.is_empty()) {
         col = col.push(card(invitation(g)));
     }
-    // (About so many letters of a line fit.)
-    let wide = if side { LIST } else if beside_w(app) { super::PANE } else { app.window.width };
-    let rows = chats(app, o, look::letters(wide - 138.0, 13.0));
+    let rows = chats(app, o);
     if rows.is_empty() && o.requests.is_empty() && !side {
         col = col.push(container(column![small(tr("Noch niemand hier")).size(look::sz(14.0)).font(rows::body_font()), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
     }
@@ -309,13 +309,8 @@ pub fn invitation<'a>(g: &'a Group) -> Element<'a, Message> {
     .into()
 }
 
-/// The list stands in the narrow pane beside the notebook.
-fn beside_w(app: &App) -> bool {
-    super::beside_shows(app) && !super::covers(app)
-}
-
 /// Everybody: the conversations, the latest first, then friends nothing was written with.
-fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, Message>> {
+fn chats<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
     let f = &app.friends;
     let now = super::now_ms();
     let mut out = Vec::new();
@@ -354,7 +349,7 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
         } else {
             (group.map(|g| trf("{} Personen", &[&super::joined(g)])).unwrap_or_default(), look::muted())
         };
-        out.push(chat_row(&r.chat, face, name, (look::cut(&line.0, letters), line.1), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
+        out.push(chat_row(&r.chat, face, name, (look::cut(&line.0, 160), line.1), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
     }
     for x in o.friends.iter().filter(|x| !o.chats.iter().any(|r| r.chat == x.chat)) {
         let line = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())).map_or_else(|| (look::state(x, now), look::muted()), |w| (w.title, look::warn()));
@@ -705,20 +700,25 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
             format!("{}\n\n{}", tr("Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte."), tr("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben.")),
             tr("Entfernen").into(),
         ),
-        Sure::Anew => (tr("Wirklich neu anfangen?").into(), tr("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Von einem anderen deiner Geräte kommen sie zurück, sonst nicht.").into(), tr("Neu anfangen").into()),
+        Sure::Anew => (tr("Wirklich neu anfangen?").into(), tr("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Sie kommen zurück, wenn du dieses Gerät danach neu mit einem anderen deiner Geräte koppelst, sonst nicht.").into(), tr("Neu anfangen").into()),
     };
     // A lost device may have put others on the list: which of those are really there?
     let mut brought = column![].spacing(6);
     if let Sure::Device(d) = s
         && let Some(o) = f.o.as_ref().filter(|_| !f.brought.0.is_empty())
     {
-        let lost = o.me.devices.iter().find(|x| &x.id == d).map(|x| x.name.as_str()).unwrap_or_default();
-        if let Some(w) = words::doubt("brought", lost, "", en()) {
+        let lost = o.me.devices.iter().find(|x| &x.id == d);
+        let row = |i: &str, name: &str, at: u64| own_row(i, name, added(at), f.brought.1.contains(i), Some(F::Keep(i.into())));
+        let on: Vec<_> = o.me.devices.iter().filter(|x| f.brought.0.contains(&(x.id.clone(), false))).collect();
+        if !on.is_empty() && let Some(w) = words::doubt("brought", lost.map(|x| x.name.as_str()).unwrap_or_default(), "", en()) {
             brought = brought.push(strong(w.title, 15.0)).push(text(w.text).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
+            brought = brought.extend(on.into_iter().map(|x| row(&x.id, &x.name, x.added)));
         }
-        for i in &f.brought.0 {
-            let x = o.me.devices.iter().find(|x| &x.id == i).cloned().unwrap_or_else(|| MyDevice { id: i.clone(), name: tr("Unbekanntes Gerät").into(), ..MyDevice::default() });
-            brought = brought.push(own_row(&x, added(&x), f.brought.1.contains(i), Some(F::Keep(i.clone()))));
+        // Those that are off already, apart: one of them may be the one that was lost.
+        let off: Vec<_> = lost.iter().flat_map(|x| &x.brings_off).filter(|x| f.brought.0.contains(&(x.id.clone(), true))).collect();
+        if !off.is_empty() && let Some(w) = words::doubt("brought_off", "", "", en()) {
+            brought = brought.push(strong(w.title, 15.0)).push(text(w.text).size(look::sz(13.5)).font(rows::body_font()).color(look::warn()));
+            brought = brought.extend(off.into_iter().map(|x| row(&x.id, &x.name, x.added)));
         }
         brought = brought.push(Space::new().height(2));
     }
@@ -730,6 +730,9 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     let all = !matches!(s, Sure::Remove(_));
     b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(all)))).id(id("yes")).into());
     let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).font(rows::body_font()).color(alpha(p().text, 0.9))].spacing(16);
-    let col = if matches!(s, Sure::Device(_)) && !f.brought.0.is_empty() { col.push(brought) } else { col }.push(look::buttons_row(b));
+    let col = if matches!(s, Sure::Device(_)) && !f.brought.0.is_empty() {
+        // (Many of them: they scroll, the buttons stay.)
+        col.push(container(scrollable(brought).style(theme::scroll_dark)).max_height((app.window.height - 340.0).max(160.0)))
+    } else { col }.push(look::buttons_row(b));
     ui::dialog(440.0_f32.min(app.window.width - 24.0), col)
 }

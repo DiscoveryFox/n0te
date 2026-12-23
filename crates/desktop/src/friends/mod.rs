@@ -197,8 +197,8 @@ pub struct Friends {
     /// The own devices disagree: which are ticked as the person's (None: not asked yet).
     pub own_doubt: Option<HashSet<String>>,
     /// A lost device is taken off: what the question about the devices that came by way of it
-    /// showed, and which of them are ticked.
-    pub brought: (Vec<String>, HashSet<String>),
+    /// showed (id, off already), and which of them are ticked.
+    pub brought: (Vec<(String, bool)>, HashSet<String>),
 }
 
 impl Friends {
@@ -230,9 +230,12 @@ impl Friends {
     pub fn former(&self, chat: &str) -> bool {
         self.friend_of(chat).is_none() && self.o.as_ref().is_some_and(|o| o.chats.iter().any(|c| c.chat == chat && !c.former.is_empty()))
     }
-    /// The own devices (id) that came by way of `device`.
-    pub fn brings(&self, device: &str) -> Vec<String> {
-        self.o.iter().flat_map(|o| &o.me.devices).find(|d| d.id == device).map(|d| d.brings.clone()).unwrap_or_default()
+    /// The own devices (id) that came by way of `device`, and whether they are off the list
+    /// already: such a one may be the very one that was lost.
+    pub fn brings(&self, device: &str) -> Vec<(String, bool)> {
+        let Some(o) = &self.o else { return Vec::new() };
+        let on = |i: &str| o.me.devices.iter().any(|d| d.id == i);
+        o.me.devices.iter().find(|d| d.id == device).map(|d| d.brings.iter().map(|b| (b.clone(), !on(b))).collect()).unwrap_or_default()
     }
     pub fn unread(&self) -> u32 {
         self.o.as_ref().map_or(0, |o| o.unread + (o.requests.iter().filter(|r| !r.asked && !r.confirmed).count() + o.groups.iter().filter(|g| !g.invited.is_empty()).count()) as u32)
@@ -867,15 +870,18 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
         }
         Sure::RemoveMember(c, p) => call(app, move || api::group_remove(&c, &p), |()| Msg::Done),
         Sure::Device(d) => {
-            // Another one turned up while the question was open: asked again, or it would go
-            // without a word.
+            // Another one turned up while the question was open, or one was taken off elsewhere:
+            // asked again, or it would go (or come back) without a word.
             let brings = app.friends.brings(&d);
-            if brings.iter().any(|b| !app.friends.brought.0.contains(b)) {
-                app.friends.brought.0 = brings;
+            let (shown, kept) = &mut app.friends.brought;
+            let new: Vec<String> = brings.iter().filter(|b| !shown.contains(b)).map(|b| b.0.clone()).collect();
+            if !new.is_empty() {
+                kept.retain(|k| !new.contains(k));
+                *shown = brings;
                 app.friends.sure = Some(Sure::Device(d));
                 return Task::none();
             }
-            let keep: Vec<String> = brings.into_iter().filter(|b| app.friends.brought.1.contains(b)).collect();
+            let keep: Vec<String> = brings.into_iter().map(|b| b.0).filter(|b| app.friends.brought.1.contains(b)).collect();
             call(app, move || api::remove_device(&d, &keep), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
         }
         Sure::Anew => {

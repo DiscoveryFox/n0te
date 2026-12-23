@@ -110,12 +110,6 @@ pub fn muted() -> Color {
     if theme::look().backdrop.is_some() { alpha(p().text, 0.78) } else { p().muted }
 }
 
-/// About how many letters of `size` fit into `w` px in the design's body face.
-pub fn letters(w: f32, size: f32) -> usize {
-    let wide = if theme::look().fonts.body == n0te_core::look::Font::Mono { 0.69 } else { 0.54 };
-    (w / (sz(size) * wide)).max(12.0) as usize
-}
-
 pub fn small<'a>(t: impl Into<String>) -> text::Text<'a> {
     text(t.into()).size(sz(12.5)).font(rows::body_font()).color(muted())
 }
@@ -280,9 +274,10 @@ pub fn top<'a>(title: &str, back: bool, right: Vec<Element<'a, Message>>) -> Ele
 
 /// A row of a list: something round, a name, a line under it, something at the end.
 pub fn person_row<'a>(lead: Element<'a, Message>, name: &str, line: Option<(String, Color)>, end: Element<'a, Message>, on: Option<Message>, picked: bool) -> Element<'a, Message> {
-    let mut c = column![container(strong(name.to_string(), 15.0).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(3).width(Length::Fill);
+    let mut c = column![container(crate::widgets::shorten(name, "", |t| strong(t, 15.0).wrapping(text::Wrapping::None).into())).width(Length::Fill)].spacing(3).width(Length::Fill);
     if let Some((l, colour)) = line.filter(|(l, _)| !l.is_empty()) {
-        c = c.push(container(text(l).size(sz(13.0)).font(rows::body_font()).color(colour).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill));
+        let one = move |t: String| -> Element<'a, Message> { text(t).size(sz(13.0)).font(rows::body_font()).color(colour).wrapping(text::Wrapping::None).into() };
+        c = c.push(container(crate::widgets::shorten(&l, "", one)).width(Length::Fill));
     }
     button(row![lead, c, end].spacing(12).align_y(Alignment::Center)).padding([9, 12]).width(Length::Fill).on_press_maybe(on).style(move |_, st| {
         let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);

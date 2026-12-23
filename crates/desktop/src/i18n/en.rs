@@ -2732,7 +2732,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte.", "Remove a lost device right away, on each of your other devices."),
     ("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben.", "Until a friend knows, the device can go on reading and writing as you there."),
     ("Wirklich neu anfangen?", "Really start anew?"),
-    ("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Von einem anderen deiner Geräte kommen sie zurück, sonst nicht.", "Friends and conversations on this device are put aside. They come back from another device of yours, otherwise they don't."),
+    ("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Sie kommen zurück, wenn du dieses Gerät danach neu mit einem anderen deiner Geräte koppelst, sonst nicht.", "Friends and conversations on this device are put aside. They come back if you then pair this device anew with another one of yours, otherwise they don't."),
     ("Neu anfangen", "Start anew"),
     ("Nur entfernen", "Only remove"),
     ("Gespeichert", "Saved"),
