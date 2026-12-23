@@ -135,14 +135,14 @@ or third-party sound is shipped.
 
 ## Rust crates
 
-964 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
+975 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
 n0te Tablet, n0te-sync and the Android app's native library. Each crate's license file and
 copyright notice are in its source package on crates.io (and in `~/.cargo/registry` after a
 build). Licenses, by how many crates use them:
 
 | License (SPDX) | Crates |
 |---|---|
-| Apache-2.0 OR MIT | 539 |
+| Apache-2.0 OR MIT | 550 |
 | MIT | 231 |
 | Apache-2.0 OR MIT OR Zlib | 46 |
 | Apache-2.0 | 39 |
@@ -308,6 +308,7 @@ build). Licenses, by how many crates use them:
 | core_maths | 0.1.1 | MIT | Robert Bastian |
 | cosmic-text | 0.15.0 | Apache-2.0 OR MIT | Jeremy Soller |
 | countme | 3.0.1 | Apache-2.0 OR MIT | Aleksey Kladov |
+| cpubits | 0.1.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cpufeatures | 0.2.17 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cpufeatures | 0.3.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | crc32fast | 1.5.5 | Apache-2.0 OR MIT | Sam Rijs, Alex Crichton |
@@ -315,6 +316,7 @@ build). Licenses, by how many crates use them:
 | crossbeam-epoch | 0.9.21 | Apache-2.0 OR MIT | – |
 | crossbeam-utils | 0.8.23 | Apache-2.0 OR MIT | – |
 | cryoglyph | 0.1.0 | Apache-2.0 OR MIT OR Zlib | Héctor Ramón Jiménez |
+| crypto-bigint | 0.7.12 | Apache-2.0 OR MIT | RustCrypto Developers |
 | crypto-common | 0.1.7 | Apache-2.0 OR MIT | RustCrypto Developers |
 | crypto-common | 0.2.2 | Apache-2.0 OR MIT | RustCrypto Developers |
 | csv | 1.4.0 | MIT OR Unlicense | Andrew Gallant |
@@ -354,10 +356,12 @@ build). Licenses, by how many crates use them:
 | dtor | 0.8.1 | Apache-2.0 OR MIT | Matt Mastracci |
 | dyn-clone | 1.0.20 | Apache-2.0 OR MIT | David Tolnay |
 | dyn-hash | 1.0.0 | Apache-2.0 OR MIT | David Tolnay |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | ecow | 0.2.6 | Apache-2.0 OR MIT | Laurenz |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | isis lovecruft, Tony Arcieri, Michael Rosenberg |
 | either | 1.19.0 | Apache-2.0 OR MIT | – |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT | RustCrypto Developers |
 | embedded-io | 0.4.0 | Apache-2.0 OR MIT | – |
 | embedded-io | 0.6.1 | Apache-2.0 OR MIT | – |
 | ena | 0.14.4 | Apache-2.0 OR MIT | Niko Matsakis |
@@ -388,6 +392,7 @@ build). Licenses, by how many crates use them:
 | fdeflate | 0.3.7 | Apache-2.0 OR MIT | The image-rs Developers |
 | fearless_simd | 0.4.1 | Apache-2.0 OR MIT | Raph Levien |
 | fearless_simd | 1.3.0 | Apache-2.0 OR MIT | Raph Levien |
+| ff | 0.14.0 | Apache-2.0 OR MIT | Sean Bowe, Jack Grigg |
 | filetime | 0.2.30 | Apache-2.0 OR MIT | Alex Crichton |
 | fixedbitset | 0.5.9 | Apache-2.0 OR MIT | bluss |
 | flatbuffers | 25.12.19 | Apache-2.0 | Robert Winslow, FlatBuffers Maintainers |
@@ -445,6 +450,7 @@ build). Licenses, by how many crates use them:
 | gpu-allocator | 0.27.0 | Apache-2.0 OR MIT | Traverse Research |
 | gpu-descriptor | 0.3.2 | Apache-2.0 OR MIT | Zakarum |
 | gpu-descriptor-types | 0.2.0 | Apache-2.0 OR MIT | Zakarum |
+| group | 0.14.0 | Apache-2.0 OR MIT | Sean Bowe, Jack Grigg |
 | guillotiere | 0.6.2 | Apache-2.0 OR MIT | Nicolas Silva |
 | guillotiere | 0.7.0 | Apache-2.0 OR MIT | Nicolas Silva |
 | h2 | 0.4.20 | MIT | Carl Lerche, Sean McArthur |
@@ -549,6 +555,7 @@ build). Licenses, by how many crates use them:
 | jni-sys | 0.3.1 | Apache-2.0 OR MIT | Steven Fackler |
 | jni-sys | 0.4.1 | Apache-2.0 OR MIT | Steven Fackler, Robert Bragg |
 | jni-sys-macros | 0.4.1 | Apache-2.0 OR MIT | Robert Bragg |
+| k256 | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | kamadak-exif | 0.6.2 | BSD-2-Clause | KAMADA Ken'ichi |
 | khronos-egl | 6.0.0 | Apache-2.0 OR MIT | Timothée Haudebourg, Sean Kerr |
 | kurbo | 0.10.4 | Apache-2.0 OR MIT | Raph Levien |
@@ -749,6 +756,8 @@ build). Licenses, by how many crates use them:
 | presser | 0.3.1 | Apache-2.0 OR MIT | Embark, Gray Olson |
 | pretty_assertions | 1.4.1 | Apache-2.0 OR MIT | Colin Kiegel, Florent Fayolle, Tom Milligan |
 | primal-check | 0.3.4 | Apache-2.0 OR MIT | Huon Wilson |
+| primefield | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers |
+| primeorder | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | proc-macro-crate | 3.5.0 | Apache-2.0 OR MIT | Bastian Köcher |
 | proc-macro-hack | 0.5.20+deprecated | Apache-2.0 OR MIT | David Tolnay |
 | proc-macro2 | 1.0.107 | Apache-2.0 OR MIT | David Tolnay, Alex Crichton |
@@ -835,6 +844,7 @@ build). Licenses, by how many crates use them:
 | scroll_derive | 0.12.1 | MIT | m4b, Ted Mielczarek, Systemcluster |
 | sctk-adwaita | 0.10.1 | MIT | Poly |
 | seahash | 4.1.0 | MIT | ticki, Tom Almeida |
+| sec1 | 0.8.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | security-framework | 3.7.0 | Apache-2.0 OR MIT | Steven Fackler, Kornel |
 | security-framework-sys | 2.17.0 | Apache-2.0 OR MIT | Steven Fackler, Kornel |
 | seize | 0.5.1 | MIT | Ibraheem Ahmed |
@@ -1101,6 +1111,7 @@ build). Licenses, by how many crates use them:
 | winnow | 0.7.15 | MIT | – |
 | winnow | 1.0.5 | MIT | – |
 | wmi | 0.18.4 | Apache-2.0 OR MIT | Ohad Ravid |
+| wnaf | 0.14.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | write16 | 1.0.0 | Apache-2.0 OR MIT | – |
 | writeable | 0.6.4 | Unicode-3.0 | The ICU4X Project Developers |
 | wyz | 0.5.1 | MIT | myrrlyn |
