@@ -25,7 +25,7 @@ friends group NAME PERSON … | group-add CHAT PERSON | group-remove CHAT PERSON
 friends chat-quiet CHAT on|off
 friends group-accept CHAT | group-rename CHAT NAME | group-leave CHAT | group-delete CHAT
 friends share CHAT NOTEBOOK read|write [TEXT] | unshare INVITE
-friends use-other DEVICE | remove-device ID [KEEP …] | settle-devices [MINE …] | forget
+friends use-other DEVICE | remove-device ID [KEEP …] [-- GONE …] | settle-devices [MINE …] [-- OTHERS …] | forget
 friends paused-answer ID yes|no | removed-read ID
 friends chat-delete CHAT             a conversation kept after its friend was removed
 friends study-timer CHAT start|pause|reset [SECONDS]        start without SECONDS goes on
@@ -94,8 +94,14 @@ impl Engine {
             "share" => to(json!({ "id": self.friends_share(need(1)?, need(2)?, need(3)? == "write", a(4))? })),
             "unshare" => ok(self.friends_unshare(need(1)?)),
             "use-other" => ok(self.friends_use_other(need(1)?)),
-            "remove-device" => ok(self.friends_remove_device(need(1)?, args.get(2..).unwrap_or_default())),
-            "settle-devices" => ok(self.friends_settle_devices(&args[1..])),
+            "remove-device" => {
+                let (keep, gone) = halves(args.get(2..).unwrap_or_default());
+                ok(self.friends_remove_device(need(1)?, keep, gone))
+            },
+            "settle-devices" => {
+                let (mine, others) = halves(&args[1..]);
+                ok(self.friends_settle_devices(mine, others))
+            },
             "paused-answer" => ok(self.friends_paused_answer(need(1)?, a(2) == "yes")),
             "removed-read" => ok(self.friends_removed_read(need(1)?)),
             "chat-delete" => ok(self.friends_chat_delete(need(1)?)),
@@ -106,5 +112,13 @@ impl Engine {
             "round" => to(json!(self.friends_round(Duration::from_secs(a(1).parse().unwrap_or(25).clamp(1, 120))))),
             x => Err(Error::Invalid(format!("unbekannt: {x}\n{HELP}"))),
         }
+    }
+}
+
+/// What was chosen, and after "--" what was shown and not chosen.
+fn halves(args: &[String]) -> (&[String], &[String]) {
+    match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args, &[]),
     }
 }
