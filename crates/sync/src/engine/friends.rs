@@ -211,7 +211,8 @@ impl Part {
             opened: Condvar::new(),
             trouble: Mutex::new(""),
             around: Mutex::new(around),
-            closed: AtomicBool::new(false),
+            // (A n0te without friends: as if they were closed for good; the disk stays as it is.)
+            closed: AtomicBool::new(!n0te_core::friends::enabled()),
             asking: AtomicU64::new(0),
         }
     }
@@ -222,7 +223,7 @@ impl Part {
 
     /// Somebody used friends on this device.
     fn exists(&self) -> bool {
-        Friends::exists(&self.person())
+        n0te_core::friends::enabled() && Friends::exists(&self.person())
     }
 
     /// With the engine: opens what is there, on a thread of its own.

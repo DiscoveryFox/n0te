@@ -515,6 +515,9 @@ impl Engine {
 
     /// Hands the hub something and waits for the answer.
     pub(super) fn ask_hub(&self, make: impl FnOnce(Sender<Result<()>>) -> Cmd) -> Result<()> {
+        if !n0te_core::friends::enabled() {
+            return Err(bad("Freunde gibt es in dieser Version nicht."));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.inner.friends.tell(make(tx));
         rx.recv_timeout(Duration::from_secs(60)).map_err(|_| Error::Net("Freunde antworten nicht.".into()))?

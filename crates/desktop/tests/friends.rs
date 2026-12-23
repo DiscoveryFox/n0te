@@ -699,3 +699,81 @@ fn removing_a_friend_keeps_the_conversation_unless_asked() {
     tap(&mut h, "yes");
     assert_eq!(heard("remove"), ["remove", "lea", ""], "the conversation stays");
 }
+
+/// The page in view in the window: its left and right edge, and its zoom.
+fn page_edges(h: &Harness) -> (f32, f32, f32) {
+    let Screen::Notebook(o) = &h.app.screen else { panic!("no notebook") };
+    let (c, r) = (o.camera, o.pages.pages[0].placed.rect);
+    (c.origin.x + (r.x0 - c.x) * c.zoom, c.origin.x + (r.x1 - c.x) * c.zoom, c.zoom)
+}
+
+fn outline_shows(h: &Harness) -> bool {
+    let Screen::Notebook(o) = &h.app.screen else { panic!("no notebook") };
+    o.sidebar
+}
+
+fn chat_beside(h: &mut Harness, on: bool) {
+    h.message(fm(F::Beside(on)));
+    if on {
+        h.message(fm(F::Show(View::Chat("c-lea".into()))));
+    }
+    settle(h);
+    settle(h);
+}
+
+/// The outline and a conversation: the page lies between them, and as before once it is closed.
+#[test]
+fn the_page_lies_between_the_outline_and_the_conversation() {
+    let _t = turn();
+    let (mut h, id) = start("between", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    settle(&mut h);
+    let before = page_edges(&h);
+    chat_beside(&mut h, true);
+    assert!(outline_shows(&h));
+    let outline = 10.0 + n0te_desktop::sidebar::WIDTH;
+    let chat = h.bounds_of(n0te_desktop::friends::id("beside")).unwrap().x;
+    let (l, r, _) = page_edges(&h);
+    assert!(l >= outline && r <= chat, "{l} … {r} between {outline} and {chat}");
+    shot(&mut h, "between");
+    chat_beside(&mut h, false);
+    let after = page_edges(&h);
+    assert!((after.0 - before.0).abs() < 2.0 && (after.2 - before.2).abs() < 0.001, "{before:?} … {after:?}");
+    // A jump out of the conversation doesn't put the page under the outline either.
+    chat_beside(&mut h, true);
+    let last = { let Screen::Notebook(o) = &h.app.screen else { panic!() }; o.pages.pages.iter().rfind(|p| p.placed.side == 0 && !p.placed.is_board()).unwrap().placed.sheet_id.clone() };
+    h.message(fm(F::Chat(chat::Msg::Jump(id.clone(), last, vec![]))));
+    settle(&mut h);
+    let (l, r, _) = page_edges(&h);
+    assert!(l >= outline && r <= chat, "after a jump: {l} … {r}");
+}
+
+/// Too narrow for both: the outline folds and comes back; the saved choice stays as it is.
+#[test]
+fn the_outline_makes_room_for_the_conversation_and_comes_back() {
+    let _t = turn();
+    let (mut h, id) = start("room", Size::new(1100.0, 820.0));
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    assert!(outline_shows(&h));
+    chat_beside(&mut h, true);
+    assert!(!outline_shows(&h));
+    assert!(h.app.sidebar, "the choice for the next notebook stays");
+    let chat = h.bounds_of(n0te_desktop::friends::id("beside")).unwrap().x;
+    let (l, r, _) = page_edges(&h);
+    assert!(l >= 0.0 && r <= chat, "{l} … {r}");
+    shot(&mut h, "between-narrow");
+    chat_beside(&mut h, false);
+    assert!(outline_shows(&h) && h.app.sidebar);
+    // Closed by hand meanwhile: it stays closed.
+    chat_beside(&mut h, true);
+    h.message(Message::ToggleSidebar);
+    h.message(Message::ToggleSidebar);
+    settle(&mut h);
+    assert!(!outline_shows(&h));
+    chat_beside(&mut h, false);
+    assert!(!outline_shows(&h) && !h.app.sidebar);
+}

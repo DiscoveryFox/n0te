@@ -1761,6 +1761,10 @@ pub struct Pages {
     /// as long as the view stays so, that page is the current one (zoomed far out, the outline
     /// marked the page in the middle of the view, not the one just jumped to).
     pin: Cell<Option<(u32, [f32; 5])>>,
+    /// What the outline takes of the view at the left (px) while a side panel stands at the right:
+    /// pages are then shown in the middle of the free part (editor.rs `make_room`). 0: they lie
+    /// in the middle of the view, the outline floats over them.
+    pub left: Cell<f32>,
 }
 
 /// What of a camera a pinned page holds for ([`Pages::current_number`]).
@@ -1797,6 +1801,7 @@ impl Pages {
             frame: Cell::new(0),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             pin: Cell::new(None),
+            left: Cell::new(0.0),
         }
     }
 
@@ -2353,11 +2358,33 @@ impl Pages {
     pub fn camera_for(&self, index: usize, camera: &Camera) -> Camera {
         let p = &self.pages[index].placed;
         let r = p.rect;
-        let view_w = camera.viewport.width / camera.zoom;
-        let c = self.clamp(Camera { x: r.x0 + r.width() / 2.0 - view_w / 2.0, y: r.y0 - 28.0 / camera.zoom, ..*camera });
+        let c = self.clamp(Camera { x: r.x0 + r.width() / 2.0 - self.middle(camera) / camera.zoom, y: r.y0 - 28.0 / camera.zoom, ..*camera });
         let main = if p.side == 0 { Some(p.number) } else { self.pages.iter().find(|m| m.placed.side == 0 && m.placed.node == p.main_node).map(|m| m.placed.number) };
         self.pin.set(main.map(|n| (n, pin_of(&c))));
         c
+    }
+
+    /// The middle of the part of the view pages are shown in (px from its left; see `left`).
+    pub fn middle(&self, c: &Camera) -> f32 {
+        (self.left.get() + c.viewport.width) / 2.0
+    }
+
+    /// The camera with the page in view in the middle of the free part (see `left`), smaller if
+    /// it fitted the view but not that part. Zoomed in further than the view, it stays.
+    pub fn roomy(&self, c: Camera) -> Camera {
+        let free = c.viewport.width - self.left.get();
+        let column = self.column_at(&c);
+        if self.board.is_some() || self.pages.is_empty() || free <= 0.0 || column * c.zoom > c.viewport.width * 1.02 {
+            return c;
+        }
+        let (cx, cy) = (c.x + self.middle(&c) / c.zoom, c.y + c.viewport.height / c.zoom / 2.0);
+        // (The page under the middle of either; a page beside it or a gap: the nearest main page.)
+        let near = |p: &&Placed| (p.rect.y0 - cy).max(cy - p.rect.y1).max(0.0);
+        let Some(page) = self.sheet_at(c.x + c.viewport.width / c.zoom / 2.0, cy).or_else(|| self.sheet_at(cx, cy)).or_else(|| self.pages.iter().map(|p| &p.placed).filter(|p| p.side == 0).min_by(|a, b| near(a).total_cmp(&near(b)))) else { return c };
+        let anchor = 80.0f32.min(c.viewport.height / 2.0);
+        let ty = c.y + anchor / c.zoom;
+        let zoom = c.zoom.min(free / (page.rect.width() + 2.0 * COLUMN_MARGIN)).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.clamp(Camera { x: (page.rect.x0 + page.rect.x1) / 2.0 - self.middle(&c) / zoom, y: ty - anchor / zoom, zoom, ..c })
     }
 
     /// The first page filling ~80 % of the width (at most 100 %).

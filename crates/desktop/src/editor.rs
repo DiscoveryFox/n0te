@@ -359,6 +359,59 @@ pub const SIDE_LEFT: f32 = 10.0;
 pub const SIDE_TOP: f32 = 8.0;
 pub const SIDE_BOTTOM: f32 = 16.0;
 
+/// The room a page needs beside the outline (px); with less, a side panel folds the outline away.
+const PAGE_ROOM: f32 = 420.0;
+
+/// Pane `key` beside a side panel (a conversation with friends, the notes column): the outline
+/// floats over the view, and with the panel there the page would lie half under it. So the page
+/// goes into the middle of the free part, or, where that is too narrow, the outline folds away
+/// until the panel goes. The person's own choice (App::sidebar) stays. `zoom`: the zoom before
+/// the view changed; `asked`: the outline was just opened or closed by hand (it stays so).
+pub(crate) fn make_room(app: &mut App, key: crate::split::PaneKey, zoom: f32, asked: bool) {
+    let chat = crate::friends::beside_shows(app);
+    let Screen::Notebook(s) = &mut app.screen else { return };
+    let Some(o) = s.pane_mut(key) else { return };
+    let width = o.camera.viewport.width;
+    if asked {
+        o.folded = false;
+    }
+    if width <= 0.0 || o.slides.is_some() || o.pages.board.is_some() {
+        return;
+    }
+    if !chat && !o.text_page.as_ref().is_some_and(|t| t.docked) {
+        if std::mem::take(&mut o.folded) {
+            o.sidebar = true;
+        }
+        let moved = o.pages.left.replace(0.0) > 0.0;
+        let c = o.camera;
+        let was = o.squeezed.take().filter(|(_, made)| *made == c.zoom).map(|(was, _)| was);
+        if moved || was.is_some() {
+            let zoom = was.unwrap_or(c.zoom);
+            let (cx, top) = (c.x + width / c.zoom / 2.0, 80.0f32.min(c.viewport.height / 2.0));
+            o.camera = o.pages.roomy(Camera { x: cx - width / zoom / 2.0, y: c.y + top / c.zoom - top / zoom, zoom, ..c });
+        }
+        return;
+    }
+    let cut = SIDE_LEFT + sidebar::WIDTH + 16.0;
+    if !asked {
+        let fits = width - cut >= PAGE_ROOM;
+        if o.sidebar && !fits {
+            (o.sidebar, o.folded) = (false, true);
+        } else if o.folded && fits {
+            (o.sidebar, o.folded) = (true, false);
+        }
+    }
+    // (Opened by hand where there is no room: it floats over the page, as without a panel.)
+    o.pages.left.set(if o.sidebar && width - cut >= PAGE_ROOM { cut } else { 0.0 });
+    o.camera = o.pages.roomy(o.camera);
+    let now = o.camera.zoom;
+    o.squeezed = match o.squeezed {
+        Some((was, made)) if made == zoom => Some((was, now)),
+        _ if now != zoom && zoom > 0.0 && !asked => Some((zoom, now)),
+        other => other,
+    };
+}
+
 /// What floats over pane `o`'s pages and takes the pen like a finger (window px): the outline,
 /// the chips.
 pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
@@ -1068,9 +1121,10 @@ fn fit(o: &Open, whole: bool) -> Camera {
     let c = o.camera;
     let Some(i) = o.pages.index_of_number(o.pages.current_number(&c)) else { return c };
     let r = o.pages.pages[i].placed.rect;
-    let zoom = if whole { (c.viewport.width / (r.width() + 48.0)).min(c.viewport.height / (r.height() + 56.0)) } else { c.viewport.width / (r.width() + 48.0) }.clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+    // (Beside the outline while a side panel is there.)
+    let free = c.viewport.width - o.pages.left.get();
+    let zoom = if whole { (free / (r.width() + 48.0)).min(c.viewport.height / (r.height() + 56.0)) } else { free / (r.width() + 48.0) }.clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
     let z = Camera { zoom, ..c };
-    let vw = c.viewport.width / zoom;
     let y = if whole { r.y0 + r.height() / 2.0 - c.viewport.height / zoom / 2.0 } else { r.y0 - 28.0 / zoom };
-    o.pages.clamp(Camera { x: r.x0 + r.width() / 2.0 - vw / 2.0, y, ..z })
+    o.pages.clamp(Camera { x: r.x0 + r.width() / 2.0 - o.pages.middle(&c) / zoom, y, ..z })
 }

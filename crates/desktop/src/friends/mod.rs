@@ -342,7 +342,7 @@ pub(crate) fn call<T: Send + 'static>(app: &App, f: impl FnOnce() -> Result<T, S
 
 /// The overview again (one at a time; asked for meanwhile: once more after it).
 pub(crate) fn reload(app: &mut App) -> Task<Message> {
-    if app.sync.is_none() {
+    if app.sync.is_none() || !n0te_core::friends::enabled() {
         return Task::none();
     }
     let f = &mut app.friends;
@@ -451,9 +451,17 @@ fn mark_read(app: &mut App, chat: &str) -> Task<Message> {
 
 /// The friends' page of the library (from anywhere).
 pub fn open_page(app: &mut App) -> Task<Message> {
+    if !n0te_core::friends::enabled() {
+        return Task::none();
+    }
     app.show_settings = false;
     let back = if matches!(app.screen, Screen::Library) { Task::none() } else { app.handle(Message::Back) };
     Task::batch([back, app.handle(Message::Shelf(crate::shelf::Msg::Pick(Pick::Friends)))])
+}
+
+/// `text` naming the settings' area as it is called here (without friends: "Geräte").
+pub fn area_named(text: String) -> String {
+    if n0te_core::friends::enabled() { text } else { text.replace("Geräte & Freunde", "Geräte").replace("Devices & friends", "Devices") }
 }
 
 /// A friend's code in a text (the link itself, also in a sentence).
@@ -467,6 +475,10 @@ pub fn code_in(text: &str) -> Option<String> {
 /// A code that was opened or scanned: whose it is shows on the friends' page; asking them still
 /// takes a tap.
 pub fn take_code(app: &mut App, code: String) -> Task<Message> {
+    if !n0te_core::friends::enabled() {
+        app.say(tr("Freunde sind in dieser Version noch nicht dabei"));
+        return Task::none();
+    }
     app.friends.waiting_code = code_in(&code);
     Task::batch([open_page(app), read_waiting(app)])
 }
@@ -483,6 +495,9 @@ fn read_waiting(app: &mut App) -> Task<Message> {
 
 /// The bar's button and the step "Freunde": the chat beside, or away again.
 pub fn toggle(app: &mut App) -> Task<Message> {
+    if !n0te_core::friends::enabled() {
+        return Task::none();
+    }
     if !app.friends.any() {
         return open_page(app);
     }
@@ -891,6 +906,9 @@ fn tell(app: &mut App, about: &str, title: String, body: String) {
 }
 
 pub fn on_live(app: &mut App, n: News) -> Task<Message> {
+    if !n0te_core::friends::enabled() {
+        return Task::none();
+    }
     match n {
         News::Changed => return reload(app),
         News::Chat { chat } => {
