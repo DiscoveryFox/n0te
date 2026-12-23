@@ -629,6 +629,12 @@ fn damaged_files_cost_only_themselves() {
     // A friend's file is garbage.
     std::fs::write(dir.join(format!("friends/{}.bin", w.id(c))), b"garbage").unwrap();
     w.restart(a);
+    assert_eq!(w.devs[a].f.friends().len(), 2, "there is a copy");
+    assert!(w.devs[a].f.events().iter().any(|e| matches!(e, Event::Damaged { .. })));
+    for end in ["bin", "copy"] {
+        std::fs::write(dir.join(format!("friends/{}.{end}", w.id(c))), b"garbage").unwrap();
+    }
+    w.restart(a);
     assert_eq!(w.texts(a, &cb), ["0", "1", "2", "3"]);
     assert_eq!(w.texts(a, &cc).len(), 5);
     assert_eq!(w.devs[a].f.friends(), [w.id(b)]);
@@ -654,7 +660,19 @@ fn a_damaged_key_is_said_and_never_replaced() {
     let (_, _, rng) = w.dir();
     assert!(matches!(Friends::open(&dir, rng), Err(Error::InUse)), "one program at a time");
     drop(f);
-    std::fs::write(dir.join("me.bin"), b"n0f1garbage").unwrap();
+    // It lies there twice: one of them is enough, and what was damaged is said.
+    for file in ["me.bin", "me.copy"] {
+        std::fs::write(dir.join(file), b"n0f1garbage").unwrap();
+        let (_, _, rng) = w.dir();
+        let mut f = Friends::open(&dir, rng).unwrap();
+        let said = f.events().iter().any(|e| matches!(e, Event::Damaged { .. }));
+        assert_eq!((f.my_card().name.as_str(), said), ("Alex", file == "me.bin"));
+        drop(f);
+        std::fs::copy(dir.join("me.bin"), dir.join("me.copy")).unwrap();
+    }
+    for file in ["me.bin", "me.copy"] {
+        std::fs::write(dir.join(file), b"n0f1garbage").unwrap();
+    }
     for _ in 0..2 {
         let (_, _, rng) = w.dir();
         assert!(matches!(Friends::open(&dir, rng), Err(Error::KeyDamaged)));

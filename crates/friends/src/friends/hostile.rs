@@ -112,12 +112,15 @@ impl Storm {
                     // Not for his sake: what waits for him is given to others to carry, and in his
                     // own group he can tell each something else, so that they don't understand
                     // each other. All that is tried again now and then. (Receipts only answer.)
-                    let item = self.f[i].out.get(&d.item);
+                    let item = self.f[i].out.get(&d.item).cloned();
+                    let item = item.as_ref();
                     let list = |x: &Item| dec::<GroupNews>(&x.data).is_ok_and(|n| n.signed.id().is_ok_and(|g| g == self.his));
                     let his = |x: &Item| matches!(x.kind, TAKEN | RECEIPT) || (x.kind == GROUP && list(x)) || matches!(x.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == self.his) || x.to.iter().all(|t| t.done || t.who == Who::Person(self.max));
-                    if i < HONEST && to < HONEST && !item.is_some_and(his) {
+                    let age = (self.f[i].age, item.map(|x| x.tries.clone()));
+                    let ours = i < HONEST && to < HONEST && !item.is_some_and(his);
+                    if ours {
                         sent += 1;
-                        self.last = item.map(|x| format!("{i} to {to}: {:?} {} {:?}", x.rel, x.kind, x.replace)).unwrap_or_default();
+                        self.last = item.map(|x| format!("{i} to {to}: {:?} {} {:?} born {} sends {:?} at {} by {:?}", x.rel, x.kind, x.replace, x.born, x.to, self.now, d.wires.len())).unwrap_or_default();
                     }
                     self.items.push(d.item);
                     for w in d.wires {
@@ -125,7 +128,10 @@ impl Storm {
                             self.look_at(&w);
                         }
                         if !self.chance(loss) {
-                            let _ = self.f[to].receive(&w, Some(&from), self.now);
+                            let r = self.f[to].receive(&w, Some(&from), self.now);
+                            if ours {
+                                self.last += &format!(" -> {r:?} {age:?}");
+                            }
                         }
                         self.wires.push(w);
                     }
@@ -618,7 +624,19 @@ impl Storm {
             self.now += 4 * MINUTE;
         }
         self.look_after();
-        assert_eq!(self.exchange(10, 0), 0, "at rest: {}", self.last);
+        let sent = self.exchange(10, 0);
+        if sent > 0 {
+            for (i, f) in self.f.iter().enumerate() {
+                eprintln!("{i} {:?} of {:?}: {}", f.device(), f.me(), f.id.me.list.tell());
+                for (p, x) in f.friends.iter().filter(|x| *x.0 != self.max) {
+                    eprintln!("   {p:?}: {}", x.trust.tell());
+                }
+                for (g, x) in &f.groups {
+                    eprintln!("   {g:?} open {} out {} deleted {}", x.open, x.out, x.deleted);
+                }
+            }
+        }
+        assert_eq!(sent, 0, "at rest: {}", self.last);
         for (c, m, i) in ends {
             assert!(self.f.iter().all(|f| f.chat(&c).unwrap().message(&m).is_some()), "{i}");
             assert!(self.f[i].states(&c, &m).iter().all(|(p, s)| *p == self.max || *s == State::Arrived), "{i} {:?}", self.f[i].states(&c, &m));
@@ -627,8 +645,16 @@ impl Storm {
         for c in [self.own, self.g] {
             let of = |f: &Friends| f.chat(&c).unwrap().messages(None, usize::MAX).into_iter().filter(|m| m.person != self.max).map(|m| (m.id, m.parts, m.deleted)).collect::<Vec<_>>();
             let first = of(&self.f[0]);
+            // (In the same order too, unless he pushed the clock so far that some of it stands where
+            // each device had got to: see `chat.rs`.)
+            let pushed = self.f.iter().any(|f| !f.chat(&c).unwrap().known.placed.is_empty());
             for (i, f) in self.f.iter().enumerate() {
-                assert!(of(f) == first, "{i}: {} and {}", first.len(), of(f).len());
+                let (mut x, mut y) = (first.clone(), of(f));
+                if pushed {
+                    x.sort_by_key(|m| m.0);
+                    y.sort_by_key(|m| m.0);
+                }
+                assert!(x == y, "{i}: {} and {}, pushed {pushed}", x.len(), y.len());
             }
         }
         self.f.push(max);
@@ -658,6 +684,129 @@ impl HasAll for GroupState {
     }
 }
 
+impl Storm {
+    /// Device `i` is started again: everything is read, nothing was damaged, and it knows the same.
+    fn reopen(&mut self, i: usize) {
+        self.count += 1;
+        let n = [1, 4, 2, 5][i];
+        // (An empty conversation is as good as none.)
+        let list = |f: &Friends| (enc(&f.own_all()), f.pending.keys().copied().collect::<Vec<_>>(), f.chats.iter().filter(|(_, c)| !c.have().is_empty()).map(|(id, c)| (*id, c.have().clone())).collect::<Vec<_>>());
+        let before = list(&self.f[i]);
+        let e = self.f[i].id.endpoint;
+        drop(self.f.remove(i));
+        let dir = self.r.0.join(n.to_string());
+        let f = Friends::open_fast(&dir, Box::new(SeededRandom::new(self.seed * 1000 + self.count as u64)));
+        let mut f = f.unwrap_or_else(|x| panic!("{i} doesn't open again: {x:?}"));
+        assert!(f.id.endpoint == e && !f.events().iter().any(|e| matches!(e, Event::Damaged { .. })), "{i}");
+        let after = list(&f);
+        if after != before {
+            let (x, y): (Own, Own) = (dec(&after.0).unwrap(), dec(&before.0).unwrap());
+            let say = |o: &Own| {
+                let friends = o.friends.iter().map(|(p, f)| format!("friend {p:?} rev {} {} {f:?}", f.rev, f.trust.clone().read().unwrap().tell()));
+                let me = o.cards.as_ref().map(|c| crate::person::Trust::new(Cards::meet(c.clone()).unwrap()).tell());
+                let groups = o.groups.iter().map(|g| format!("group {:?} {g:?}", g.state.id));
+                friends.chain([format!("me {me:?} refused {:?}", o.refused), format!("removed {:?} left {:?} settings {:?}", o.removed, o.left, enc(&o.settings))]).chain(groups).collect::<Vec<_>>()
+            };
+            say(&y).iter().zip(&say(&x)).filter(|(y, x)| x != y).for_each(|(y, x)| eprintln!("before {y}\nafter  {x}"));
+            panic!("{i} knows something else now: pending {} chats {:?} {:?}", after.1 == before.1, before.2, after.2);
+        }
+        self.f.insert(i, f);
+    }
+
+    /// A letter by somebody who is trusted completely: an own device on the list (its owner's n0te
+    /// is broken, or changed), with anything in it.
+    fn attack_as_own(&mut self, i: usize) {
+        let kind = self.pick(&[OWN, OWN, OWN, OWN_CHAT, PASS, CARRIED, SUMMARY, RECORDS, GROUP]);
+        let chat = self.chat();
+        let mut data = self.data(kind, &chat);
+        if kind == OWN && self.chance(60) {
+            // Everything it really knows, with something turned round.
+            let mut own = self.f[i + 1].own_all();
+            let (n, h, p, c) = (self.number(), self.hash(), self.person(), self.list());
+            match self.below(9) {
+                0 => own.friends.iter_mut().for_each(|(q, _)| *q = p),
+                1 => own.friends.iter_mut().for_each(|(_, f)| (f.rev, f.trust) = (n, crate::person::Trust::new(c.clone()))),
+                2 => own.friends.iter_mut().for_each(|(_, f)| (f.rev, f.root) = (n, Secret(h))),
+                3 => own.groups.iter_mut().for_each(|g| g.secrets.clear()),
+                4 => own.groups.iter_mut().for_each(|g| (g.state.seed, g.state.epoch) = (h, n)),
+                5 => own.groups.iter_mut().for_each(|g| g.state.members.iter_mut().for_each(|m| m.cards = c.clone())),
+                6 => own.groups.iter_mut().for_each(|g| g.state.members.clear()),
+                7 => own.cards = Some(c),
+                _ => own.removed.push((p, n)),
+            }
+            data = enc(&own);
+        }
+        for _ in 0..if self.chance(50) { self.below(4) } else { 0 } {
+            let at = self.below(data.len().max(1));
+            match self.below(4) {
+                0 => data.truncate(at),
+                1 if at < data.len() => data[at] ^= 1 << self.below(8),
+                2 if at < data.len() => data[at] = self.pick(&[0, 1, 0x7F, 0x80, 0xFF]),
+                _ => data.insert(at.min(data.len()), self.below(256) as u8),
+            }
+        }
+        let letter = Letter { item: as_id(self.hash()), from: self.f[i].me(), at: self.number(), kind, data };
+        let secret = self.f[i].id.me.own_secret();
+        let address = parcel::address(&secret, &self.f[i].me().0, parcel::week(self.now));
+        let devices = self.f[i].my_card().devices.clone();
+        let (dev, key, e) = (self.f[i + 1].device(), self.f[i + 1].id.keys.sign.clone(), self.f[i + 1].id.endpoint);
+        let Ok(w) = parcel::seal(&letter, dev, &key, &secret, &address, &devices, &mut self.rng) else { return };
+        if self.f[i].receive(&w, Some(&e), self.now).is_ok() {
+            *self.taken.entry(kind).or_default() += 1;
+        }
+    }
+}
+
+/// Whatever comes from outside, broken or made up, by strangers, friends, own devices, out of a
+/// vault or at pairing: the folder opens again after every single letter, and nothing is missing.
+#[test]
+fn whatever_comes_the_folder_opens_again() {
+    let all = crate::testing::each(seeds(2000), |seed| {
+        let mut s = Storm::new(seed, seed % 2 * 16);
+        let vault = s.f[0].vault(true, s.now).unwrap();
+        s.learn();
+        for n in 0..250 {
+            // First the friend and the lost phone, later one of the own devices as well.
+            if n < 100 { s.attack() } else { s.attack_as_own([0, LEA][n % 2]) }
+            if n % 10 == 0 {
+                s.act();
+                s.exchange(1, 0);
+            }
+            for i in if n < 100 { vec![0, 1, 2, 3] } else { vec![0, LEA] } {
+                s.reopen(i);
+            }
+        }
+        // A vault and what a new device gets, damaged in the cloud or on the way.
+        let mut opened = 0;
+        for n in 0..60 {
+            let mut v = vault.clone();
+            for _ in 0..1 + s.below(3) {
+                let at = s.below(v.len());
+                match s.below(3) {
+                    0 if n % 3 == 0 => v.truncate(at.max(1)),
+                    1 => v[at] ^= 1 << s.below(8),
+                    _ => v[at] = s.pick(&[0, 1, 0x7F, 0x80, 0xFF]),
+                }
+                if v.is_empty() {
+                    break;
+                }
+            }
+            let dir = s.r.0.join(format!("v{n}"));
+            let there = Friends::restore(&dir, &v, [9; 32], "Neu", s.now, Box::new(SeededRandom::new(n))).map(drop).is_ok();
+            assert_eq!(Friends::exists(&dir), there, "half of it is nothing");
+            if there {
+                opened += 1;
+                let mut f = Friends::open_fast(&dir, Box::new(SeededRandom::new(n))).unwrap_or_else(|x| panic!("vault {n}: {x:?}"));
+                assert!(!f.events().iter().any(|e| matches!(e, Event::Damaged { .. })), "vault {n}");
+            }
+        }
+        (s.taken.clone(), opened)
+    });
+    let (taken, opened) = (sum(all.iter().map(|x| &x.0)), all.iter().map(|x| x.1).sum::<usize>());
+    assert!(all.len() < 3 || opened > 0);
+    assert!(all.len() < 3 || [OWN, OWN_CHAT, PASS, RECORDS, GROUP].iter().all(|k| taken.get(k).is_some_and(|n| *n > 5)), "{taken:?}");
+}
+
 /// More of them: N0TE_STORMS=50. One again: N0TE_STORM=1003.
 fn seeds(from: u64) -> std::ops::Range<u64> {
     let set = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
@@ -668,8 +817,13 @@ fn seeds(from: u64) -> std::ops::Range<u64> {
     }
 }
 
+fn sum<'a>(all: impl IntoIterator<Item = &'a BTreeMap<u16, usize>>) -> BTreeMap<u16, usize> {
+    let mut taken = BTreeMap::new();
+    all.into_iter().flatten().for_each(|(k, n)| *taken.entry(*k).or_insert(0) += n);
+    taken
+}
+
 fn storm(seed: u64, days: u64) -> BTreeMap<u16, usize> {
-    eprintln!("storm {seed}"); // said if it fails
     let mut s = Storm::new(seed, days);
     s.learn();
     for n in 0..300 {
@@ -703,10 +857,7 @@ fn storm(seed: u64, days: u64) -> BTreeMap<u16, usize> {
 /// More than two weeks after the phone was taken off: it can't even raise a doubt.
 #[test]
 fn a_changed_client_gets_nowhere() {
-    let mut taken = BTreeMap::new();
-    for seed in seeds(0) {
-        storm(seed, 16).into_iter().for_each(|(k, n)| *taken.entry(k).or_insert(0) += n);
-    }
+    let taken = sum(&crate::testing::each(seeds(0), |seed| storm(seed, 16)));
     if seeds(0).count() < 3 {
         return;
     }
@@ -720,7 +871,5 @@ fn a_changed_client_gets_nowhere() {
 /// Within the two weeks the phone may object: then Alex and Lea compare words, and it is settled.
 #[test]
 fn a_changed_client_with_a_lost_device_gets_no_further_than_a_doubt() {
-    for seed in seeds(1000) {
-        storm(seed, seed % 3 * 5);
-    }
+    crate::testing::each(seeds(1000), |seed| storm(seed, seed % 3 * 5));
 }

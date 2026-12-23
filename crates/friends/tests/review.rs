@@ -489,7 +489,7 @@ fn p10_fifty_groups_from_one_friend() {
         w.run(65);
     }
     assert!(w.devs[a].f.groups().len() <= 5);
-    assert!(std::fs::read_dir(w.devs[a].dir.join("groups")).unwrap().count() <= 5, "a no leaves nothing behind");
+    assert!(std::fs::read_dir(w.devs[a].dir.join("groups")).unwrap().count() <= 2 * 5, "a no leaves nothing behind"); // (each lies there twice)
     let g = w.devs[a].f.create_group("Lerngruppe", &[pb], w.now).unwrap();
     // Also groups that were left don't count, and can go altogether.
     w.link(a, b);

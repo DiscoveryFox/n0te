@@ -455,7 +455,12 @@ impl Chat {
             // The name of the snapshot ties the log to it: an old log beside a new snapshot (the
             // program stopped in between) would bring back what was deleted.
             let base = random(rng);
-            store.put(&snap, &Kept { base, doc: self.doc.export(ExportMode::Snapshot).map_err(|_| Error::Unreadable)? })?;
+            let doc = self.doc.export(ExportMode::Snapshot).map_err(|_| Error::Unreadable)?;
+            let again = LoroDoc::new();
+            if again.import(&doc).is_err() || again.get_map(RECORDS).len() != self.doc.get_map(RECORDS).len() {
+                return Err(Error::Unreadable); // the old files stay
+            }
+            store.put(&snap, &Kept { base, doc })?;
             self.base = base;
             store.remove(&log)?;
             self.logged = 0;
