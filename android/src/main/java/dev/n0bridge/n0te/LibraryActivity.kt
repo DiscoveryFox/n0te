@@ -654,15 +654,15 @@ class LibraryActivity : ComponentActivity() {
             }
         }
         // pkg G: Weitermachen, "Gilt auf 4 Geräten".
-        if (toast == null && dragging == null) TogetherLayer(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp), emptyList())
+        if (toast == null && dragging == null) TogetherLayer(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) (if (narrow) 112.dp else 92.dp) else 22.dp), emptyList())
         // What was just done (a move, a drop), with "Rückgängig".
-        toast?.let { t -> LibraryToast(t.text, t.before?.let { { undo(t) } }, { toast = null }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp)) }
+        toast?.let { t -> LibraryToast(t.text, t.before?.let { { undo(t) } }, { toast = null }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) (if (narrow) 112.dp else 92.dp) else 22.dp)) }
         // What is being dragged: its cover lifted under the finger, what letting go would do.
         dragging?.let { g ->
             val d = androidx.compose.ui.platform.LocalDensity.current
             // Beside the finger, down to the right: the target under it stays in sight (board r4).
             LiftedCovers(g, Modifier.offset { androidx.compose.ui.unit.IntOffset((dragAt.x + with(d) { 18.dp.toPx() }).toInt(), (dragAt.y - with(d) { 6.dp.toPx() }).toInt()) })
-            dropOn?.let { k -> DropHint(LibraryOrg.dropWords(LibraryOrg.about(g.map { it.title }), g.size > 1, k), Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp)) }
+            dropOn?.let { k -> DropHint(LibraryOrg.dropWords(LibraryOrg.about(g.map { it.title }), g.size > 1, k), Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) (if (narrow) 112.dp else 92.dp) else 22.dp)) }
         }
         }
         if (creating) NewDialog((place as? LibraryOrg.Place.Folder)?.path ?: "", list.orEmpty()) { creating = false }
@@ -1132,9 +1132,9 @@ class LibraryActivity : ComponentActivity() {
         androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
         Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { targets[key] = it.boundsInRoot() }.clip(shape)
             .background(if (over) Ui.Red.copy(alpha = 0.3f) else Color.Transparent).border(if (over) 1.5.dp else 1.dp, if (over) Ui.Red else if (dragging != null) Ui.Muted.copy(alpha = 0.55f) else Ui.Border, shape)
-            .clickable { makeFolder(parent) }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            .clickable { makeFolder(parent) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 22.dp)
-            Text(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
+            Text(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", color = Ui.Muted, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
         }
     }
 
