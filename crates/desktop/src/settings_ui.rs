@@ -1057,7 +1057,9 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
     }
     Some(match e.key {
         "devices" => {
-            let mut v = vec![devices_grid(app)];
+            // First what is asked about the own devices: until it is answered, sync may rest.
+            let mut v = crate::friends::settings::own(app);
+            v.push(devices_grid(app));
             // No right side (a narrow window): the pairing and a device tapped open here.
             if !three_columns(app) {
                 let pg = &app.settings_page;

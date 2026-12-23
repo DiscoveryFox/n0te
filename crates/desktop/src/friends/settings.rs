@@ -123,6 +123,11 @@ fn go<'a>(name: &str, sub: Option<&str>, value: &str, m: Message) -> Element<'a,
     rows::item(None, name, sub, None, rows::next(value, Some(m.clone())), false, Some(m))
 }
 
+/// Questions and notices about the own devices, on top of the settings' page for them.
+pub fn own<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
+    app.friends.o.as_ref().map(|o| page::own(app, o)).unwrap_or_default()
+}
+
 pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     let f = &app.friends;
     let friends = theme::word("friends");
@@ -130,12 +135,6 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
         let mut v = vec![rows::card(&friends, vec![container(go(&friends, None, tr("Noch keine"), fm(F::Page))).id(id("settings-row")).into()])];
         if let Some(t) = f.o.as_ref().and_then(|o| page::trouble(app, o)) {
             v.push(t);
-        }
-        if let Some(o) = &f.o {
-            // (Above: until it is answered, sync rests.)
-            let mut own = page::own(app, o);
-            own.append(&mut v);
-            v = own;
         }
         return v;
     };
@@ -147,7 +146,6 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     }
     let mut v = Vec::new();
     v.extend(page::trouble(app, o));
-    v.extend(page::own(app, o));
     v.extend(page::twin(app, o));
     let n = o.friends.len();
     let mut l = vec![container(go(&friends, None, &if n == 0 { tr("Noch keine").to_string() } else { n.to_string() }, fm(F::Page))).id(id("settings-row")).into()];

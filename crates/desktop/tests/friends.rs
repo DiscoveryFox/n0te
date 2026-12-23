@@ -661,6 +661,8 @@ fn sync_rests_until_it_is_said_whether_a_removed_device_was_right() {
     h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Devices)));
     settle(&mut h);
     assert_shows(&mut h, &["Abgleich ruht", "Tablet wurde von Altes Tablet entfernt. Stimmt das?"]);
+    let asked = h.bounds_of(n0te_desktop::friends::id("paused-yes-d7")).unwrap();
+    assert!(asked.y + asked.height < 860.0, "seen without scrolling: {asked:?}");
     shot(&mut h, "paused-settings");
     h.message(fm(F::Paused("d7".into(), false)));
     settle(&mut h);
