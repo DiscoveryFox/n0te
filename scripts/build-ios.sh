@@ -27,7 +27,9 @@ cargo="${CARGO:-cargo}"
 profile="${PROFILE:-dist}"
 bundle_id="${BUNDLE_ID:-dev.n0bridge.n0te}"
 version="$(scripts/version.sh cargo)"
-build="${BUILD_NUMBER:-$version}"
+# Info.plist takes numbers and dots only: 1.0.0-alpha.1 is 1.0.0 there (the .ipa keeps its name).
+numbers="${version%%[-+]*}"
+build="${BUILD_NUMBER:-$numbers}"
 
 case "$kind" in
 device)
@@ -67,7 +69,7 @@ mkdir -p "$app/Frameworks"
 cp "$exe" "$app/n0te-tablet"
 cp -R "third_party/pdfium/$pdfium/lib/pdfium.framework" "$app/Frameworks/"
 cp packaging/ios/icons/AppIcon76x76~ipad.png packaging/ios/icons/AppIcon76x76@2x~ipad.png packaging/ios/icons/AppIcon83.5x83.5@2x~ipad.png "$app/"
-sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$build/g" -e "s/@BUNDLE_ID@/$bundle_id/g" -e "s/@PLATFORM@/$platform/g" packaging/ios/Info.plist >"$app/Info.plist"
+sed -e "s/@VERSION@/$numbers/g" -e "s/@BUILD@/$build/g" -e "s/@BUNDLE_ID@/$bundle_id/g" -e "s/@PLATFORM@/$platform/g" packaging/ios/Info.plist >"$app/Info.plist"
 printf 'APPL????' >"$app/PkgInfo"
 
 # The icon as an asset catalog (one 1024 px image; actool makes every size the iPad wants).
