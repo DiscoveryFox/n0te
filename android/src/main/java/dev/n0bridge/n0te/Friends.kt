@@ -54,6 +54,8 @@ object Friends {
         override fun line(m: FriendMessage) = uniffi.n0te_ffi.friendsLine(m)
         override fun sent(m: FriendMessage, name: String) = m.sent?.let { uniffi.n0te_ffi.friendsSentWords(it, name).title }.orEmpty()
         override fun doubt(id: String, name: String, founder: String) = uniffi.n0te_ffi.friendsDoubtWords(id, name, founder).let { it.title to it.text }
+        override fun paused(name: String, by: String) = uniffi.n0te_ffi.friendsPausedWords(name, by).let { it.title to it.text }
+        override fun wentWith(name: String, others: List<String>) = uniffi.n0te_ffi.friendsWentWithWords(name, others).let { it.title to it.text }
     }
 
     /** Once at start (nothing is asked, connected or shown by it). */

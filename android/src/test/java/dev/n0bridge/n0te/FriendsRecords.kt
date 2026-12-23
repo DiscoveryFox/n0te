@@ -20,16 +20,16 @@ internal fun testGroup(chat: String, name: String, members: List<FriendsMember> 
 internal fun testChat(chat: String, title: String, group: Boolean, last: FriendMessage?, unread: Int, former: String = "") =
     FriendsChat(chat = chat, title = title, person = if (group || former.isNotEmpty()) "" else "p$title", group = group, unread = unread.toUInt(), quiet = false, last = last, typing = emptyList(), former = former)
 
-internal fun testDevice(id: String, added: Long = 0, here: Boolean = false, brings: List<String> = emptyList()) =
-    FriendsDevice(id = id, name = "Gerät $id", node = "n$id", `this` = here, online = false, added = added.toULong(), heard = true, brings = brings)
+internal fun testDevice(id: String, added: Long = 0, here: Boolean = false, brings: List<String> = emptyList(), off: List<String> = emptyList()) =
+    FriendsDevice(id = id, name = "Gerät $id", node = "n$id", `this` = here, online = false, added = added.toULong(), heard = true, brings = brings, bringsOff = off.map { FriendsOffDevice(it, "Gerät $it", 0uL) })
 
 internal fun testRequest(asked: Boolean, words: List<String>, confirmed: Boolean, confirmedThere: Boolean, again: Boolean) =
     FriendRequest(person = "pLea", name = "Lea", asked = asked, words = words, confirmed = confirmed, confirmedThere = confirmedThere, sameName = false, again = again)
 
-internal fun testOverview(ready: Boolean = true, friends: List<FriendInfo> = emptyList(), groups: List<FriendsGroup> = emptyList(), chats: List<FriendsChat> = emptyList(), requests: List<FriendRequest> = emptyList(), on: Boolean = true, devices: List<FriendsDevice> = emptyList()) =
-    FriendsOverview(ready = ready, trouble = "", removedHere = false, unclear = emptyList(), me = FriendsMe("me", "Ich", 0xFFE4572Eu, devices), friends = friends, requests = requests, chats = chats, groups = groups,
+internal fun testOverview(ready: Boolean = true, friends: List<FriendInfo> = emptyList(), groups: List<FriendsGroup> = emptyList(), chats: List<FriendsChat> = emptyList(), requests: List<FriendRequest> = emptyList(), on: Boolean = true, devices: List<FriendsDevice> = emptyList(), unclear: List<FriendsDevice> = emptyList(), paused: List<FriendsPausedDevice> = emptyList()) =
+    FriendsOverview(ready = ready, trouble = "", removedHere = false, unclear = unclear, me = FriendsMe("me", "Ich", 0xFFE4572Eu, devices), friends = friends, requests = requests, chats = chats, groups = groups,
         settings = FriendsSettings(on = on, online = true, readMarks = true, relays = true, drive = true, carry = true, carriers = true, relayList = emptyList(), instant = false),
         ways = FriendsWays(relays = emptyList(), driveLinked = false, driveThings = 0u, driveBytes = 0uL, driveRests = 0uL, clockOff = 0L, carrying = 0u, carryingBytes = 0uL),
-        unread = 0u, waiting = 0u, vault = FriendsVault("", 0uL, "", 0u), twin = null)
+        unread = 0u, waiting = 0u, removed = emptyList(), newerOwn = false, paused = paused, twin = null)
 
 internal fun testNews() = FriendsNews.Message(chat = "cLea", id = "1", person = "pLea", name = "Lea", title = "Lea", text = "Hi", quiet = false, ask = false, notebook = "", sheet = "")

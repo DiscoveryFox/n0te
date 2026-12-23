@@ -76,7 +76,7 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
                             val told = if (here) null else deviceTile(name, online, d?.lastSeen ?: 0uL, Together.nows[id] ?: "", Together.waiting[id] ?: 0)
                             DeviceTile(
                                 name = name, kind = told?.kind ?: Together.kind, here = here, online = online,
-                                line = told?.line1 ?: "Dieses Gerät", line2 = told?.line2 ?: batteryLine(),
+                                line = told?.line1 ?: "Dieses Gerät", line2 = if (!here && FriendsLogic.rests(Friends.over, name)) "Abgleich ruht" else told?.line2 ?: batteryLine(),
                                 picked = activity.device == (id ?: "self"), modifier = Modifier.weight(1f),
                             ) { activity.device = if (activity.device == (id ?: "self")) null else (id ?: "self"); activity.pairing = false; SettingsPick.clear() }
                         }
@@ -164,6 +164,7 @@ fun DeviceWhy(activity: SettingsActivity, id: String) {
     }
     val online = d?.online == true
     val told = deviceTile(name, online, d?.lastSeen ?: 0uL, Together.nows[id] ?: "", Together.waiting[id] ?: 0)
+    val lets = remember(asking) { if (asking) FriendsLogic.letIn(Friends.over, id) else null }
     WhyBody(name, "${told.line1} · ${told.line2}") {
         when {
             typed != null -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -174,6 +175,8 @@ fun DeviceWhy(activity: SettingsActivity, id: String) {
                 }
                 Text("Es heißt dann auf allen deinen Geräten so, auch dort selbst. Ist es gerade aus, bekommt es den Namen beim nächsten Verbinden.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 17.sp)
             }
+            // Others came in through it: the question about them, as on the friends page.
+            asking && lets != null -> LostDevice(Friends.over!!, lets, { asking = false }) { activity.device = null }
             asking -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("„$name“ entfernen? Es gleicht dann nichts mehr mit diesem Tablet ab. Koppeln kannst du es jederzeit wieder.", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.sp, lineHeight = 20.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,7 +185,7 @@ fun DeviceWhy(activity: SettingsActivity, id: String) {
                         val e = SyncHub.engine ?: return@Btn
                         N0te.aside("n0te-unpair", { e.removeDevice(id) }) { r ->
                             r.onFailure { activity.toast("Entfernen ging nicht: ${it.message}") }
-                            SyncHub.refreshDevices()
+                            SyncHub.refreshDevices(); Friends.refresh()
                             activity.device = null
                         }
                     }

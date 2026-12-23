@@ -159,6 +159,8 @@ object FriendsLogic {
         fun sent(m: FriendMessage, name: String): String
         /** Title and text of a doubt. */
         fun doubt(id: String, name: String, founder: String = ""): Pair<String, String>
+        fun paused(name: String, by: String): Pair<String, String>
+        fun wentWith(name: String, others: List<String>): Pair<String, String>
     }
 
     const val READ_ONLY = "Nur noch zum Nachlesen"
@@ -166,20 +168,72 @@ object FriendsLogic {
     /** A conversation kept after its friend was removed. */
     fun former(c: FriendsChat) = c.former.isNotEmpty()
 
-    /** Under an own device's name when the person is asked whether it is theirs. */
-    fun deviceLine(d: FriendsDevice, now: Long, tz: TimeZone = TimeZone.getDefault()): String =
-        if (d.`this`) "Dieses Gerät" else if (d.added == 0uL) "" else "Hinzugefügt am ${date(d.added.toLong(), now, tz)}"
+    /** An own device as the person is asked about it: on the list, resting, in question or off already. */
+    data class Own(val id: String, val name: String, val here: Boolean = false, val added: Long = 0)
+
+    fun own(d: FriendsDevice) = Own(d.id, deviceName(d.name), d.`this`, d.added.toLong())
+    fun deviceName(name: String) = name.ifBlank { "Unbekanntes Gerät" }
+
+    /** Under its name in such a question. */
+    fun deviceLine(d: Own, now: Long, tz: TimeZone = TimeZone.getDefault()): String =
+        if (d.here) "Dieses Gerät" else if (d.added == 0L) "" else "Hinzugefügt am ${date(d.added, now, tz)}"
+
+    /**
+     * "Welche davon gehören dir?": every own device there is, on the list, resting and in question.
+     * What isn't named in the answer goes for good, so none may be missing in the question.
+     */
+    fun allOwn(o: FriendsOverview): List<Own> =
+        (o.me.devices.map { own(it) } + o.unclear.map { own(it) } + o.paused.map { Own(it.id, deviceName(it.name)) }).distinctBy { it.id }.sortedByDescending { it.here }
 
     /** Own devices that came by way of [d]: the person says which of them they have before it goes. */
-    fun brought(o: FriendsOverview, d: FriendsDevice): List<FriendsDevice> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }
+    fun brought(o: FriendsOverview, d: FriendsDevice): List<Own> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }.map { own(it) }
 
-    fun deviceName(d: FriendsDevice) = d.name.ifBlank { "Unbekanntes Gerät" }
+    /** Those of them that are off already, maybe the very one that was lost: asked about apart. */
+    fun broughtOff(o: FriendsOverview, d: FriendsDevice): List<Own> = d.bringsOff.filter { x -> x.id != d.id && o.me.devices.none { it.id == x.id } }.map { Own(it.id, deviceName(it.name), added = it.added.toLong()) }
+
+    /**
+     * A question about own devices, exactly as it is on the screen: [devices], and apart below them [off], removed already.
+     * It isn't read anew while it is open; the answer names every one that was shown, as ticked or as not ticked.
+     */
+    data class Question(val devices: List<Own>, val off: List<Own> = emptyList()) {
+        val all get() = devices + off
+        /** Ticked when it opens: only this device, which is never in question. */
+        fun on(d: Own, ticked: Set<String>) = d.here || d.id in ticked
+        fun mine(ticked: Set<String>) = all.filter { on(it, ticked) }.map { it.id }
+        fun others(ticked: Set<String>) = all.filter { !on(it, ticked) }.map { it.id }
+    }
+
+    /**
+     * Against a double tap: a question that came back changed at the tap can't be confirmed for a second,
+     * or the second tap would answer a list nobody has read. The first time it is asked there is no wait.
+     */
+    class Hold {
+        private var shown: Question? = null
+        private var until = 0L
+        fun show(q: Question, now: Long) { if (shown != null && shown != q) until = now + 1000; shown = q }
+        fun left(now: Long) = (until - now).coerceAtLeast(0)
+        /** The answer to [q], or nothing while it rests and when [q] isn't what is on the screen any more. */
+        fun answer(q: Question, ticked: Set<String>, now: Long): Pair<List<String>, List<String>>? = if (q != shown || left(now) > 0) null else q.mine(ticked) to q.others(ticked)
+    }
+
+    /** The question before the lost [d] goes. */
+    fun lost(o: FriendsOverview, d: FriendsDevice) = Question(brought(o, d), broughtOff(o, d))
 
     /** Whether [now] says of the device [id] that others came with it which the person wasn't [asked] about: then the question comes (again) before it goes. */
-    fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean = now.me.devices.firstOrNull { it.id == id }?.let { d -> brought(now, d).any { it.id !in asked } } == true
+    fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean =
+        now.me.devices.firstOrNull { it.id == id }?.let { d -> (brought(now, d) + broughtOff(now, d)).any { it.id !in asked } } == true
 
-    /** The ids to hand over: the ticked ones still in question, and this device. */
-    fun mine(asked: List<FriendsDevice>, ticked: Set<String>): List<String> = asked.filter { it.`this` || it.id in ticked }.map { it.id }
+    /** Friends can be started anew here: the key is gone, or they are a test version's. Never for a newer n0te's. */
+    fun anew(trouble: String) = trouble == "key" || trouble == "old"
+
+    /** Whether an own device is in [now] that the question about [asked] didn't name. */
+    fun another(now: FriendsOverview, asked: List<Own>) = allOwn(now).any { d -> asked.none { it.id == d.id } }
+
+    /** The own device behind the paired [node], when others came in through it: taking it off asks about them. */
+    fun letIn(o: FriendsOverview?, node: String): FriendsDevice? = o?.me?.devices?.firstOrNull { it.node == node && !it.`this` && unasked(o, it.id, emptySet()) }
+
+    /** Sync rests with a device of this name: another own one took it off. */
+    fun rests(o: FriendsOverview?, name: String) = o?.paused?.any { it.name == name } == true
 
     fun rows(o: FriendsOverview, typists: Map<String, List<Typist>>, now: Long, w: Words, tz: TimeZone = TimeZone.getDefault()): List<Row> {
         val friends = o.friends.associateBy { it.chat }
@@ -561,6 +615,8 @@ object FriendsLogic {
         is FriendsNews.DoubtsUs -> w.doubt("doubts_us", n.name).let { Notice("d:${n.person}", it.first, it.second) }
         is FriendsNews.RemovedHere -> w.doubt("removed_here", "").let { Notice("removed", it.first, it.second) }
         is FriendsNews.DevicesUnclear -> w.doubt("own", "").let { Notice("own", it.first, it.second) }
+        is FriendsNews.Paused -> w.paused(n.name, n.by).let { Notice("paused:${n.name}", it.first, it.second) }
+        is FriendsNews.WentWith -> w.wentWith(n.name, n.others).let { Notice("went:${n.name}", it.first, it.second) }
         is FriendsNews.Damaged -> Notice("damaged", "Freunde: etwas war beschädigt", "n0te hat es beiseite gelegt, der Rest geht weiter.")
         else -> null
     }

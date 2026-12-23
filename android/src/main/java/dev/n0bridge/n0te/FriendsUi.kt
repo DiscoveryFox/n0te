@@ -313,21 +313,11 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
     var name by remember { mutableStateOf(Settings.personName.ifBlank { PersonName.suggestion() }) }
     var colour by remember { mutableStateOf(FriendsLogic.COLOURS[3]) }
     var wrong by remember { mutableStateOf("") }
-    var found by remember { mutableStateOf<uniffi.n0te_ffi.FriendsVault?>(null) }
     var busy by remember { mutableStateOf(false) }
     FriendsColumn(Ui.word("friends", "Freunde"), { nav.back() }) {
         Plain("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.", size = 18f)
         Plain("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.", muted = true)
         TroubleCards(o)
-        found?.let { v ->
-            val w = remember(v.state) { uniffi.n0te_ffi.friendsVaultWords(v.state) }
-            if (v.state == "found") NoticeCard(w.title, w.text, note = "${v.name}, ${FriendsLogic.count(v.friends.toInt(), "Freund", "Freunde")}") {
-                Btn("Zurückholen", BtnKind.PRIMARY, enabled = !busy) {
-                    busy = true
-                    Friends.call({ it.friendsVaultRestore() }, failed = { busy = false; wrong = it }) { busy = false; Friends.toast("Alle früheren Geräte sind abgemeldet. Hast du noch eins, kopple es neu."); Friends.refresh() }
-                }
-            } else NoticeCard("In der Cloud liegt kein Freunde-Profil.")
-        }
         Column(Modifier.fillMaxWidth().settingsBox().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(name, colour, 56.dp)
@@ -345,10 +335,6 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
                 if (Settings.personName.isBlank()) PersonName.set(name)
                 Friends.call({ it.friendsStart(name.trim(), colour.toUInt()) }, failed = { busy = false; wrong = it }) { busy = false; Friends.refresh() }
             }
-            Btn("Aus der Cloud zurückholen", BtnKind.QUIET, enabled = !busy) {
-                busy = true; wrong = ""
-                Friends.call({ it.friendsVaultFind() }, failed = { busy = false; wrong = it }) { busy = false; found = it }
-            }
         }
     }
 }
@@ -359,27 +345,59 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
 @Composable
 fun TroubleCards(o: FriendsOverview) {
     var sure by remember { mutableStateOf(false) }
-    var which by remember { mutableStateOf(false) }
     if (o.trouble.isNotEmpty()) {
         val w = remember(o.trouble) { uniffi.n0te_ffi.friendsTroubleWords(o.trouble) }
-        NoticeCard(w.title, w.text, warn = true, buttons = if (o.trouble != "key") null else ({
+        NoticeCard(w.title, w.text, warn = true, buttons = if (!FriendsLogic.anew(o.trouble)) null else ({
             Btn(if (sure) "Wirklich neu anfangen?" else "Hier neu anfangen", BtnKind.DANGER) {
                 if (!sure) sure = true else { sure = false; Friends.call({ it.friendsForget() }) { Friends.refresh() } }
             }
         }))
     }
+    if (o.newerOwn) {
+        val w = remember { uniffi.n0te_ffi.friendsTroubleWords("newer_own") }
+        NoticeCard(w.title, w.text, warn = true)
+    }
+    DeviceCards(o)
+}
+
+/** What has to be said or asked about the own devices: here, and on the settings' page of the devices. */
+@Composable
+fun DeviceCards(o: FriendsOverview) {
+    /** Asked about: every own device there was when the question came. */
+    var which by remember { mutableStateOf<List<FriendsLogic.Own>?>(null) }
     if (o.removedHere) {
         val w = remember { Friends.words.doubt("removed_here", "") }
         NoticeCard(w.first, w.second, warn = true) {
-            Btn("Das war ich nicht", BtnKind.SECONDARY) { which = true }
+            Btn("Das war ich nicht", BtnKind.SECONDARY) { which = FriendsLogic.allOwn(o) }
             Btn("Ja, das war ich", BtnKind.PRIMARY) { Friends.call({ it.friendsForget() }) { Friends.refresh() } }
         }
     } else if (o.unclear.isNotEmpty()) {
         val w = remember { Friends.words.doubt("own", "") }
-        NoticeCard(w.first, w.second, warn = true) { Btn("Geräte auswählen", BtnKind.PRIMARY) { which = true } }
+        NoticeCard(w.first, w.second, warn = true) { Btn("Geräte auswählen", BtnKind.PRIMARY) { which = FriendsLogic.allOwn(o) } }
     }
-    if (which) DevicesDialog("Welche davon gehören dir?", "Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.",
-        o.unclear, "Diese sind meine", { which = false }) { mine -> which = false; Friends.call({ it.friendsSettleDevices(mine) }) { Friends.toast("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind."); Friends.refresh() } }
+    // Another own device took these off: nothing goes there or comes from there until it is answered.
+    // (While the devices are in question that one question covers these, too.)
+    if (o.unclear.isEmpty()) o.paused.forEach { p ->
+        val w = remember(p) { Friends.words.paused(FriendsLogic.deviceName(p.name), p.by) }
+        NoticeCard(w.first, w.second, warn = true) {
+            // Without friends nobody can say which devices are theirs: the two simply go on.
+            Btn("Nein", BtnKind.SECONDARY) { if (o.ready) which = FriendsLogic.allOwn(o) else Friends.call({ it.friendsPausedAnswer(p.id, false) }) { Friends.refresh() } }
+            Btn("Ja, entkoppeln", BtnKind.PRIMARY) { Friends.call({ it.friendsPausedAnswer(p.id, true) }) { Friends.refresh(); SyncHub.refreshDevices() } }
+        }
+    }
+    o.removed.forEach { r ->
+        val w = remember(r) { uniffi.n0te_ffi.friendsRemovedWords(r) }
+        NoticeCard(w.title, w.text) { Btn("Verstanden", BtnKind.PRIMARY) { Friends.call({ it.friendsRemovedRead(r.id) }) { Friends.refresh() } } }
+    }
+    which?.let { all ->
+        DevicesDialog("Welche davon gehören dir?", "Was du nicht auswählst, wird für immer entfernt und entkoppelt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.", FriendsLogic.Question(all), "Diese sind meine", { which = null }) { mine, others ->
+            // Who isn't named goes for good, so nobody may be missing who turned up meanwhile.
+            Friends.call({ it.friends() }) { now ->
+                if (FriendsLogic.another(now, all)) { which = FriendsLogic.allOwn(now); Friends.toast(ONE_MORE) }
+                else { which = null; Friends.call({ it.friendsSettleDevices(mine, others) }) { Friends.toast("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind."); Friends.refresh(); SyncHub.refreshDevices() } }
+            }
+        }
+    }
 }
 
 /** Title, requests, invitations and every conversation. [chosen]: the page open beside it (wide). */

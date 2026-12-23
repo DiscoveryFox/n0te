@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,7 +86,11 @@ fun FriendsBlock(a: SettingsActivity) {
         rows += { SettingRow("Wege", lead = lead(Glyph.LINK), onPick = { open("ways") }) { RowNext("${FriendsLogic.reachable(o.ways.relays)} erreichbar") } }
         rows += { SettingRow("Wie sicher ist das?", lead = lead(Glyph.SHIELD), onPick = { open("safe") }) { RowNext("") } }
     }
-    SettingCard(Ui.word("friends", "Freunde"), rows = rows)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Here too: a device that rests is looked for among the devices, by somebody without friends as well.
+        if (o != null) DeviceCards(o)
+        SettingCard(Ui.word("friends", "Freunde"), rows = rows)
+    }
 }
 
 // --- "Du bei Freunden" -------------------------------------------------------------------------------
@@ -96,8 +101,6 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
     var colour by remember(o.me.colour) { mutableStateOf(o.me.colour.toInt()) }
     var remove by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
     var removed by remember { mutableStateOf(false) }
-    /** Taken off next, once the person said which of the devices that came with it they have. */
-    var brought by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
     FriendsColumn("Du bei Freunden", { nav.back() }) {
         // With the list beside it the card stands there already.
         if (!two) TroubleCards(o)
@@ -113,7 +116,7 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
         }
         SettingCard("Deine Geräte", rows = o.me.devices.map { d ->
             @Composable {
-                SettingRow(FriendsLogic.deviceName(d), sub = listOfNotNull(if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, if (d.heard) null else "Kennt deine Geräteliste noch nicht").joinToString(" · ").ifEmpty { null }, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
+                SettingRow(FriendsLogic.deviceName(d.name), sub = listOfNotNull(if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, if (d.heard) null else "Kennt deine Geräteliste noch nicht").joinToString(" · ").ifEmpty { null }, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
                     if (!d.`this`) Btn("Entfernen", BtnKind.DANGER) { remove = d }
                 }
             }
@@ -126,32 +129,52 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
             })
         }
     }
-    /** Takes [id] off. How things are now counts: whoever came with it and wasn't [asked] about is asked about first. */
-    fun off(id: String, keep: List<String>, asked: Set<String>) = Friends.call({ it.friends() }) { now ->
+    remove?.let { d -> LostDevice(o, d, { remove = null }) { removed = true } }
+}
+
+/**
+ * Takes the own device [d] off, everywhere and for good. Whoever came in through it is asked about first,
+ * and how things are at that moment counts: someone who turned up meanwhile is asked about, too.
+ */
+@Composable
+fun LostDevice(o: FriendsOverview, d: uniffi.n0te_ffi.FriendsDevice, close: () -> Unit, done: () -> Unit) {
+    /** As it was when it came: what is shown is what is handed over. */
+    var ask by remember { mutableStateOf(if (FriendsLogic.unasked(o, d.id, emptySet())) FriendsLogic.lost(o, d) else null) }
+    fun off(keep: List<String>, gone: List<String>) = Friends.call({ it.friends() }, failed = { close(); Friends.toast(it) }) { now ->
         when {
-            now.me.devices.none { it.id == id } -> Friends.refresh()
-            FriendsLogic.unasked(now, id, asked) -> { Friends.refresh(); brought = now.me.devices.first { it.id == id } }
-            else -> Friends.call({ it.friendsRemoveDevice(id, keep) }) { removed = true; Friends.refresh() }
+            now.me.devices.none { it.id == d.id } -> { close(); Friends.refresh() }
+            FriendsLogic.unasked(now, d.id, (keep + gone).toSet()) -> { if (ask != null) Friends.toast(ONE_MORE); ask = FriendsLogic.lost(now, now.me.devices.first { it.id == d.id }) }
+            else -> Friends.call({ it.friendsRemoveDevice(d.id, keep, gone) }, failed = { close(); Friends.toast(it) }) { close(); done(); Friends.refresh(); SyncHub.refreshDevices() }
         }
     }
-    remove?.let { d ->
-        AskDialog("Gerät entfernen?", "Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte. Es kann weiter mitlesen, bis deine Freunde davon wissen.", { remove = null }) {
-            Btn("Abbrechen", BtnKind.QUIET) { remove = null }
-            Btn("Entfernen", BtnKind.PRIMARY) { remove = null; off(d.id, emptyList(), emptySet()) }
+    val name = FriendsLogic.deviceName(d.name)
+    val q = ask
+    if (q == null) {
+        val w = remember(name) { Friends.words.doubt("remove", name) }
+        AskDialog(w.first, w.second, close) {
+            Btn("Abbrechen", BtnKind.QUIET, onClick = close)
+            Btn("Entfernen", BtnKind.PRIMARY) { off(emptyList(), emptyList()) }
         }
-    }
-    brought?.let { d ->
-        val w = remember(d.name) { Friends.words.doubt("brought", FriendsLogic.deviceName(d)) }
-        val asked = FriendsLogic.brought(o, d)
-        DevicesDialog(w.first, w.second, asked, "Entfernen", { brought = null }) { keep -> brought = null; off(d.id, keep, asked.map { it.id }.toSet()) }
+    } else {
+        val g = remember { Friends.words.doubt("brought_off", "") }
+        // Only such as are off already: "Welche hast du noch?" would ask about nothing.
+        val w = if (q.devices.isEmpty()) g else remember(name) { Friends.words.doubt("brought", name) }
+        DevicesDialog(w.first, w.second, q, "Entfernen", close, g, if (q.devices.isEmpty()) "Was du nicht auswählst, bleibt für immer entfernt." else "") { keep, others -> off(keep, others) }
     }
 }
 
-/** Asks which of [devices] the person has: nothing is ticked beforehand, this device always counts. */
+/** A device came to it while the question about them was open: nothing is decided, it is asked again. */
+const val ONE_MORE = "Ein Gerät ist dazugekommen. Schau noch einmal nach."
+
+/** Asks which devices of [q] the person has: nothing is ticked beforehand, this device always counts. Such as were removed already stand apart below the others. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.FriendsDevice>, yes: String, close: () -> Unit, done: (List<String>) -> Unit) {
+fun DevicesDialog(title: String, text: String, q: FriendsLogic.Question, yes: String, close: () -> Unit, offWords: Pair<String, String> = "" to "", note: String = "", done: (mine: List<String>, others: List<String>) -> Unit) {
     var ticked by remember { mutableStateOf(emptySet<String>()) }
+    val clock = { android.os.SystemClock.uptimeMillis() }
+    val hold = remember { FriendsLogic.Hold() }
+    var rests by remember(q) { hold.show(q, clock()); mutableStateOf(hold.left(clock()) > 0) }
+    LaunchedEffect(q) { kotlinx.coroutines.delay(hold.left(clock())); rests = false }
     val now = rememberNow()
     androidx.compose.ui.window.Dialog(onDismissRequest = close) {
         N0teType {
@@ -159,28 +182,38 @@ fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.Fri
                 Heading(title, 21.sp)
                 Plain(text, size = 14.5f, muted = true)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    devices.forEach { d ->
-                        val on = d.`this` || d.id in ticked
-                        Row(Modifier.fillMaxWidth().clip(Rows.shape(12f)).toggleable(on, enabled = !d.`this`, role = Role.Checkbox) { ticked = if (it) ticked + d.id else ticked - d.id }.padding(horizontal = 6.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(24.dp).clip(Rows.shape(6f)).background(if (on) Ui.Red else Color.Transparent).border(1.5.dp, if (on) Ui.Red else Ui.Muted, Rows.shape(6f)), contentAlignment = Alignment.Center) {
-                                if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 16.dp)
-                            }
-                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                Text(FriendsLogic.deviceName(d), color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val line = FriendsLogic.deviceLine(d, now)
-                                if (line.isNotEmpty()) Text(line, color = Ui.Muted, fontSize = 13.sp)
-                            }
+                    q.devices.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { ticked = if (it) ticked + d.id else ticked - d.id } }
+                    if (q.off.isNotEmpty()) {
+                        if (q.devices.isNotEmpty()) {
+                            Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Ui.Border))
+                            Text(offWords.first, color = Ui.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 14.dp))
+                            Plain(offWords.second, Modifier.padding(top = 2.dp, bottom = 4.dp), 13.5f, muted = true)
                         }
+                        q.off.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { ticked = if (it) ticked + d.id else ticked - d.id } }
                     }
                 }
+                if (note.isNotEmpty()) Plain(note, size = 14.5f)
                 FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Abbrechen", BtnKind.QUIET, onClick = close)
-                    Btn(yes, BtnKind.PRIMARY) { done(FriendsLogic.mine(devices, ticked)) }
+                    Btn(yes, BtnKind.PRIMARY, enabled = !rests) { hold.answer(q, ticked, clock())?.let { done(it.first, it.second) } }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun DeviceTick(d: FriendsLogic.Own, on: Boolean, now: Long, set: (Boolean) -> Unit) =
+    Row(Modifier.fillMaxWidth().clip(Rows.shape(12f)).toggleable(on, enabled = !d.here, role = Role.Checkbox, onValueChange = set).padding(horizontal = 6.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(24.dp).clip(Rows.shape(6f)).background(if (on) Ui.Red else Color.Transparent).border(1.5.dp, if (on) Ui.Red else Ui.Muted, Rows.shape(6f)), contentAlignment = Alignment.Center) {
+            if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 16.dp)
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(d.name, color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val line = FriendsLogic.deviceLine(d, now)
+            if (line.isNotEmpty()) Text(line, color = Ui.Muted, fontSize = 13.sp)
+        }
+    }
 
 @Composable
 private fun SwitchlessWords(title: String, text: String, good: Boolean) = Row(Modifier.fillMaxWidth().padding(horizontal = Rows.SIDE, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -219,27 +252,17 @@ fun WaysPage(nav: FriendsNav, o: FriendsOverview) {
                 sub = if (w.driveRests > 0uL) "Drive ist voll oder erlaubt keine Links. Nächster Versuch: ${FriendsLogic.clock(w.driveRests.toLong())}." else null, lead = { GlyphIcon(Glyph.CLOUD, Ui.Muted, 20.dp) })
         })
         if (w.carrying > 0u) Plain("Trägt gerade ${FriendsLogic.count(w.carrying.toInt(), "Päckchen", "Päckchen")} für Freunde (${FriendsLogic.size(w.carryingBytes.toLong())}).", muted = true)
-        val v = remember(o.vault.state) { uniffi.n0te_ffi.friendsVaultWords(o.vault.state) }
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            CardTitle("Sicherung", Modifier.padding(start = 4.dp))
-            Column(Modifier.fillMaxWidth().settingsBox()) { SwitchlessWords(v.title, v.text, o.vault.state == "saved") }
-            Plain(FRIENDS_CODE, Modifier.padding(horizontal = 4.dp), 13.5f, muted = true)
-        }
     }
 }
 
 // --- "Wie sicher ist das?" -----------------------------------------------------------------------------
 
-/** Said wherever the backup's code is. */
-const val FRIENDS_CODE = "Wer den Wiederherstellungscode hat, ist für deine Freunde du. Bewahre ihn wie ein Gerät auf."
-
-/** Six short, honest paragraphs. */
+/** Five short, honest paragraphs. */
 val FRIENDS_SAFE = listOf(
     "Lesen könnt es nur ihr" to "Alles ist verschlüsselt, bevor es dein Gerät verlässt. Relays, Google und Freunde, die etwas weitertragen, sehen nicht, was drin steht.",
     "Was andere trotzdem merken" to "Relays sehen Internetadresse, Zeit und Größe und können dich über Wochen wiedererkennen, aber nicht, wer du bist. Wer etwas weiterträgt, weiß, von wem es kommt und für wen es ist.",
     "Verlorenes Gerät" to "Wer es hat, kann mitlesen und als du schreiben, bis deine Freunde von der Entfernung wissen. Nimm es deshalb sofort von der Liste.",
     "Auf diesem Gerät" to "Gespräche und Schlüssel liegen hier unverschlüsselt. Es schützen sie nur die Rechte deines Benutzerkontos.",
-    "Wiederherstellungscode" to FRIENDS_CODE,
     "Alte Nachrichten" to "Fällt ein Gerät in fremde Hände, lassen sich damit auch früher abgefangene Nachrichten öffnen.",
 )
 
