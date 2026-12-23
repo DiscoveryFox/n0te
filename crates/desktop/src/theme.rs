@@ -721,8 +721,11 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
 /// The track of a switch that is off and the rest of a slider's: a quiet tint, never the border
 /// colour (some designs draw their lines as bright as their text: off looked on).
 pub fn off_track() -> Color {
-    // (Stronger on see-through cards: whatever is behind them shows too.)
-    tint(if look().glass > 0.0 { 0.32 } else { 0.18 })
+    let hex = |c: Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        (r as u32) << 16 | (g as u32) << 8 | b as u32
+    };
+    rgb(n0te_core::design::off_track(hex(p().surface), hex(p().text), hex(p().accent), hex(p().muted), p().dark, look().glass > 0.0))
 }
 
 /// A switch's track and knob; `mono` designs have a light track with the accent's knob. Where the
