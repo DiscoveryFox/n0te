@@ -1,53 +1,29 @@
 //! Lerngruppe (board r4/Aktion4, scene 5): who of a group is there and where, a timer and the
 //! tasks for today that all of them share. The timer and the tasks come with the engine's state
-//! for a group ([`Study`]); a group it says nothing about shows neither.
+//! for a group (core `Study`); a group it says nothing about shows neither.
 
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Border, Element, Length, Rectangle, Task as Todo_, Theme};
-use n0te_core::friends::Group;
+use n0te_core::friends::{Group, Study, StudyTask as Task, StudyTimer as Timer};
 
 use super::look::{self, Mark, btn, small, strong};
 use super::{Msg as F, fm, id};
 use crate::app::{App, Message};
+use crate::friends_api as api;
 use crate::i18n::{tr, trf};
 use crate::theme::{self, alpha, p};
 use crate::ui::{self, Glyph, Kind};
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Study {
-    pub timer: Timer,
-    pub tasks: Vec<Task>,
+/// Seconds left at `now`.
+pub fn left(t: &Timer, now: u64) -> u32 {
+    if t.running { (t.until.saturating_sub(now)).div_ceil(1000) as u32 } else { t.left }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Timer {
-    pub running: bool,
-    /// Running: when it ends (unix ms).
-    pub until: u64,
-    /// Not running: the seconds left. And how long it was set to.
-    pub left: u32,
-    pub total: u32,
-}
-
-impl Timer {
-    /// Seconds left at `now`.
-    pub fn at(&self, now: u64) -> u32 {
-        if self.running { (self.until.saturating_sub(now)).div_ceil(1000) as u32 } else { self.left }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Task {
-    pub id: String,
-    pub text: String,
-    /// Who does it ("" = nobody yet).
-    pub person: String,
-    pub name: String,
-    pub done: bool,
-}
+/// Tasks a group can have (the engine's limit).
+const TASKS: usize = 50;
 
 /// What a tap in the study room asks of the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Do {
     /// Seconds; 0: go on where it was paused.
     Start(u32),
@@ -69,10 +45,20 @@ pub enum Msg {
     Add(String),
 }
 
-/// The one way to the engine: F3 wires it (pkg-F2-words.md, 16).
-fn tell(app: &mut App, chat: &str, d: Do) -> Todo_<Message> {
-    app.friends.study_said.push((chat.into(), d));
-    Todo_::none()
+/// The one way to the engine.
+fn tell(app: &App, chat: &str, d: Do) -> Todo_<Message> {
+    let c = chat.to_string();
+    super::call(
+        app,
+        move || match d {
+            Do::Start(s) => api::study_timer(&c, "start", s),
+            Do::Pause => api::study_timer(&c, "pause", 0),
+            Do::Reset => api::study_timer(&c, "reset", 0),
+            Do::Set(t) => api::study_task(&c, &t.id, &t.text, &t.person, t.done).map(drop),
+            Do::Delete(t) => api::study_task_delete(&c, &t),
+        },
+        |()| F::Done,
+    )
 }
 
 pub fn update(app: &mut App, m: Msg) -> Todo_<Message> {
@@ -108,13 +94,13 @@ pub fn clock(s: u32) -> String {
 
 pub fn view<'a>(app: &'a App, g: &'a Group, width: f32) -> Element<'a, Message> {
     let f = &app.friends;
-    let study = f.studies.get(&g.chat);
+    let study = g.study.as_ref();
     let mut col = column![].spacing(14);
     if let Some(s) = study {
         col = col.push(timer(&g.chat, &s.timer, width));
     }
     // A tile for everybody who is there.
-    let (here, away): (Vec<_>, Vec<_>) = g.members.iter().partition(|m| m.online || m.me);
+    let (here, away): (Vec<_>, Vec<_>) = g.members.iter().filter(|m| !m.waiting).partition(|m| m.online || m.me);
     let cols = if width >= 560.0 { 2 } else { 1 };
     let mut tiles = Vec::new();
     for m in &here {
@@ -166,7 +152,7 @@ pub fn view<'a>(app: &'a App, g: &'a Group, width: f32) -> Element<'a, Message> 
 }
 
 fn timer<'a>(chat: &str, t: &Timer, width: f32) -> Element<'a, Message> {
-    let left = t.at(super::now_ms());
+    let left = left(t, super::now_ms());
     let over = t.total > 0 && left == 0;
     let go = |d: Do| fm(F::Study(Msg::Do(chat.to_string(), d)));
     let (label, m) = if t.running && !over { (tr("Pause"), go(Do::Pause)) } else if !over && left > 0 && left < t.total { (tr("Weiter"), go(Do::Start(0))) } else { (tr("Start"), go(Do::Start(if t.total == 0 { 25 * 60 } else { t.total }))) };
@@ -175,8 +161,9 @@ fn timer<'a>(chat: &str, t: &Timer, width: f32) -> Element<'a, Message> {
     let time = crate::widgets::anchored(theme::heading(&clock(shown), 34.0), move |at| sm(Msg::Minutes(c.clone(), at)));
     let mut r = row![ui::glyph(Glyph::Timer, p().text, 24.0), container(time).id(id("timer"))].spacing(12).align_y(Alignment::Center);
     r = r.push(container(if over { text(tr("Zeit ist um")).size(look::sz(14.0)).color(look::warn()) } else { text("") }).width(Length::Fill));
-    if t.total > 0 && !t.running && left < t.total && width > 330.0 {
-        r = r.push(ui::btn(tr("Zurück auf Anfang"), Kind::Quiet).on_press(go(Do::Reset)));
+    // (The engine takes the timer away, for everybody.)
+    if t.total > 0 && (!t.running || over) && width > 330.0 {
+        r = r.push(ui::btn(tr("Timer beenden"), Kind::Quiet).on_press(go(Do::Reset)));
     }
     r = r.push(ui::btn(label, Kind::Primary).on_press(m));
     look::card(r)
@@ -204,7 +191,9 @@ fn tasks<'a>(app: &'a App, chat: &str, s: &'a Study) -> Element<'a, Message> {
             col = col.push(row![field, ui::btn(tr("Dazu"), Kind::Primary).on_press(sm(Msg::Add(c))), look::round(Glyph::Close, Some(sm(Msg::New(None))), false)].spacing(8).align_y(Alignment::Center));
         }
         None => {
-            chips.push(button(text(tr("+ Aufgabe")).size(look::sz(13.5)).color(p().text)).padding([8, 13]).on_press(sm(Msg::New(Some(String::new())))).style(|_, _| button::Style { border: Border { color: alpha(p().text, 0.4), width: 1.0, radius: theme::s().button.min(17.0).into() }, text_color: p().text, ..Default::default() }).into());
+            if s.tasks.len() < TASKS {
+                chips.push(button(text(tr("+ Aufgabe")).size(look::sz(13.5)).color(p().text)).padding([8, 13]).on_press(sm(Msg::New(Some(String::new())))).style(|_, _| button::Style { border: Border { color: alpha(p().text, 0.4), width: 1.0, radius: theme::s().button.min(17.0).into() }, text_color: p().text, ..Default::default() }).into());
+            }
             col = col.push(row(chips).spacing(8).wrap().vertical_spacing(8));
         }
     }
@@ -217,10 +206,13 @@ pub fn minutes_menu<'a>(chat: &str) -> Element<'a, Message> {
 }
 
 pub fn task_menu<'a>(app: &'a App, chat: &str, t: &str) -> Element<'a, Message> {
-    let Some(t) = app.friends.studies.get(chat).and_then(|s| s.tasks.iter().find(|x| x.id == t)) else { return Space::new().into() };
+    let Some(t) = app.friends.group(chat).and_then(|g| g.study.as_ref()).and_then(|s| s.tasks.iter().find(|x| x.id == t)) else { return Space::new().into() };
     let me = app.friends.o.as_ref().map(|o| (o.me.person.clone(), o.me.name.clone())).unwrap_or_default();
     let set = |t: Task| sm(Msg::Do(chat.into(), Do::Set(t)));
-    let mut items = Vec::new();
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    if t.done && !t.done_by.is_empty() {
+        items.push(container(small(trf("Erledigt: {}", &[&t.done_by]))).padding([4, 16]).into());
+    }
     if !t.done && t.person != me.0 {
         items.push(ui::item(Glyph::Hand, tr("Ich mache das"), None, set(Task { person: me.0.clone(), name: me.1, ..t.clone() })));
     }
@@ -238,10 +230,10 @@ mod tests {
 
     #[test]
     fn the_timer_counts_down_only_while_it_runs() {
-        let t = Timer { running: true, until: 100_000, left: 0, total: 1500 };
-        assert_eq!((t.at(40_000), t.at(100_001)), (60, 0));
-        let t = Timer { running: false, until: 0, left: 90, total: 1500 };
-        assert_eq!(t.at(1), 90);
+        let t = Timer { running: true, until: 100_000, total: 1500, ..Timer::default() };
+        assert_eq!((left(&t, 40_000), left(&t, 100_001)), (60, 0));
+        let t = Timer { left: 90, total: 1500, ..Timer::default() };
+        assert_eq!(left(&t, 1), 90);
         assert_eq!(clock(1499), "24:59");
     }
 }

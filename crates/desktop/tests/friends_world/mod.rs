@@ -31,6 +31,8 @@ pub struct World {
     pub o: Overview,
     pub threads: HashMap<String, Vec<Note>>,
     pub asked: Vec<Vec<String>>,
+    /// Conversations kept after their friend was removed: (chat, name).
+    pub former: Vec<(String, String)>,
     /// Calls that are refused: (command, the sentence).
     pub refuse: HashMap<String, String>,
     /// The own code ("": [`LINK`]).
@@ -122,6 +124,7 @@ impl World {
             ChatRow { chat: chat.into(), title: title.into(), person: person.into(), group, former: String::new(), unread: old.map_or(0, |r| r.unread), quiet: old.is_some_and(|r| r.quiet), last: self.threads.get(chat).and_then(|l| l.last().cloned()), typing: vec![] }
         };
         o.chats = o.friends.iter().map(|f| row(&f.chat, &f.name, &f.person, false)).chain(o.groups.iter().map(|g| row(&g.chat, &g.name, "", true))).filter(|r| r.last.is_some()).collect();
+        o.chats.extend(self.former.iter().map(|(c, name)| ChatRow { former: format!("was-{name}"), ..row(c, name, "", false) }));
         o.chats.sort_by_key(|r| std::cmp::Reverse(r.last.as_ref().map(|m| m.at)));
         o.unread = o.chats.iter().filter(|r| !r.quiet).map(|r| r.unread).sum();
         self.o.chats = o.chats.clone();
@@ -242,14 +245,61 @@ impl World {
                 j!(serde_json::json!({ "id": id }))
             }
             ["nudge", _] => j!(serde_json::json!({ "there": true })),
-            ["remove-device", d] => {
-                self.o.me.devices.retain(|x| x.id != *d);
+            ["remove-device", d, keep @ ..] => {
+                let brings = self.o.me.devices.iter().find(|x| x.id == *d).map(|x| x.brings.clone()).unwrap_or_default();
+                self.o.me.devices.retain(|x| x.id != *d && (!brings.contains(&x.id) || keep.contains(&x.id.as_str())));
                 for f in &mut self.o.friends {
                     f.heard = f.online;
                 }
                 j!(serde_json::json!({}))
             }
-            ["remove", p, _] => {
+            ["settle-devices", mine @ ..] => {
+                self.o.me.devices.retain(|x| x.this || mine.contains(&x.id.as_str()));
+                self.o.unclear.clear();
+                self.o.removed_here = false;
+                j!(serde_json::json!({}))
+            }
+            ["chat-delete", c] => {
+                self.former.retain(|(x, _)| x != c);
+                self.threads.remove(*c);
+                j!(serde_json::json!({}))
+            }
+            ["study-timer", c, what, s] => {
+                let s: u32 = s.parse().unwrap();
+                let t = &mut self.o.groups.iter_mut().find(|g| g.chat == *c).unwrap().study.as_mut().unwrap().timer;
+                match *what {
+                    "start" => {
+                        if s > 0 {
+                            (t.left, t.total) = (s, s);
+                        }
+                        (t.running, t.until) = (true, now + t.left as u64 * 1000);
+                    }
+                    "pause" => (t.running, t.until) = (false, 0),
+                    _ => *t = Default::default(),
+                }
+                j!(serde_json::json!({}))
+            }
+            ["study-task", c, i, text, person, on] => {
+                let new = self.id();
+                let id = if *i == "-" { new } else { i.to_string() };
+                let person = if *person == "-" { "" } else { person };
+                let name = if person == "me" { self.o.me.name.clone() } else { self.name(person) };
+                let t = n0te_core::friends::StudyTask { id: id.clone(), text: text.to_string(), person: person.into(), name, done: *on == "on", done_by: if *on == "on" { self.o.me.name.clone() } else { String::new() } };
+                let l = &mut self.o.groups.iter_mut().find(|g| g.chat == *c).unwrap().study.as_mut().unwrap().tasks;
+                match l.iter_mut().find(|x| x.id == id) {
+                    Some(x) => *x = t,
+                    None => l.push(t),
+                }
+                j!(serde_json::json!({ "id": id }))
+            }
+            ["study-task-delete", c, i] => {
+                self.o.groups.iter_mut().find(|g| g.chat == *c).unwrap().study.as_mut().unwrap().tasks.retain(|t| t.id != *i);
+                j!(serde_json::json!({}))
+            }
+            ["remove", p, with] => {
+                if *with != "on" && !with.contains("chat") {
+                    self.former.extend(self.o.friends.iter().find(|f| f.person == *p).map(|f| (f.chat.clone(), f.name.clone())));
+                }
                 self.o.friends.retain(|f| f.person != *p);
                 j!(serde_json::json!({}))
             }
@@ -314,7 +364,7 @@ pub fn people(notebook: &str) {
     let t = now() - 3_600_000;
     with(|w| {
         w.o.ready = true;
-        w.o.me = Me { person: "me".into(), name: "Alex".into(), colour: 0xFF2F6FD6, devices: vec![MyDevice { id: "d1".into(), name: "Laptop".into(), this: true, online: true, ..MyDevice::default() }, MyDevice { id: "d2".into(), name: "Tablet".into(), ..MyDevice::default() }] };
+        w.o.me = Me { person: "me".into(), name: "Alex".into(), colour: 0xFF2F6FD6, devices: vec![MyDevice { id: "d1".into(), name: "Laptop".into(), this: true, online: true, ..MyDevice::default() }, MyDevice { id: "d2".into(), name: "Tablet".into(), heard: true, added: now() - 90_000_000_000, ..MyDevice::default() }] };
         w.o.friends = vec![friend("lea", "Lea", 0xFFE0567A, true), friend("jonas", "Jonas", 0xFF1F9D5B, false)];
         (w.o.friends[0].open, w.o.friends[0].place) = ("Analysis".into(), "Seite 3".into());
         w.o.friends[0].shares = vec![n0te_core::friends::Share { invite: "inv1".into(), notebook: notebook.into(), title: "Analysis".into(), write: true, taken: true, open: true }];

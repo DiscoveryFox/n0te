@@ -192,12 +192,13 @@ pub struct Friends {
     pub why: Option<&'static str>,
     pub relays_text: Option<String>,
 
-    /// The study rooms' timers and tasks, by group; what was tapped there.
-    pub studies: HashMap<String, study::Study>,
-    pub study_said: Vec<(String, study::Do)>,
+    /// The study room's field for a new task.
     pub new_task: Option<String>,
-    /// The own devices disagree: asked which are still in the person's hands.
-    pub own_doubt: Option<page::OwnDoubt>,
+    /// The own devices disagree: which are ticked as the person's (None: not asked yet).
+    pub own_doubt: Option<HashSet<String>>,
+    /// A lost device is taken off: what the question about the devices that came by way of it
+    /// showed, and which of them are ticked.
+    pub brought: (Vec<String>, HashSet<String>),
 }
 
 impl Friends {
@@ -225,6 +226,14 @@ impl Friends {
     pub fn called(&self, chat: &str) -> String {
         if self.group(chat).is_some() { tr("alle").into() } else { self.title(chat) }
     }
+    /// A conversation kept after its friend was removed: it can only be read, or deleted.
+    pub fn former(&self, chat: &str) -> bool {
+        self.friend_of(chat).is_none() && self.o.as_ref().is_some_and(|o| o.chats.iter().any(|c| c.chat == chat && !c.former.is_empty()))
+    }
+    /// The own devices (id) that came by way of `device`.
+    pub fn brings(&self, device: &str) -> Vec<String> {
+        self.o.iter().flat_map(|o| &o.me.devices).find(|d| d.id == device).map(|d| d.brings.clone()).unwrap_or_default()
+    }
     pub fn unread(&self) -> u32 {
         self.o.as_ref().map_or(0, |o| o.unread + (o.requests.iter().filter(|r| !r.asked && !r.confirmed).count() + o.groups.iter().filter(|g| !g.invited.is_empty()).count()) as u32)
     }
@@ -236,7 +245,7 @@ impl Friends {
     pub fn targets(&self) -> Vec<(String, String, u32, Option<&Friend>, usize)> {
         let Some(o) = self.o.as_ref().filter(|o| o.ready) else { return Vec::new() };
         let friends = o.friends.iter().filter(|f| !f.blocked && !f.in_doubt).map(|f| (f.chat.clone(), f.name.clone(), f.colour, Some(f), 0));
-        let groups = o.groups.iter().filter(|g| g.invited.is_empty() && !g.out).map(|g| (g.chat.clone(), g.name.clone(), 0xFF6B7280, None, g.members.len()));
+        let groups = o.groups.iter().filter(|g| g.invited.is_empty() && !g.out).map(|g| (g.chat.clone(), g.name.clone(), 0xFF6B7280, None, joined(g)));
         friends.chain(groups).collect()
     }
     fn go(&mut self, v: View) {
@@ -322,8 +331,18 @@ pub enum Msg {
     Note(notes::Msg),
     Settings(settings::Msg),
     Study(study::Msg),
+    /// The own devices disagree: the question, a tick in it, its answer.
+    OwnAsk,
+    OwnLater,
     OwnTick(String),
+    /// A device that came by way of a lost one: still in the person's hands.
+    Keep(String),
     OwnSettle,
+}
+
+/// How many are in a group: who was only invited isn't yet.
+pub fn joined(g: &Group) -> usize {
+    g.members.iter().filter(|m| !m.waiting).count()
 }
 
 /// Runs a call away from the window; an error is said.
@@ -563,6 +582,13 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 f.view = View::List;
             }
             f.back.retain(|v| !gone(v));
+            // (Ticks only for what is still asked about.)
+            if let Some(mine) = &mut f.own_doubt {
+                mine.retain(|d| o.unclear.iter().any(|x| &x.id == d));
+            }
+            if o.unclear.is_empty() {
+                f.own_doubt = None;
+            }
             f.o = Some(*o);
             let mut then = vec![read_waiting(app)];
             let f = &mut app.friends;
@@ -654,6 +680,9 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::CloseMenu => app.friends.menu = None,
         Msg::Sure(s) => {
             app.friends.menu = None;
+            if let Some(Sure::Device(d)) = &s {
+                app.friends.brought = (app.friends.brings(d), HashSet::new());
+            }
             app.friends.sure = s;
         }
         Msg::Yes(with) => return yes(app, with),
@@ -689,10 +718,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::TakeTwin(d) => return call(app, move || api::use_other(&d), |()| Msg::Done),
         Msg::TwinLater => app.friends.twin_later = true,
         // (One of the own devices took this one off: which of them are really the person's?)
-        Msg::NotMe => {
-            let unclear = app.friends.o.as_ref().map(|o| o.unclear.clone()).unwrap_or_default();
-            app.friends.own_doubt = Some(page::OwnDoubt { devices: unclear.into_iter().map(|d| (d.id, d.name, d.this)).collect(), ..Default::default() });
-        }
+        Msg::NotMe | Msg::OwnAsk => app.friends.own_doubt = Some(HashSet::new()),
         Msg::SeenRemoved => return call(app, api::forget, |()| Msg::Done),
 
         Msg::Code(c) => {
@@ -804,15 +830,26 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Note(m) => return notes::update(app, m),
         Msg::Settings(m) => return settings::update(app, m),
         Msg::Study(m) => return study::update(app, m),
+        Msg::OwnLater => app.friends.own_doubt = None,
         Msg::OwnTick(d) => {
-            if let Some(o) = &mut app.friends.own_doubt
-                && !o.mine.remove(&d)
+            if let Some(mine) = &mut app.friends.own_doubt
+                && !mine.remove(&d)
             {
-                o.mine.insert(d);
+                mine.insert(d);
             }
         }
-        // (The engine's call comes with F1's rules for own devices: pkg-F2-words.md, 15.6.)
-        Msg::OwnSettle => {}
+        Msg::OwnSettle => {
+            let Some(mine) = &app.friends.own_doubt else { return Task::none() };
+            // (This device always is the person's; the engine knows that too.)
+            let mine: Vec<String> = app.friends.o.iter().flat_map(|o| &o.unclear).filter(|d| d.this || mine.contains(&d.id)).map(|d| d.id.clone()).collect();
+            return call(app, move || api::settle_devices(&mine), |()| Msg::Say(tr("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()));
+        }
+        Msg::Keep(d) => {
+            let kept = &mut app.friends.brought.1;
+            if !kept.remove(&d) {
+                kept.insert(d);
+            }
+        }
     }
     Task::none()
 }
@@ -824,9 +861,23 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
         Sure::Block(p) => call(app, move || api::block(&p, true), |()| Msg::Done),
         Sure::Remove(p) => call(app, move || api::remove(&p, with), |()| Msg::Say(tr("Entfernt").into())),
         Sure::Leave(c) => call(app, move || api::group_leave(&c), |()| Msg::Done),
-        Sure::DeleteChat(c) => call(app, move || api::group_delete(&c), |()| Msg::Done),
+        Sure::DeleteChat(c) => {
+            let former = app.friends.former(&c);
+            call(app, move || if former { api::chat_delete(&c) } else { api::group_delete(&c) }, |()| Msg::Done)
+        }
         Sure::RemoveMember(c, p) => call(app, move || api::group_remove(&c, &p), |()| Msg::Done),
-        Sure::Device(d) => call(app, move || api::remove_device(&d, &[]), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into())),
+        Sure::Device(d) => {
+            // Another one turned up while the question was open: asked again, or it would go
+            // without a word.
+            let brings = app.friends.brings(&d);
+            if brings.iter().any(|b| !app.friends.brought.0.contains(b)) {
+                app.friends.brought.0 = brings;
+                app.friends.sure = Some(Sure::Device(d));
+                return Task::none();
+            }
+            let keep: Vec<String> = brings.into_iter().filter(|b| app.friends.brought.1.contains(b)).collect();
+            call(app, move || api::remove_device(&d, &keep), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
+        }
         Sure::Anew => {
             let f = &mut app.friends;
             (f.sub, f.view, f.beside) = (None, View::List, false);

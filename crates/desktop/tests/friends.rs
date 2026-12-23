@@ -9,9 +9,9 @@ mod harness;
 use friends_world::*;
 use harness::Harness;
 use iced::Size;
-use n0te_core::friends::{File, FileState, Group, Member, News, Part, RelayRow, Request, Sent, Stage, Twin};
+use n0te_core::friends::{File, FileState, Group, Member, MyDevice, News, Part, RelayRow, Request, Sent, Stage, Study, StudyTask, StudyTimer, Twin};
 use n0te_desktop::app::{Message, Screen};
-use n0te_desktop::friends::{Msg as F, View, chat, give, study};
+use n0te_desktop::friends::{Menu, Msg as F, View, chat, give, study};
 use n0te_desktop::shelf::{self, Pick};
 
 const WIDE: Size = Size::new(1360.0, 860.0);
@@ -349,7 +349,7 @@ fn doubts_say_what_to_do() {
     assert_shows(&mut h, &["Dieses Gerät wurde entfernt", "Das war ich nicht"]);
     shot(&mut h, "removed-here");
     click(&mut h, "Das war ich nicht");
-    assert_shows(&mut h, &["Deine Geräte sind sich nicht einig", "Diese sind meine"]);
+    assert_shows(&mut h, &["Welche davon gehören dir?", "Diese sind meine"]);
 }
 
 #[test]
@@ -456,11 +456,146 @@ fn the_study_room_shows_who_is_there_and_the_shared_things_once_the_engine_has_t
     settle(&mut h);
     assert_shows(&mut h, &["Alex (du)", "Analysis, Seite 3", "Nicht da: Jonas"]);
     assert_not(&mut h, &["Aufgaben für heute"]);
-    let task = |id: &str, text: &str, who: &str, done| study::Task { id: id.into(), text: text.into(), person: who.to_lowercase(), name: who.into(), done };
-    h.app.friends.studies.insert("g-ana".into(), study::Study { timer: study::Timer { running: false, until: 0, left: 1122, total: 1500 }, tasks: vec![task("1", "Aufgabe 3", "Lea", false), task("2", "Skript lesen", "", false), task("3", "Blatt drucken", "Jonas", true)] });
-    settle(&mut h);
+    study_things();
+    reload(&mut h);
     assert_shows(&mut h, &["18:42", "Weiter", "Aufgaben für heute"]);
     shot(&mut h, "study");
+    // Everything goes to the engine, and shows as it comes back.
+    let say = |h: &mut Harness, m: study::Msg| {
+        h.message(fm(F::Study(m)));
+        settle(h);
+        reload(h);
+    };
+    let g = || "g-ana".to_string();
+    say(&mut h, study::Msg::Do(g(), study::Do::Start(0)));
+    assert_eq!(heard("study-timer"), ["study-timer", "g-ana", "start", "0"]);
+    assert_shows(&mut h, &["Pause"]);
+    say(&mut h, study::Msg::Do(g(), study::Do::Pause));
+    assert_eq!(heard("study-timer")[2], "pause");
+    say(&mut h, study::Msg::Do(g(), study::Do::Reset));
+    assert_eq!(heard("study-timer")[2], "reset");
+    assert_shows(&mut h, &["25:00", "Start"]);
+    h.message(fm(F::Study(study::Msg::New(Some("Folien".into())))));
+    say(&mut h, study::Msg::Add(g()));
+    assert_eq!(heard("study-task"), ["study-task", "g-ana", "-", "Folien", "-", "off"]);
+    let t = h.app.friends.group("g-ana").unwrap().study.as_ref().unwrap().tasks.iter().find(|t| t.text == "Folien").unwrap().clone();
+    say(&mut h, study::Msg::Do(g(), study::Do::Set(StudyTask { person: "me".into(), done: true, ..t.clone() })));
+    assert_eq!(heard("study-task")[1..], ["g-ana", t.id.as_str(), "Folien", "me", "on"]);
+    h.message(fm(F::Menu(Menu::Task(g(), t.id.clone()), iced::Rectangle::new(iced::Point::new(500.0, 300.0), Size::new(80.0, 30.0)))));
+    assert_shows(&mut h, &["Erledigt: Alex", "Wieder offen"]);
+    say(&mut h, study::Msg::Do(g(), study::Do::Delete(t.id.clone())));
+    assert_eq!(heard("study-task-delete"), ["study-task-delete", "g-ana", t.id.as_str()]);
+}
+
+/// A timer that was paused and three tasks, in the study room of "Analysis II".
+fn study_things() {
+    let task = |id: &str, text: &str, who: &str, done| StudyTask { id: id.into(), text: text.into(), person: who.to_lowercase(), name: who.into(), done, ..StudyTask::default() };
+    let tasks = vec![task("1", "Aufgabe 3", "Lea", false), task("2", "Skript lesen", "", false), task("3", "Blatt drucken", "Jonas", true)];
+    with(|w| w.o.groups[0].study = Some(Study { timer: StudyTimer { left: 1122, total: 1500, ..StudyTimer::default() }, tasks }));
+}
+
+fn devices() -> Vec<MyDevice> {
+    let d = |id: &str, name: &str, days: u64| MyDevice { id: id.into(), name: name.into(), heard: true, added: now() - days * 86_400_000, ..MyDevice::default() };
+    vec![MyDevice { this: true, online: true, ..d("d1", "Laptop", 300) }, d("d2", "Tablet", 200), d("d3", "Altes Tablet", 20)]
+}
+
+/// The own devices disagree: nothing is ticked beforehand, only what was ticked stays.
+#[test]
+fn own_devices_that_disagree_are_asked_about_with_nothing_ticked() {
+    let _t = turn();
+    let (mut h, id) = start("unclear", WIDE);
+    people(&id);
+    with(|w| (w.o.me.devices, w.o.unclear) = (devices(), devices()));
+    reload(&mut h);
+    open_page(&mut h);
+    assert_shows(&mut h, &["Deine Geräte sind sich nicht einig", "Geräte auswählen"]);
+    click(&mut h, "Geräte auswählen");
+    assert_shows(&mut h, &["Welche davon gehören dir?", "Dieses Gerät", "Altes Tablet"]);
+    assert!(h.app.friends.own_doubt.as_ref().unwrap().is_empty(), "nothing is ticked");
+    shot(&mut h, "own-doubt");
+    h.message(fm(F::OwnTick("d2".into())));
+    // What isn't in question any more isn't ticked either.
+    h.message(fm(F::OwnTick("gone".into())));
+    reload(&mut h);
+    tap(&mut h, "own-settle");
+    assert_eq!(heard("settle-devices"), ["settle-devices", "d1", "d2"]);
+    reload(&mut h);
+    assert_not(&mut h, &["Welche davon gehören dir?", "Deine Geräte sind sich nicht einig"]);
+    assert_eq!(h.app.friends.own_doubt, None);
+}
+
+/// Devices a lost one put on the list never go without a word.
+#[test]
+fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
+    use n0te_desktop::friends::Sure;
+    let _t = turn();
+    let (mut h, id) = start("brought", WIDE);
+    people(&id);
+    with(|w| {
+        w.o.me.devices = devices();
+        w.o.me.devices[1].brings = vec!["d3".into()];
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
+    assert_shows(&mut h, &["Gerät entfernen?", "Welche hast du noch?", "Altes Tablet"]);
+    assert!(h.app.friends.brought.1.is_empty(), "nothing is ticked");
+    shot(&mut h, "brought");
+    // Another one turns up meanwhile: asked again.
+    with(|w| {
+        w.o.me.devices.push(MyDevice { id: "d4".into(), name: "Windows-PC".into(), ..MyDevice::default() });
+        w.o.me.devices[1].brings.push("d4".into());
+    });
+    reload(&mut h);
+    h.message(fm(F::Keep("d3".into())));
+    tap(&mut h, "yes");
+    assert_eq!(times("remove-device"), 0);
+    assert_shows(&mut h, &["Windows-PC"]);
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3"]);
+}
+
+/// "Nur entfernen": the conversation stays, to read and to delete.
+#[test]
+fn the_conversation_with_a_removed_friend_stays_until_it_is_deleted() {
+    use n0te_desktop::friends::Sure;
+    let _t = turn();
+    let (mut h, id) = start("former", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Sure(Some(Sure::Remove("lea".into())))));
+    tap(&mut h, "yes");
+    reload(&mut h);
+    assert_shows(&mut h, &["Kein Freund mehr"]);
+    assert!(h.app.friends.targets().iter().all(|t| t.0 != "c-lea"));
+    h.message(fm(F::Show(View::Chat("c-lea".into()))));
+    settle(&mut h);
+    assert_shows(&mut h, &["Hast du Aufgabe 3 schon?", "Nur noch zum Nachlesen.", "Gespräch löschen"]);
+    shot(&mut h, "former");
+    click(&mut h, "Gespräch löschen");
+    tap(&mut h, "yes");
+    assert_eq!(heard("chat-delete"), ["chat-delete", "c-lea"]);
+    reload(&mut h);
+    assert_eq!(h.app.friends.view, View::List);
+    assert_not(&mut h, &["Kein Freund mehr"]);
+}
+
+/// Who was only invited isn't a member yet.
+#[test]
+fn who_was_only_invited_is_called_so_and_not_counted() {
+    let _t = turn();
+    let (mut h, id) = start("waiting", WIDE);
+    people(&id);
+    with(|w| w.o.groups[0].members[2].waiting = true);
+    study_things();
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Show(View::Group("g-ana".into()))));
+    assert_shows(&mut h, &["eingeladen", "2 Personen"]);
+    shot(&mut h, "invited");
+    h.message(fm(F::Show(View::Study("g-ana".into()))));
+    assert_not(&mut h, &["Nicht da: Jonas"]);
 }
 
 #[test]
@@ -516,7 +651,8 @@ fn pictures_of_every_screen() {
         ("new-group", View::NewGroup),
         ("study", View::Study("g-ana".into())),
     ];
-    h.app.friends.studies.insert("g-ana".into(), study::Study { timer: study::Timer { running: false, until: 0, left: 1122, total: 1500 }, tasks: vec![study::Task { id: "1".into(), text: "Aufgabe 3".into(), person: "lea".into(), name: "Lea".into(), done: false }, study::Task { id: "2".into(), text: "Blatt drucken".into(), person: "jonas".into(), name: "Jonas".into(), done: true }] });
+    study_things();
+    reload(&mut h);
     for d in designs {
         h.message(Message::SetTheme(d));
         open_page(&mut h);
@@ -561,7 +697,7 @@ fn pictures_in_a_narrow_window() {
 /// The small menus and cards, in two designs.
 #[test]
 fn pictures_of_the_menus() {
-    use n0te_desktop::friends::{Menu, Sure, page};
+    use n0te_desktop::friends::Sure;
     let _t = turn();
     let (mut h, id) = start("menus", WIDE);
     people(&id);
@@ -590,12 +726,16 @@ fn pictures_of_the_menus() {
         h.message(fm(F::Sure(Some(Sure::Remove("lea".into())))));
         shot(&mut h, &format!("menu-{d}-remove"));
         h.message(fm(F::Sure(None)));
-        h.app.friends.own_doubt = Some(page::OwnDoubt { devices: vec![("a".into(), "Laptop".into(), true), ("b".into(), "Tablet".into(), false), ("c".into(), "Altes Tablet".into(), false)], mine: ["b".to_string()].into() });
+        with(|w| w.o.unclear = devices());
+        reload(&mut h);
+        h.message(fm(F::OwnAsk));
+        h.message(fm(F::OwnTick("d2".into())));
         open_page(&mut h);
         h.message(fm(F::Show(View::List)));
         shot(&mut h, &format!("menu-{d}-own-doubt"));
-        assert_shows(&mut h, &["Deine Geräte sind sich nicht einig", "Diese sind meine"]);
-        h.app.friends.own_doubt = None;
+        assert_shows(&mut h, &["Welche davon gehören dir?", "Diese sind meine"]);
+        with(|w| w.o.unclear.clear());
+        reload(&mut h);
     }
     h.message(Message::SetTheme("nothing"));
 }

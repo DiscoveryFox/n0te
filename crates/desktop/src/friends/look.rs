@@ -147,6 +147,11 @@ pub fn clock(ms: u64) -> String {
     local(ms).1
 }
 
+/// "3.12."
+pub fn date(ms: u64) -> String {
+    local(ms).2
+}
+
 fn weekday(day: i64) -> &'static str {
     [tr("Mo"), tr("Di"), tr("Mi"), tr("Do"), tr("Fr"), tr("Sa"), tr("So")][(day + 3).rem_euclid(7) as usize]
 }

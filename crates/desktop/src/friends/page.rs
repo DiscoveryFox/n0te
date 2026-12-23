@@ -5,7 +5,7 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, column, container, responsive, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Theme};
-use n0te_core::friends::{self as words, Friend, Group, Member, Overview, Request, Words};
+use n0te_core::friends::{self as words, Friend, Group, Member, MyDevice, Overview, Request, Words};
 
 use super::look::{self, Mark, btn, card, notice, person_row, round, small, strong};
 use super::{Menu, Msg as F, Sure, View, chat, fm, id, study};
@@ -195,29 +195,34 @@ pub fn twin<'a>(app: &'a App, o: &Overview) -> Option<Element<'a, Message>> {
     Some(notice(&w, vec![btn(tr("So lassen"), Kind::Quiet, Some(F::TwinLater)), btn(&trf("Von {} übernehmen", &[&t.device_name]), Kind::Primary, Some(F::TakeTwin(t.device.clone())))], true))
 }
 
-/// The own devices disagree about which of them are the person's (F1 builds the state).
-#[derive(Debug, Clone, Default)]
-pub struct OwnDoubt {
-    /// Device id, name, whether it is this one.
-    pub devices: Vec<(String, String, bool)>,
-    /// Those the person still has.
-    pub mine: std::collections::HashSet<String>,
+/// The own devices disagree about which of them are the person's: said, then asked. Nothing is
+/// ticked beforehand; this device always is theirs.
+pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
+    let f = &app.friends;
+    let o = f.o.as_ref().filter(|o| !o.unclear.is_empty())?;
+    let Some(mine) = &f.own_doubt else {
+        // (Taken off by another one: that is said above, and asks the same.)
+        let w = words::doubt("own", "", "", en()).filter(|_| !o.removed_here)?;
+        return Some(notice(&w, vec![btn(tr("Geräte auswählen"), Kind::Primary, Some(F::OwnAsk))], true));
+    };
+    let mut c = column![strong(tr("Welche davon gehören dir?"), 15.0)].spacing(6);
+    for d in &o.unclear {
+        let line = if d.this { tr("Dieses Gerät").to_string() } else { added(d) };
+        c = c.push(own_row(d, line, d.this || mine.contains(&d.id), (!d.this).then(|| F::OwnTick(d.id.clone()))));
+    }
+    c = c.push(text(tr("Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.")).size(look::sz(13.5)).color(p().text));
+    c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))).id(id("own-settle")).into()]));
+    Some(container(c).padding(16).width(Length::Fill).style(look::alert_style).into())
 }
 
-pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
-    let d = app.friends.own_doubt.as_ref()?;
-    let mut c = column![
-        strong(tr("Deine Geräte sind sich nicht einig"), 15.0),
-        text(tr("Zwei deiner Geräte sagen etwas anderes darüber, welche Geräte dir gehören. Bis du das klärst, wissen deine Freunde nicht, wem sie glauben sollen. Welche hast du noch in der Hand?")).size(look::sz(13.5)).color(p().text)
-    ]
-    .spacing(6);
-    for (i, name, this) in &d.devices {
-        let on = *this || d.mine.contains(i);
-        c = c.push(person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), name, this.then(|| (tr("Dieses Gerät").to_string(), look::muted())), look::tick(on), (!this).then(|| fm(F::OwnTick(i.clone()))), false));
-    }
-    c = c.push(small(tr("Danach vergleichst du mit jedem Freund die vier Wörter noch einmal.")));
-    c = c.push(look::buttons_row(vec![btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))]));
-    Some(container(c).padding(16).width(Length::Fill).style(look::alert_style).into())
+fn added(d: &MyDevice) -> String {
+    if d.added == 0 { String::new() } else { trf("Hinzugefügt am {}", &[&look::date(d.added)]) }
+}
+
+/// An own device to tick.
+fn own_row<'a>(d: &MyDevice, line: String, on: bool, m: Option<F>) -> Element<'a, Message> {
+    let row = person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), &d.name, (!line.is_empty()).then(|| (line, look::muted())), look::tick(on), m.map(fm), false);
+    container(row).id(id(&format!("own-{}", d.id))).into()
 }
 
 // --- the list ----------------------------------------------------------------------------------------
@@ -318,13 +323,17 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
     for r in &o.chats {
         let friend = f.friend_of(&r.chat);
         let group = f.group(&r.chat);
-        if group.is_some_and(|g| !g.invited.is_empty()) || (friend.is_none() && group.is_none() && r.last.is_none()) {
+        if group.is_some_and(|g| !g.invited.is_empty()) || (friend.is_none() && group.is_none() && r.last.is_none() && r.former.is_empty()) {
+            continue;
+        }
+        if f.former(&r.chat) {
+            out.push(chat_row(&r.chat, look::face(&r.title, 0, 44.0, Mark::None), &r.title, (tr("Kein Freund mehr").into(), look::muted()), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet, open(&r.chat), now));
             continue;
         }
         let name = friend.map_or(r.title.as_str(), |x| x.name.as_str());
         let face = match (friend, group) {
             (Some(x), _) => look::face(&x.name, x.colour, 44.0, Mark::Online(x.online)),
-            (_, Some(g)) => look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(g.members.len())),
+            (_, Some(g)) => look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(super::joined(g))),
             _ => look::face(name, 0, 44.0, Mark::None),
         };
         let doubt = friend.and_then(chat::doubt_of).and_then(|d| words::doubt(d, name, "", en()));
@@ -343,7 +352,7 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
         } else if let Some(x) = friend {
             (look::state(x, now), look::muted())
         } else {
-            (group.map(|g| trf("{} Personen", &[&g.members.len()])).unwrap_or_default(), look::muted())
+            (group.map(|g| trf("{} Personen", &[&super::joined(g)])).unwrap_or_default(), look::muted())
         };
         out.push(chat_row(&r.chat, face, name, (look::cut(&line.0, letters), line.1), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
     }
@@ -352,7 +361,7 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
         out.push(chat_row(&x.chat, look::face(&x.name, x.colour, 44.0, Mark::Online(x.online)), &x.name, line, 0, 0, x.rules.quiet, open(&x.chat), now));
     }
     for g in o.groups.iter().filter(|g| g.invited.is_empty() && !o.chats.iter().any(|r| r.chat == g.chat)) {
-        out.push(chat_row(&g.chat, look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(g.members.len())), &g.name, (trf("{} Personen", &[&g.members.len()]), look::muted()), 0, 0, false, open(&g.chat), now));
+        out.push(chat_row(&g.chat, look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(super::joined(g))), &g.name, (trf("{} Personen", &[&super::joined(g)]), look::muted()), 0, 0, false, open(&g.chat), now));
     }
     out
 }
@@ -482,7 +491,7 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
             list = list.push(person_row(ui::glyph(Glyph::Book, p().text, 22.0), &s.title, Some((line, look::muted())), more, app.entries.iter().any(|e| e.id == s.notebook).then(|| Message::Open(s.notebook.clone())), false));
         }
         for g in groups {
-            list = list.push(person_row(ui::glyph(Glyph::People, p().text, 22.0), &g.name, Some((trf("{} Personen", &[&g.members.len()]), look::muted())), Space::new().into(), Some(fm(F::Show(View::Group(g.chat.clone())))), false));
+            list = list.push(person_row(ui::glyph(Glyph::People, p().text, 22.0), &g.name, Some((trf("{} Personen", &[&super::joined(g)]), look::muted())), Space::new().into(), Some(fm(F::Show(View::Group(g.chat.clone())))), false));
         }
         col = col.push(column![rows::card_title(&trf("Gemeinsam · {}", &[&n])), look::boxed("list", 6, list, false)].spacing(8));
     }
@@ -595,7 +604,7 @@ fn group<'a>(app: &'a App, g: &'a Group) -> Element<'a, Message> {
             list = list.push(notice(&w, if leads { vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(if m.friend { View::Again(m.person.clone()) } else { View::Add })))] } else { vec![] }, true));
         }
     }
-    col = col.push(column![rows::card_title(&trf("{} Personen", &[&g.members.len()])), look::boxed("list", 6, list, false)].spacing(8));
+    col = col.push(column![rows::card_title(&trf("{} Personen", &[&super::joined(g)])), look::boxed("list", 6, list, false)].spacing(8));
     let mut l: Vec<Element<'a, Message>> = Vec::new();
     let mut item = |name: &str, m: F| l.push(rows::item(None, name, None, None, rows::next("", Some(fm(m.clone()))), false, Some(fm(m))));
     if g.out {
@@ -624,12 +633,15 @@ fn member<'a>(app: &'a App, g: &'a Group, m: &'a Member, leads: bool) -> Element
     if m.leaving {
         tags.push(tr("möchte gehen"));
     }
+    if m.waiting {
+        tags.push(tr("eingeladen"));
+    }
     if tags.is_empty() && m.online {
         tags.push(tr("Online"));
     }
     let out: Element<'a, Message> = if leads && !m.me { button(ui::glyph(Glyph::Close, look::muted(), 16.0)).padding(8).on_press(fm(F::Sure(Some(Sure::RemoveMember(g.chat.clone(), m.person.clone()))))).style(theme::ghost).into() } else { Space::new().into() };
     let open = app.friends.friend(&m.person).map(|x| fm(F::Show(View::Person(x.person.clone()))));
-    person_row(look::face(&m.name, m.colour, 40.0, if m.me { Mark::None } else { Mark::Online(m.online) }), &m.name, Some((tags.join(" · "), look::muted())), out, open, false)
+    person_row(look::face(&m.name, m.colour, 40.0, if m.me || m.waiting { Mark::None } else { Mark::Online(m.online) }), &m.name, Some((tags.join(" · "), look::muted())), out, open, false)
 }
 
 // --- menus and questions ---------------------------------------------------------------------------------
@@ -695,6 +707,21 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
         ),
         Sure::Anew => (tr("Wirklich neu anfangen?").into(), tr("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Von einem anderen deiner Geräte kommen sie zurück, sonst nicht.").into(), tr("Neu anfangen").into()),
     };
+    // A lost device may have put others on the list: which of those are really there?
+    let mut brought = column![].spacing(6);
+    if let Sure::Device(d) = s
+        && let Some(o) = f.o.as_ref().filter(|_| !f.brought.0.is_empty())
+    {
+        let lost = o.me.devices.iter().find(|x| &x.id == d).map(|x| x.name.as_str()).unwrap_or_default();
+        if let Some(w) = words::doubt("brought", lost, "", en()) {
+            brought = brought.push(strong(w.title, 15.0)).push(text(w.text).size(look::sz(13.5)).color(p().text));
+        }
+        for i in &f.brought.0 {
+            let x = o.me.devices.iter().find(|x| &x.id == i).cloned().unwrap_or_else(|| MyDevice { id: i.clone(), name: tr("Unbekanntes Gerät").into(), ..MyDevice::default() });
+            brought = brought.push(own_row(&x, added(&x), f.brought.1.contains(i), Some(F::Keep(i.clone()))));
+        }
+        brought = brought.push(Space::new().height(2));
+    }
     let mut b = vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::Sure(None)))];
     if matches!(s, Sure::Remove(_)) {
         b.push(container(btn(tr("Mit Gespräch"), Kind::Secondary, Some(F::Yes(true)))).id(id("with-chat")).into());
@@ -702,6 +729,7 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     // (Removing a friend keeps the conversation unless one asks for it to go.)
     let all = !matches!(s, Sure::Remove(_));
     b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(all)))).id(id("yes")).into());
-    let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).color(alpha(p().text, 0.9)), look::buttons_row(b)].spacing(16);
+    let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).color(alpha(p().text, 0.9))].spacing(16);
+    let col = if matches!(s, Sure::Device(_)) && !f.brought.0.is_empty() { col.push(brought) } else { col }.push(look::buttons_row(b));
     ui::dialog(440.0_f32.min(app.window.width - 24.0), col)
 }

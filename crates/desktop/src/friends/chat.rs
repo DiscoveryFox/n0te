@@ -595,9 +595,9 @@ fn head<'a>(app: &'a App, chat: &'a str, back: bool) -> Element<'a, Message> {
         (look::face(&x.name, x.colour, 40.0, Mark::Online(x.online)), look::state(x, now), View::Person(x.person.clone()))
     } else if let Some(g) = f.group(chat) {
         let on = g.members.iter().filter(|m| m.online || m.me).count();
-        (look::face(&g.name, 0xFF6B7280, 40.0, Mark::Count(g.members.len())), trf("{} Personen, {} online", &[&g.members.len(), &on]), View::Group(g.chat.clone()))
+        (look::face(&g.name, 0xFF6B7280, 40.0, Mark::Count(super::joined(g))), trf("{} Personen, {} online", &[&super::joined(g), &on]), View::Group(g.chat.clone()))
     } else {
-        (look::face(&title, 0, 40.0, Mark::None), String::new(), View::List)
+        (look::face(&title, 0, 40.0, Mark::None), if f.former(chat) { tr("Kein Freund mehr").into() } else { String::new() }, View::List)
     };
     let names = column![
         container(strong(title, 15.5).wrapping(Wrapping::None)).clip(true).width(Length::Fill),
@@ -896,6 +896,9 @@ fn foot<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
     if let Some(g) = group.filter(|g| !g.invited.is_empty()) {
         return foot_pad(super::page::invitation(g));
     }
+    if f.former(chat) {
+        return instead(tr("Nur noch zum Nachlesen.").into(), btn(tr("Gespräch löschen"), Kind::Quiet, Some(F::Sure(Some(Sure::DeleteChat(chat.into()))))));
+    }
     if group.is_none() && f.friend_of(chat).is_none() {
         return instead(tr("Ihr seid nicht mehr verbunden.").into(), Space::new().into());
     }
@@ -1072,11 +1075,19 @@ pub fn note_menu<'a>(app: &'a App, chat: &str, m: &str) -> Element<'a, Message> 
     let Some(n) = note_of(app, chat, m) else { return Space::new().into() };
     let (c, m) = (chat.to_string(), m.to_string());
     let has_text = n.parts.iter().any(|p| matches!(p, Part::Text { .. }));
-    let mut items = vec![ui::item(Glyph::Undo, tr("Antworten"), None, cm(Msg::Reply(c.clone(), m.clone())))];
+    // (A conversation that can only be read: nothing goes out any more.)
+    let open = !app.friends.former(chat);
+    if !open && !has_text {
+        return ui::compact(vec![container(small(tr("Nur noch zum Nachlesen."))).padding([4, 16]).into()]);
+    }
+    let mut items = Vec::new();
+    if open {
+        items.push(ui::item(Glyph::Undo, tr("Antworten"), None, cm(Msg::Reply(c.clone(), m.clone()))));
+    }
     if has_text {
         items.push(ui::item(Glyph::Copy, tr("Kopieren"), None, cm(Msg::Copy(c.clone(), m.clone()))));
     }
-    if n.mine {
+    if n.mine && open {
         if has_text && !n.note {
             items.push(ui::item(Glyph::Pen, tr("Bearbeiten"), None, cm(Msg::Change(c.clone(), m.clone()))));
         }

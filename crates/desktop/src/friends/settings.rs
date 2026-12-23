@@ -107,7 +107,7 @@ pub fn light(app: &App) -> (String, Option<bool>) {
     if !o.settings.on {
         return (tr("Aus").into(), None);
     }
-    let doubt = o.friends.iter().any(|f| super::chat::doubt_of(f).is_some()) || !o.trouble.is_empty() || o.removed_here;
+    let doubt = o.friends.iter().any(|f| super::chat::doubt_of(f).is_some()) || !o.trouble.is_empty() || o.removed_here || !o.unclear.is_empty();
     let n = o.friends.iter().filter(|f| f.online).count();
     let words = if n == 0 { tr("Niemand").to_string() } else { trf("{} von {}", &[&n, &o.friends.len()]) };
     (words, if doubt { Some(false) } else { (n > 0).then_some(true) })
@@ -234,7 +234,8 @@ fn me<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
     for d in &o.me.devices {
         let line = if d.this { tr("Dieses Gerät") } else if d.online { tr("Online") } else { tr("Nicht verbunden") };
         let out: Element<'a, Message> = if d.this { Space::new().into() } else { rows::action_danger(tr("Entfernen"), Some(fm(F::Sure(Some(Sure::Device(d.id.clone())))))) };
-        l.push(rows::item(None, &d.name, Some(line), None, out, false, None));
+        let line = if d.this || d.heard { line.to_string() } else { format!("{line} · {}", tr("Kennt deine Geräteliste noch nicht")) };
+        l.push(rows::item(None, &d.name, Some(&line), None, out, false, None));
     }
     v.push(rows::card(tr("Deine Geräte bei Freunden"), l));
     v.push(small(tr("Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte. Es kann weiter mitlesen, bis deine Freunde davon wissen.")).size(13.5).into());

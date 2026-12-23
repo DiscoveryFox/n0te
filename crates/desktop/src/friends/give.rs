@@ -229,37 +229,7 @@ pub fn pages_picked(app: &mut App, c: String, ids: Vec<String>) -> Task<Message>
     let n = ids.len() as u32;
     let name = if n == 1 { trf("{}, 1 Seite", &[&title]) } else { trf("{}, {} Seiten", &[&title, &n]) };
     let to = name.clone();
-    as_file(app, c, name, "sheets", n, move |l| pages_bundle(l, &nb, &ids, &to))
-}
-
-/// A bundle holding only the sheets `ids` of a notebook: made in a library of its own that goes
-/// again, so nothing else of the notebook travels.
-fn pages_bundle(l: &Library, nb: &str, ids: &[String], title: &str) -> n0te_core::Result<Vec<u8>> {
-    let tmp = out_dir().join(format!("make-{}", n0te_core::ids::new_id(9)));
-    let make = || -> n0te_core::Result<Vec<u8>> {
-        let specs = l.load_notebook(nb)?.sheet_specs();
-        let out = Library::open(&tmp)?;
-        let new = out.create_notebook(title)?;
-        let nid = new.id();
-        for (i, s) in ids.iter().enumerate() {
-            let Some(spec) = specs.get(s) else { continue };
-            let (_, sid) = new.add_sheet(None, i, spec)?;
-            let from = l.load_sheet(nb, s)?;
-            let to = out.load_sheet(&nid, &sid)?;
-            to.import(&from.snapshot()?)?;
-            out.save_sheet(&nid, &sid, &to)?;
-            for b in from.blobs().into_iter().chain(spec.pdf.as_ref().map(|p| p.0.clone())) {
-                if let Ok(data) = l.blob(&b) {
-                    out.put_blob(&data)?;
-                }
-            }
-        }
-        out.save_notebook(&new)?;
-        out.export_bundle(&nid)
-    };
-    let r = make();
-    let _ = std::fs::remove_dir_all(&tmp);
-    r
+    as_file(app, c, name, "sheets", n, move |l| l.export_pages(&nb, &ids, &to))
 }
 
 // --- what happens -----------------------------------------------------------------------------------
@@ -508,7 +478,7 @@ mod tests {
             ids.push(s);
         }
         l.save_notebook(&nb).unwrap();
-        let bytes = pages_bundle(&l, &nb.id(), &ids[1..2], "Analysis, 1 Seite").unwrap();
+        let bytes = l.export_pages(&nb.id(), &ids[1..2], "Analysis, 1 Seite").unwrap();
         let other = Library::open(root.join("other")).unwrap();
         let got = other.import_bundle(&bytes).unwrap();
         assert_ne!(got, nb.id(), "a notebook of its own, it never merges into the sender's");
