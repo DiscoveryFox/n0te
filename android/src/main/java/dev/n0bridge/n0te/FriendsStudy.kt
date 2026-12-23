@@ -81,7 +81,7 @@ fun StudyTimer(r: StudyRoom, act: (StudyDo) -> Unit) {
             if (pick) UnderMenu({ pick = false }) {
                 MenuSection("Minuten")
                 StudyRoom.MINUTES.forEach { m -> MenuRow(null, "$m Minuten", trailing = if (t.total == m * 60) ({ GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp) }) else null) { pick = false; act(StudyDo.Start(m * 60)) } }
-                if (t.total > 0) { MenuLine(); MenuRow(Glyph.RELOAD, "Zurücksetzen") { pick = false; act(StudyDo.Reset) } }
+                if (t.total > 0) { MenuLine(); MenuRow(Glyph.CLOSE, "Timer beenden") { pick = false; act(StudyDo.Reset) } }
             }
         }
         Spacer(Modifier.weight(1f))

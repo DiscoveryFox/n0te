@@ -321,4 +321,19 @@ class FriendsLogicTest {
         val s = FriendsStudy(FriendsTimer(true, (now + 1000).toULong(), 0u, 1500u, "Lea"), listOf(FriendsTask("1", "Lesen", "", "", true, "Lea")))
         assertEquals(StudyRoom(StudyRoom.Timer(true, now + 1000, 0, 1500, "Lea"), listOf(StudyRoom.Task("1", "Lesen", "", "", true, "Lea"))), FriendsLogic.room(g.copy(study = s)))
     }
+
+    @Test fun a_device_that_turned_up_meanwhile_is_asked_about() {
+        val here = testDevice("a", here = true); val c = testDevice("c")
+        fun o(vararg brings: String) = testOverview(devices = listOf(here, testDevice("b", brings = brings.toList()), c, testDevice("d")))
+        assertFalse(FriendsLogic.unasked(o(), "b", emptySet())); assertTrue(FriendsLogic.unasked(o("c"), "b", emptySet()))
+        assertFalse(FriendsLogic.unasked(o("c"), "b", setOf("c"))); assertTrue(FriendsLogic.unasked(o("c", "d"), "b", setOf("c")))
+        // Gone meanwhile: nothing to ask. Off already ("weg"): not in the list, and never handed over by itself.
+        assertFalse(FriendsLogic.unasked(o("c"), "z", emptySet())); assertFalse(FriendsLogic.unasked(o("weg"), "b", emptySet()))
+        assertEquals("Unbekanntes Gerät", FriendsLogic.deviceName(testDevice("x").copy(name = " ")))
+    }
+
+    @Test fun who_is_only_invited_is_not_counted() {
+        val g = testGroup("g", "Mathe", listOf(testMember("me", "Ich", me = true), testMember("pLea", "Lea", online = true), testMember("pMax", "Max", waiting = true)))
+        assertEquals("2 Personen, 1 online", FriendsLogic.people(g)); assertEquals("2 Personen", FriendsLogic.persons(g))
+    }
 }

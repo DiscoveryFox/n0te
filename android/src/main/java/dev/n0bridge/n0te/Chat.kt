@@ -130,7 +130,7 @@ private fun TalkHead(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cha
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (two) 14.dp else 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!two) RoundBtn(Glyph.BACK, "Zurück") { nav.back() }
         Row(Modifier.weight(1f).clip(Rows.shape(14f)).clickable(enabled = f != null || g != null, onClick = about).padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Face(title, f?.colour?.toInt() ?: FriendsLogic.GROUP_COLOUR, 40.dp, online = f?.online, count = g?.members?.size ?: 0, ground = Ui.Black)
+            Face(title, f?.colour?.toInt() ?: FriendsLogic.GROUP_COLOUR, 40.dp, online = f?.online, count = g?.let { FriendsLogic.joined(it) } ?: 0, ground = Ui.Black)
             Column(Modifier.padding(start = 12.dp)) {
                 Text(title, color = Ui.Chalk, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, fontFamily = Voice.titleFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val typing = FriendsLogic.typing(Friends.typists[chat].orEmpty(), g != null)
@@ -267,7 +267,10 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
                     }
                 }
             }
-            if (menu) UnderMenu({ menu = false }, fromStart = !m.mine) {
+            // Nobody there any more to answer or to take something back from: only copying is left.
+            val former = f == null && o.groups.none { it.chat == m.chat }
+            if (menu && former) { if (FriendsLogic.text(m).isEmpty() || m.deleted) menu = false else UnderMenu({ menu = false }, fromStart = !m.mine) { MenuRow(Glyph.COPY, Ui.word("copy", "Kopieren")) { menu = false; host.copyText(FriendsLogic.text(m)) } } }
+            else if (menu) UnderMenu({ menu = false }, fromStart = !m.mine) {
                 if (!m.deleted) {
                     MenuRow(Glyph.RETURN, "Antworten") { menu = false; talk.editing = null; talk.reply = m }
                     val text = FriendsLogic.text(m)
@@ -298,7 +301,8 @@ private fun ThingCard(lead: @Composable () -> Unit, title: String, sub: String, 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             lead()
             Column(Modifier.weight(1f, fill = false)) {
-                Text(title, color = Ui.Chalk, fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (placeParts(title).second.isNotEmpty()) PlaceLine(title, Ui.Chalk, 14.5f, FontWeight.Medium)
+                else Text(title, color = Ui.Chalk, fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (sub.isNotEmpty()) Text(sub, color = Ui.Muted, fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }

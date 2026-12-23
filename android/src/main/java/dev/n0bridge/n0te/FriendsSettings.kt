@@ -113,7 +113,7 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
         }
         SettingCard("Deine Geräte", rows = o.me.devices.map { d ->
             @Composable {
-                SettingRow(d.name, sub = listOfNotNull(if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, if (d.heard) null else "Kennt deine Geräteliste noch nicht").joinToString(" · ").ifEmpty { null }, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
+                SettingRow(FriendsLogic.deviceName(d), sub = listOfNotNull(if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, if (d.heard) null else "Kennt deine Geräteliste noch nicht").joinToString(" · ").ifEmpty { null }, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
                     if (!d.`this`) Btn("Entfernen", BtnKind.DANGER) { remove = d }
                 }
             }
@@ -126,16 +126,24 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
             })
         }
     }
-    fun off(d: uniffi.n0te_ffi.FriendsDevice, keep: List<String>) = Friends.call({ it.friendsRemoveDevice(d.id, keep) }) { removed = true; Friends.refresh() }
+    /** Takes [id] off. How things are now counts: whoever came with it and wasn't [asked] about is asked about first. */
+    fun off(id: String, keep: List<String>, asked: Set<String>) = Friends.call({ it.friends() }) { now ->
+        when {
+            now.me.devices.none { it.id == id } -> Friends.refresh()
+            FriendsLogic.unasked(now, id, asked) -> { Friends.refresh(); brought = now.me.devices.first { it.id == id } }
+            else -> Friends.call({ it.friendsRemoveDevice(id, keep) }) { removed = true; Friends.refresh() }
+        }
+    }
     remove?.let { d ->
         AskDialog("Gerät entfernen?", "Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte. Es kann weiter mitlesen, bis deine Freunde davon wissen.", { remove = null }) {
             Btn("Abbrechen", BtnKind.QUIET) { remove = null }
-            Btn("Entfernen", BtnKind.PRIMARY) { remove = null; if (FriendsLogic.brought(o, d).isEmpty()) off(d, emptyList()) else brought = d }
+            Btn("Entfernen", BtnKind.PRIMARY) { remove = null; off(d.id, emptyList(), emptySet()) }
         }
     }
     brought?.let { d ->
-        val w = remember(d.name) { Friends.words.doubt("brought", d.name) }
-        DevicesDialog(w.first, w.second, FriendsLogic.brought(o, d), "Entfernen", { brought = null }) { keep -> brought = null; off(d, keep) }
+        val w = remember(d.name) { Friends.words.doubt("brought", FriendsLogic.deviceName(d)) }
+        val asked = FriendsLogic.brought(o, d)
+        DevicesDialog(w.first, w.second, asked, "Entfernen", { brought = null }) { keep -> brought = null; off(d.id, keep, asked.map { it.id }.toSet()) }
     }
 }
 
@@ -158,7 +166,7 @@ fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.Fri
                                 if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 16.dp)
                             }
                             Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                Text(d.name, color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(FriendsLogic.deviceName(d), color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 val line = FriendsLogic.deviceLine(d, now)
                                 if (line.isNotEmpty()) Text(line, color = Ui.Muted, fontSize = 13.sp)
                             }

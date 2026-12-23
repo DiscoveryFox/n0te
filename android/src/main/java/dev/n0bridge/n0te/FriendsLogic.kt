@@ -125,7 +125,10 @@ object FriendsLogic {
         else -> (if (group) "${who[0].name} " else "") + if (who[0].label.isBlank()) "schreibt gerade …" else "schreibt gerade auf ${who[0].label}"
     }
 
-    fun people(g: FriendsGroup): String = "${count(g.members.size, "Person", "Personen")}, ${g.members.count { it.online && !it.me }} online"
+    /** Who is in it: someone only invited isn't yet. */
+    fun joined(g: FriendsGroup): Int = g.members.count { !it.waiting }
+    fun persons(g: FriendsGroup): String = count(joined(g), "Person", "Personen")
+    fun people(g: FriendsGroup): String = "${persons(g)}, ${g.members.count { it.online && !it.me }} online"
 
     /** "Freunde online" on the settings' start page, and whether its light is on. */
     fun lamp(o: FriendsOverview?): Pair<String, Boolean> {
@@ -170,6 +173,11 @@ object FriendsLogic {
     /** Own devices that came by way of [d]: the person says which of them they have before it goes. */
     fun brought(o: FriendsOverview, d: FriendsDevice): List<FriendsDevice> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }
 
+    fun deviceName(d: FriendsDevice) = d.name.ifBlank { "Unbekanntes Gerät" }
+
+    /** Whether [now] says of the device [id] that others came with it which the person wasn't [asked] about: then the question comes (again) before it goes. */
+    fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean = now.me.devices.firstOrNull { it.id == id }?.let { d -> brought(now, d).any { it.id !in asked } } == true
+
     /** The ids to hand over: the ticked ones still in question, and this device. */
     fun mine(asked: List<FriendsDevice>, ticked: Set<String>): List<String> = asked.filter { it.`this` || it.id in ticked }.map { it.id }
 
@@ -200,7 +208,7 @@ object FriendsLogic {
                 else -> w.line(last)
             }
             return Row(chat, title, text, rowTime(last?.at?.toLong() ?: 0L, now, tz), c?.unread?.toInt() ?: 0, c?.quiet ?: (f?.rules?.quiet == true),
-                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.members?.size ?: 0, doubt != null, who.isNotEmpty(), former)
+                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.let { joined(it) } ?: 0, doubt != null, who.isNotEmpty(), former)
         }
         val have = o.chats.mapTo(HashSet()) { it.chat }
         val rest = (o.friends.map { it.chat } + o.groups.map { it.chat }).filter { it !in have }.mapNotNull { row(it, null) }

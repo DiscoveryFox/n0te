@@ -135,7 +135,7 @@ fun Face(name: String, given: Int, size: Dp = 40.dp, online: Boolean? = null, co
     Box(Modifier.size(size)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(colour or 0xFF000000.toInt())), contentAlignment = Alignment.Center) {
             if (count > 0) GlyphIcon(Glyph.PEOPLE, Color(FriendsLogic.inkOn(colour)), size * 0.56f)
-            else Text(FriendsLogic.initial(name), color = Color(FriendsLogic.inkOn(colour)), fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold, fontFamily = Type.Sans, maxLines = 1)
+            else Text(FriendsLogic.initial(name), color = Color(FriendsLogic.inkOn(colour)), fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         if (online != null) {
             val d = (size * 0.3f).coerceAtLeast(9.dp)
@@ -144,6 +144,16 @@ fun Face(name: String, given: Int, size: Dp = 40.dp, online: Boolean? = null, co
         if (count > 0) Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).heightIn(min = 16.dp).widthIn(min = 16.dp).clip(CircleShape).background(ground).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
             Text("$count", color = Ui.Chalk, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
+    }
+}
+
+/** "Mathematische Met…, Seite 12": a long title is shortened, its page stays (as on the devices' tiles). */
+@Composable
+fun PlaceLine(line: String, color: Color, size: Float, weight: FontWeight = FontWeight.Normal) {
+    val (title, page) = remember(line) { placeParts(line) }
+    Row {
+        Text(title, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (page.isNotEmpty()) Text(page, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, softWrap = false)
     }
 }
 
@@ -369,7 +379,7 @@ fun TroubleCards(o: FriendsOverview) {
         NoticeCard(w.first, w.second, warn = true) { Btn("Geräte auswählen", BtnKind.PRIMARY) { which = true } }
     }
     if (which) DevicesDialog("Welche davon gehören dir?", "Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.",
-        o.unclear, "Diese sind meine", { which = false }) { mine -> which = false; Friends.call({ it.friendsSettleDevices(mine) }) { Friends.refresh() } }
+        o.unclear, "Diese sind meine", { which = false }) { mine -> which = false; Friends.call({ it.friendsSettleDevices(mine) }) { Friends.toast("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind."); Friends.refresh() } }
 }
 
 /** Title, requests, invitations and every conversation. [chosen]: the page open beside it (wide). */
@@ -413,7 +423,7 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
             }
             FriendsLogic.invitations(o).forEach { g ->
                 NoticeCard("${g.invited} lädt dich in „${g.name}“ ein", note = "Alle in der Gruppe sehen deinen Namen und deine Geräte.",
-                    lead = { Face(g.name, FriendsLogic.GROUP_COLOUR, 40.dp, count = maxOf(1, g.members.size)) }) {
+                    lead = { Face(g.name, FriendsLogic.GROUP_COLOUR, 40.dp, count = maxOf(1, FriendsLogic.joined(g))) }) {
                     Btn("Nein", BtnKind.QUIET) { Friends.call({ it.friendsGroupLeave(g.chat) }) { Friends.refresh() } }
                     Btn("Annehmen", BtnKind.PRIMARY) { Friends.call({ it.friendsGroupAccept(g.chat) }) { Friends.refresh(); nav.open(FriendsPage.Talk(g.chat)) } }
                 }
