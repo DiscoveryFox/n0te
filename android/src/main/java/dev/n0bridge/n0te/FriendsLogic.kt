@@ -168,8 +168,11 @@ object FriendsLogic {
     /** A conversation kept after its friend was removed. */
     fun former(c: FriendsChat) = c.former.isNotEmpty()
 
-    /** An own device as the person is asked about it: on the list, resting, in question or off already. */
-    data class Own(val id: String, val name: String, val here: Boolean = false, val added: Long = 0)
+    /** An own device as the person is asked about it: on the list, in question, or [off]: taken off already (one that rests was, too, by another own device). */
+    data class Own(val id: String, val name: String, val here: Boolean = false, val added: Long = 0, val off: Boolean = false) {
+        /** The same device in the same state: one removed meanwhile is another question. */
+        fun same(o: Own) = id == o.id && off == o.off
+    }
 
     fun own(d: FriendsDevice) = Own(d.id, deviceName(d.name), d.`this`, d.added.toLong())
     fun deviceName(name: String) = name.ifBlank { "Unbekanntes Gerät" }
@@ -183,13 +186,13 @@ object FriendsLogic {
      * What isn't named in the answer goes for good, so none may be missing in the question.
      */
     fun allOwn(o: FriendsOverview): List<Own> =
-        (o.me.devices.map { own(it) } + o.unclear.map { own(it) } + o.paused.map { Own(it.id, deviceName(it.name)) }).distinctBy { it.id }.sortedByDescending { it.here }
+        (o.me.devices.map { own(it) } + o.unclear.map { own(it) } + o.paused.map { Own(it.id, deviceName(it.name), off = true) }).distinctBy { it.id }.sortedByDescending { it.here }
 
     /** Own devices that came by way of [d]: the person says which of them they have before it goes. */
     fun brought(o: FriendsOverview, d: FriendsDevice): List<Own> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }.map { own(it) }
 
     /** Those of them that are off already, maybe the very one that was lost: asked about apart. */
-    fun broughtOff(o: FriendsOverview, d: FriendsDevice): List<Own> = d.bringsOff.filter { x -> x.id != d.id && o.me.devices.none { it.id == x.id } }.map { Own(it.id, deviceName(it.name), added = it.added.toLong()) }
+    fun broughtOff(o: FriendsOverview, d: FriendsDevice): List<Own> = d.bringsOff.filter { x -> x.id != d.id && o.me.devices.none { it.id == x.id } }.map { Own(it.id, deviceName(it.name), added = it.added.toLong(), off = true) }
 
     /**
      * A question about own devices, exactly as it is on the screen: [devices], and apart below them [off], removed already.
@@ -204,24 +207,35 @@ object FriendsLogic {
     }
 
     /**
-     * Against a double tap: a question that came back changed at the tap can't be confirmed for a second,
-     * or the second tap would answer a list nobody has read. The first time it is asked there is no wait.
+     * An open question: what is ticked, and when it may be confirmed. Against a double tap it rests for a second when
+     * it came at a tap of its own accord: back with a changed list, or [after] the plain "Entfernen?". Else the second
+     * tap would answer a list nobody has read. Opened on purpose, there is no wait.
      */
-    class Hold {
+    class Hold(private val after: Boolean = false) {
         private var shown: Question? = null
         private var until = 0L
-        fun show(q: Question, now: Long) { if (shown != null && shown != q) until = now + 1000; shown = q }
+        var ticked = emptySet<String>()
+            private set
+        /** A tick stays only while its device is still asked about in the same state. */
+        fun show(q: Question, now: Long) {
+            val was = shown
+            if (was == q) return
+            if (was != null || after) until = now + 1000
+            ticked = ticked.filter { id -> val a = was?.all?.firstOrNull { it.id == id }; a != null && q.all.any { it.same(a) } }.toSet()
+            shown = q
+        }
+        fun tick(id: String, on: Boolean) { ticked = if (on) ticked + id else ticked - id }
         fun left(now: Long) = (until - now).coerceAtLeast(0)
         /** The answer to [q], or nothing while it rests and when [q] isn't what is on the screen any more. */
-        fun answer(q: Question, ticked: Set<String>, now: Long): Pair<List<String>, List<String>>? = if (q != shown || left(now) > 0) null else q.mine(ticked) to q.others(ticked)
+        fun answer(q: Question, now: Long): Pair<List<String>, List<String>>? = if (q != shown || left(now) > 0) null else q.mine(ticked) to q.others(ticked)
     }
 
     /** The question before the lost [d] goes. */
     fun lost(o: FriendsOverview, d: FriendsDevice) = Question(brought(o, d), broughtOff(o, d))
 
-    /** Whether [now] says of the device [id] that others came with it which the person wasn't [asked] about: then the question comes (again) before it goes. */
-    fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean =
-        now.me.devices.firstOrNull { it.id == id }?.let { d -> (brought(now, d) + broughtOff(now, d)).any { it.id !in asked } } == true
+    /** Whether [now] says of the device [id] that others came with it which the person wasn't [asked] about, or not in the state they are in now: then the question comes (again) before it goes. */
+    fun unasked(now: FriendsOverview, id: String, asked: Question?): Boolean =
+        now.me.devices.firstOrNull { it.id == id }?.let { d -> lost(now, d).all.any { x -> asked == null || asked.all.none { it.same(x) } } } == true
 
     /** There may be friends, but this n0te can't read them: then "Noch niemand hier" would be untrue. */
     fun unread(o: FriendsOverview) = o.trouble.isNotEmpty() && empty(o)
@@ -230,11 +244,11 @@ object FriendsLogic {
     /** Friends can be started anew here: the key is gone, or they are a test version's. Never for a newer n0te's. */
     fun anew(trouble: String) = trouble == "key" || trouble == "old"
 
-    /** Whether an own device is in [now] that the question about [asked] didn't name. */
-    fun another(now: FriendsOverview, asked: List<Own>) = allOwn(now).any { d -> asked.none { it.id == d.id } }
+    /** Whether an own device is in [now] that the question about [asked] didn't name, or that was taken off or came back since. */
+    fun another(now: FriendsOverview, asked: List<Own>) = allOwn(now).any { d -> asked.none { it.same(d) } }
 
     /** The own device behind the paired [node], when others came in through it: taking it off asks about them. */
-    fun letIn(o: FriendsOverview?, node: String): FriendsDevice? = o?.me?.devices?.firstOrNull { it.node == node && !it.`this` && unasked(o, it.id, emptySet()) }
+    fun letIn(o: FriendsOverview?, node: String): FriendsDevice? = o?.me?.devices?.firstOrNull { it.node == node && !it.`this` && unasked(o, it.id, null) }
 
     /** Sync rests with a device of this name: another own one took it off. */
     fun rests(o: FriendsOverview?, name: String) = o?.paused?.any { it.name == name } == true

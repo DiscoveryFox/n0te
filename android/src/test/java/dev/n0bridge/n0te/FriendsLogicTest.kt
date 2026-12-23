@@ -301,6 +301,7 @@ class FriendsLogicTest {
     }
 
     private fun own(d: FriendsDevice) = FriendsLogic.own(d)
+    private fun asked(vararg ids: String) = FriendsLogic.Question(ids.map { FriendsLogic.Own(it, it) })
     @Test fun which_devices_are_mine() {
         val here = testDevice("a", here = true); val old = testDevice("b", brings = listOf("a", "b", "c", "weg")); val c = testDevice("c", added = now - 48 * H)
         val o = testOverview(devices = listOf(here, old, c))
@@ -324,8 +325,8 @@ class FriendsLogicTest {
         // Who was shown and not ticked is named as well; both together are all that was asked about.
         assertEquals(listOf("c"), FriendsLogic.Question(asked + off).others(setOf("x"))); assertEquals(emptyList<String>(), FriendsLogic.Question(listOf(FriendsLogic.Own("a", "A", here = true))).others(emptySet()))
         // It isn't let go unasked, not even when only such devices came with it.
-        assertTrue(FriendsLogic.unasked(o, "b", setOf("c"))); assertFalse(FriendsLogic.unasked(o, "b", setOf("c", "x")))
-        assertTrue(FriendsLogic.unasked(testOverview(devices = listOf(testDevice("b", off = listOf("x")))), "b", emptySet()))
+        assertTrue(FriendsLogic.unasked(o, "b", asked("c"))); assertFalse(FriendsLogic.unasked(o, "b", FriendsLogic.lost(o, lost)))
+        assertTrue(FriendsLogic.unasked(testOverview(devices = listOf(testDevice("b", off = listOf("x")))), "b", null))
     }
 
     @Test fun what_was_shown_is_what_is_handed_over() {
@@ -338,17 +339,48 @@ class FriendsLogicTest {
         o = testOverview(devices = listOf(testDevice("a", here = true), lost.copy(brings = listOf("c", "d")), testDevice("c"), testDevice("d")))
         assertEquals(listOf("c"), q.mine(setOf("c"))); assertEquals(listOf("x"), q.others(setOf("c")))
         for (t in listOf(emptySet(), setOf("x"), setOf("c", "x"), setOf("d"))) assertEquals(setOf("c", "x"), (q.mine(t) + q.others(t)).toSet())
-        assertTrue(FriendsLogic.unasked(o, "b", q.all.map { it.id }.toSet()))
+        assertTrue(FriendsLogic.unasked(o, "b", q))
     }
 
     @Test fun a_question_that_comes_back_changed_rests_a_second() {
         val a = FriendsLogic.Own("a", "A"); val b = FriendsLogic.Own("b", "B")
         val q = FriendsLogic.Question(listOf(a)); val more = FriendsLogic.Question(listOf(a, b)); val h = FriendsLogic.Hold()
-        // Asked for the first time: no wait. Shown again unchanged: none either.
-        h.show(q, 5000); h.show(q, 5010); assertEquals(listOf("a") to emptyList<String>(), h.answer(q, setOf("a"), 5010))
+        // Opened on purpose: no wait. Shown again unchanged: none either.
+        h.show(q, 5000); h.tick("a", true); h.show(q, 5010); assertEquals(listOf("a") to emptyList<String>(), h.answer(q, 5010))
         // Back with one more: the double tap's second half decides nothing, neither for the new list nor for the old one.
-        h.show(more, 5200); assertEquals(null, h.answer(more, setOf("a"), 5300)); assertEquals(null, h.answer(q, setOf("a"), 5300)); assertEquals(null, h.answer(more, setOf("a"), 6199))
-        assertEquals(null, h.answer(q, setOf("a"), 9000)); assertEquals(listOf("a") to listOf("b"), h.answer(more, setOf("a"), 6200))
+        h.show(more, 5200); assertEquals(null, h.answer(more, 5300)); assertEquals(null, h.answer(q, 5300)); assertEquals(null, h.answer(more, 6199))
+        assertEquals(null, h.answer(q, 9000)); assertEquals(listOf("a") to listOf("b"), h.answer(more, 6200))
+    }
+
+    @Test fun the_question_that_follows_the_plain_one_rests_too() {
+        // "Entfernen?" was tapped, and a device had turned up: its double tap would answer with nothing ticked, everything gone for good.
+        val lost = testDevice("b"); val now = testOverview(devices = listOf(lost.copy(brings = listOf("c")), testDevice("c")))
+        assertFalse(FriendsLogic.unasked(testOverview(devices = listOf(lost)), "b", null)); assertTrue(FriendsLogic.unasked(now, "b", null))
+        val q = FriendsLogic.lost(now, now.me.devices.first()); val h = FriendsLogic.Hold(after = true)
+        h.show(q, 5000); assertEquals(null, h.answer(q, 5000)); assertEquals(null, h.answer(q, 5999)); assertEquals(1L, h.left(5999))
+        assertEquals(emptyList<String>() to listOf("c"), h.answer(q, 6000))
+        // Drawn again unchanged it doesn't start over.
+        h.show(q, 6500); assertEquals(0L, h.left(6500))
+    }
+
+    @Test fun a_device_taken_off_meanwhile_is_another_question_and_loses_its_tick() {
+        val here = testDevice("a", here = true)
+        val before = testOverview(devices = listOf(here, testDevice("b", brings = listOf("c", "d")), testDevice("c"), testDevice("d")))
+        val after = testOverview(devices = listOf(here, testDevice("b", brings = listOf("c", "d"), off = listOf("c")), testDevice("d")))
+        val q = FriendsLogic.lost(before, before.me.devices[1]); val r = FriendsLogic.lost(after, after.me.devices[1])
+        // The same ids, but c is off now: asked again, and back the other way as well.
+        assertEquals(q.all.map { it.id }.toSet(), r.all.map { it.id }.toSet())
+        assertFalse(FriendsLogic.unasked(before, "b", q)); assertTrue(FriendsLogic.unasked(after, "b", q)); assertTrue(FriendsLogic.unasked(before, "b", r))
+        val h = FriendsLogic.Hold(); h.show(q, 0); h.tick("c", true); h.tick("d", true); h.show(r, 10)
+        assertEquals(setOf("d"), h.ticked); assertEquals(listOf("d") to listOf("c"), h.answer(r, 1010))
+        // Who isn't asked about for a while and comes back isn't ticked either.
+        h.show(FriendsLogic.Question(emptyList(), r.off), 2000); h.show(r, 3000); assertEquals(emptySet<String>(), h.ticked)
+        // "Welche davon gehören dir?": one that another own device took off meanwhile rests, and is asked about anew.
+        val all = FriendsLogic.allOwn(before)
+        val rests = testOverview(devices = listOf(here, testDevice("b"), testDevice("d")), paused = listOf(FriendsPausedDevice("c", "Gerät c", "Handy")))
+        assertFalse(FriendsLogic.another(before, all)); assertTrue(FriendsLogic.another(rests, all))
+        val k = FriendsLogic.Hold(); k.show(FriendsLogic.Question(all), 0); k.tick("c", true); k.tick("d", true); k.show(FriendsLogic.Question(FriendsLogic.allOwn(rests)), 10)
+        assertEquals(setOf("d"), k.ticked)
     }
 
     @Test fun the_question_names_every_own_device() {
@@ -391,10 +423,10 @@ val lets = testOverview(devices = listOf(testDevice("b", brings = listOf("c")), 
     @Test fun a_device_that_turned_up_meanwhile_is_asked_about() {
         val here = testDevice("a", here = true); val c = testDevice("c")
         fun o(vararg brings: String) = testOverview(devices = listOf(here, testDevice("b", brings = brings.toList()), c, testDevice("d")))
-        assertFalse(FriendsLogic.unasked(o(), "b", emptySet())); assertTrue(FriendsLogic.unasked(o("c"), "b", emptySet()))
-        assertFalse(FriendsLogic.unasked(o("c"), "b", setOf("c"))); assertTrue(FriendsLogic.unasked(o("c", "d"), "b", setOf("c")))
+        assertFalse(FriendsLogic.unasked(o(), "b", null)); assertTrue(FriendsLogic.unasked(o("c"), "b", null))
+        assertFalse(FriendsLogic.unasked(o("c"), "b", asked("c"))); assertTrue(FriendsLogic.unasked(o("c", "d"), "b", asked("c")))
         // Gone meanwhile: nothing to ask. Off already ("weg"): not in the list, and never handed over by itself.
-        assertFalse(FriendsLogic.unasked(o("c"), "z", emptySet())); assertFalse(FriendsLogic.unasked(o("weg"), "b", emptySet()))
+        assertFalse(FriendsLogic.unasked(o("c"), "z", null)); assertFalse(FriendsLogic.unasked(o("weg"), "b", null))
         assertEquals("Unbekanntes Gerät", FriendsLogic.deviceName(" "))
     }
 

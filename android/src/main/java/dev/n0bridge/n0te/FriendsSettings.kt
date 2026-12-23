@@ -139,11 +139,13 @@ fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
 @Composable
 fun LostDevice(o: FriendsOverview, d: uniffi.n0te_ffi.FriendsDevice, close: () -> Unit, done: () -> Unit) {
     /** As it was when it came: what is shown is what is handed over. */
-    var ask by remember { mutableStateOf(if (FriendsLogic.unasked(o, d.id, emptySet())) FriendsLogic.lost(o, d) else null) }
-    fun off(keep: List<String>, gone: List<String>) = Friends.call({ it.friends() }, failed = { close(); Friends.toast(it) }) { now ->
+    var ask by remember { mutableStateOf(if (FriendsLogic.unasked(o, d.id, null)) FriendsLogic.lost(o, d) else null) }
+    /** The plain question came first: another one that follows it comes at a tap. */
+    val plain = remember { ask == null }
+    fun off(asked: FriendsLogic.Question?, keep: List<String>, gone: List<String>) = Friends.call({ it.friends() }, failed = { close(); Friends.toast(it) }) { now ->
         when {
             now.me.devices.none { it.id == d.id } -> { close(); Friends.refresh() }
-            FriendsLogic.unasked(now, d.id, (keep + gone).toSet()) -> { if (ask != null) Friends.toast(ONE_MORE); ask = FriendsLogic.lost(now, now.me.devices.first { it.id == d.id }) }
+            FriendsLogic.unasked(now, d.id, asked) -> { if (asked != null) Friends.toast(ONE_MORE); ask = FriendsLogic.lost(now, now.me.devices.first { it.id == d.id }) }
             else -> Friends.call({ it.friendsRemoveDevice(d.id, keep, gone) }, failed = { close(); Friends.toast(it) }) { close(); done(); Friends.refresh(); SyncHub.refreshDevices() }
         }
     }
@@ -153,27 +155,28 @@ fun LostDevice(o: FriendsOverview, d: uniffi.n0te_ffi.FriendsDevice, close: () -
         val w = remember(name) { Friends.words.doubt("remove", name) }
         AskDialog(w.first, w.second, close) {
             Btn("Abbrechen", BtnKind.QUIET, onClick = close)
-            Btn("Entfernen", BtnKind.PRIMARY) { off(emptyList(), emptyList()) }
+            Btn("Entfernen", BtnKind.PRIMARY) { off(null, emptyList(), emptyList()) }
         }
     } else {
         val g = remember { Friends.words.doubt("brought_off", "") }
         // Only such as are off already: "Welche hast du noch?" would ask about nothing.
         val w = if (q.devices.isEmpty()) g else remember(name) { Friends.words.doubt("brought", name) }
-        DevicesDialog(w.first, w.second, q, "Entfernen", close, g, if (q.devices.isEmpty()) "Was du nicht auswählst, bleibt für immer entfernt." else "") { keep, others -> off(keep, others) }
+        DevicesDialog(w.first, w.second, q, "Entfernen", close, g, if (q.devices.isEmpty()) "Was du nicht auswählst, bleibt für immer entfernt." else "", after = plain) { keep, others -> off(q, keep, others) }
     }
 }
 
-/** A device came to it while the question about them was open: nothing is decided, it is asked again. */
+/** A device came to it or was taken off while the question about them was open: nothing is decided, it is asked again. */
 const val ONE_MORE = "Ein Gerät ist dazugekommen. Schau noch einmal nach."
 
 /** Asks which devices of [q] the person has: nothing is ticked beforehand, this device always counts. Such as were removed already stand apart below the others. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DevicesDialog(title: String, text: String, q: FriendsLogic.Question, yes: String, close: () -> Unit, offWords: Pair<String, String> = "" to "", note: String = "", done: (mine: List<String>, others: List<String>) -> Unit) {
-    var ticked by remember { mutableStateOf(emptySet<String>()) }
+fun DevicesDialog(title: String, text: String, q: FriendsLogic.Question, yes: String, close: () -> Unit, offWords: Pair<String, String> = "" to "", note: String = "", after: Boolean = false, done: (mine: List<String>, others: List<String>) -> Unit) {
     val clock = { android.os.SystemClock.uptimeMillis() }
-    val hold = remember { FriendsLogic.Hold() }
+    val hold = remember { FriendsLogic.Hold(after) }
     var rests by remember(q) { hold.show(q, clock()); mutableStateOf(hold.left(clock()) > 0) }
+    var ticked by remember(q) { mutableStateOf(hold.ticked) }
+    fun tick(id: String, on: Boolean) { hold.tick(id, on); ticked = hold.ticked }
     LaunchedEffect(q) { kotlinx.coroutines.delay(hold.left(clock())); rests = false }
     val now = rememberNow()
     androidx.compose.ui.window.Dialog(onDismissRequest = close) {
@@ -182,20 +185,20 @@ fun DevicesDialog(title: String, text: String, q: FriendsLogic.Question, yes: St
                 Heading(title, 21.sp)
                 Plain(text, size = 14.5f, muted = true)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    q.devices.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { ticked = if (it) ticked + d.id else ticked - d.id } }
+                    q.devices.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { tick(d.id, it) } }
                     if (q.off.isNotEmpty()) {
                         if (q.devices.isNotEmpty()) {
                             Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(1.dp).background(Ui.Border))
                             Text(offWords.first, color = Ui.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 14.dp))
                             Plain(offWords.second, Modifier.padding(top = 2.dp, bottom = 4.dp), 13.5f, muted = true)
                         }
-                        q.off.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { ticked = if (it) ticked + d.id else ticked - d.id } }
+                        q.off.forEach { d -> DeviceTick(d, q.on(d, ticked), now) { tick(d.id, it) } }
                     }
                 }
                 if (note.isNotEmpty()) Plain(note, size = 14.5f)
                 FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Abbrechen", BtnKind.QUIET, onClick = close)
-                    Btn(yes, BtnKind.PRIMARY, enabled = !rests) { hold.answer(q, ticked, clock())?.let { done(it.first, it.second) } }
+                    Btn(yes, BtnKind.PRIMARY, enabled = !rests) { hold.answer(q, clock())?.let { done(it.first, it.second) } }
                 }
             }
         }
