@@ -196,9 +196,9 @@ pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
         return Some(notice(&w, vec![btn(tr("Geräte auswählen"), Kind::Primary, Some(F::OwnAsk))], true));
     };
     let mut c = column![strong(tr("Welche davon gehören dir?"), 15.0)].spacing(6);
-    for (i, name, at, this) in f.in_question() {
-        let line = if this { tr("Dieses Gerät").to_string() } else { added(at) };
-        c = c.push(own_row(&i, &name, line, this || mine.contains(&i), (!this).then(|| F::OwnTick(i.clone()))));
+    for (i, name, at, this) in &f.own_shown {
+        let line = if *this { tr("Dieses Gerät").to_string() } else { added(*at) };
+        c = c.push(own_row(i, name, line, *this || mine.contains(i), (!this).then(|| F::OwnTick(i.clone()))));
     }
     c = c.push(text(tr("Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.")).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
     c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))).id(id("own-settle")).into()]));
@@ -716,20 +716,19 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     // A lost device may have put others on the list: which of those are really there?
     let mut brought = column![].spacing(6);
     if let Sure::Device(d) = s
-        && let Some(o) = f.o.as_ref().filter(|_| !f.brought.0.is_empty())
+        && !f.brought.0.is_empty()
     {
-        let lost = o.me.devices.iter().find(|x| &x.id == d);
-        let row = |i: &str, name: &str, at: u64| own_row(i, name, added(at), f.brought.1.contains(i), Some(F::Keep(i.into())));
-        let on: Vec<_> = o.me.devices.iter().filter(|x| f.brought.0.contains(&(x.id.clone(), false))).collect();
+        let lost = f.o.iter().flat_map(|o| &o.me.devices).find(|x| &x.id == d);
+        let row = |(i, name, at, _): &super::Asked| own_row(i, name, added(*at), f.brought.1.contains(i), Some(F::Keep(i.clone())));
+        let (off, on): (Vec<_>, Vec<_>) = f.brought.0.iter().partition(|x| x.3);
         if !on.is_empty() && let Some(w) = words::doubt("brought", lost.map(|x| x.name.as_str()).unwrap_or_default(), "", en()) {
             brought = brought.push(strong(w.title, 15.0)).push(text(w.text).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
-            brought = brought.extend(on.into_iter().map(|x| row(&x.id, &x.name, x.added)));
+            brought = brought.extend(on.into_iter().map(row));
         }
         // Those that are off already, apart: one of them may be the one that was lost.
-        let off: Vec<_> = lost.iter().flat_map(|x| &x.brings_off).filter(|x| f.brought.0.contains(&(x.id.clone(), true))).collect();
         if !off.is_empty() && let Some(w) = words::doubt("brought_off", "", "", en()) {
             brought = brought.push(strong(w.title, 15.0)).push(text(w.text).size(look::sz(13.5)).font(rows::body_font()).color(look::warn()));
-            brought = brought.extend(off.into_iter().map(|x| row(&x.id, &x.name, x.added)));
+            brought = brought.extend(off.into_iter().map(row));
         }
         brought = brought.push(Space::new().height(2));
     }

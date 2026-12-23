@@ -195,12 +195,16 @@ pub struct Friends {
     pub new_task: Option<String>,
     /// The own devices disagree: which are ticked as the person's (None: not asked yet).
     pub own_doubt: Option<HashSet<String>>,
-    /// The devices that question showed.
-    pub own_shown: Vec<String>,
+    /// The devices that question shows: as they were when it came, until it is answered.
+    pub own_shown: Vec<Asked>,
     /// A lost device is taken off: what the question about the devices that came by way of it
-    /// showed (id, off already), and which of them are ticked.
-    pub brought: (Vec<(String, bool)>, HashSet<String>),
+    /// shows (as they were when it came), and which of them are ticked.
+    pub brought: (Vec<Asked>, HashSet<String>),
 }
+/// An own device in a question: id, name, since when, and whether it is this one ("Welche davon
+/// gehören dir?") or off the list already (a lost device). What is drawn is what the engine is
+/// told of, never a newer state.
+pub type Asked = (String, String, u64, bool);
 
 impl Friends {
     pub fn ready(&self) -> bool {
@@ -233,9 +237,9 @@ impl Friends {
     }
     /// The own devices to ask "Welche davon gehören dir?" about: (id, name, added, this one). All
     /// of them, as whoever isn't ticked goes for good. Empty: they agree.
-    pub fn in_question(&self) -> Vec<(String, String, u64, bool)> {
+    pub fn in_question(&self) -> Vec<Asked> {
         let Some(o) = self.o.as_ref().filter(|o| !o.unclear.is_empty() || !o.paused.is_empty()) else { return Vec::new() };
-        let mut out: Vec<(String, String, u64, bool)> = Vec::new();
+        let mut out: Vec<Asked> = Vec::new();
         let known = o.unclear.iter().chain(&o.me.devices).map(|d| (d.id.clone(), d.name.clone(), d.added, d.this));
         for d in known.chain(o.paused.iter().map(|d| (d.id.clone(), d.name.clone(), 0, false))) {
             if !out.iter().any(|x| x.0 == d.0) {
@@ -248,12 +252,15 @@ impl Friends {
     pub fn rests(&self, name: &str) -> bool {
         self.o.as_ref().is_some_and(|o| o.paused.iter().any(|d| d.name == name))
     }
-    /// The own devices (id) that came by way of `device`, and whether they are off the list
-    /// already: such a one may be the very one that was lost.
-    pub fn brings(&self, device: &str) -> Vec<(String, bool)> {
+    /// The own devices that came by way of `device`; the last word says whether one is off the
+    /// list already: it may be the very one that was lost. (One without a name isn't shown, so
+    /// the engine isn't told that it was seen, and asks.)
+    pub fn brings(&self, device: &str) -> Vec<Asked> {
         let Some(o) = &self.o else { return Vec::new() };
-        let on = |i: &str| o.me.devices.iter().any(|d| d.id == i);
-        o.me.devices.iter().find(|d| d.id == device).map(|d| d.brings.iter().map(|b| (b.clone(), !on(b))).collect()).unwrap_or_default()
+        let Some(d) = o.me.devices.iter().find(|d| d.id == device) else { return Vec::new() };
+        let on = o.me.devices.iter().filter(|x| d.brings.contains(&x.id)).map(|x| (x.id.clone(), x.name.clone(), x.added, false));
+        let off = d.brings_off.iter().filter(|x| !o.me.devices.iter().any(|y| y.id == x.id)).map(|x| (x.id.clone(), x.name.clone(), x.added, true));
+        on.chain(off).collect()
     }
     pub fn unread(&self) -> u32 {
         self.o.as_ref().map_or(0, |o| o.unread + (o.requests.iter().filter(|r| !r.asked && !r.confirmed).count() + o.groups.iter().filter(|g| !g.invited.is_empty()).count()) as u32)
@@ -610,14 +617,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 f.view = View::List;
             }
             f.back.retain(|v| !gone(v));
-            // (Ticks only for what is still asked about.)
             f.o = Some(*o);
             let asked = f.in_question();
             if asked.is_empty() {
                 f.own_doubt = None;
-            }
-            if let Some(mine) = &mut f.own_doubt {
-                mine.retain(|d| asked.iter().any(|x| &x.0 == d));
             }
             let mut then = vec![read_waiting(app)];
             let f = &mut app.friends;
@@ -736,7 +739,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::TwinLater => app.friends.twin_later = true,
         // (One of the own devices took this one off: which of them are really the person's?)
         Msg::NotMe | Msg::OwnAsk => {
-            app.friends.own_shown = app.friends.in_question().into_iter().map(|d| d.0).collect();
+            app.friends.own_shown = app.friends.in_question();
             app.friends.own_doubt = Some(HashSet::new());
         }
         // Another own device took this one off. No: which are theirs? (Without a profile here
@@ -870,14 +873,18 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::OwnSettle => {
             let Some(mine) = &app.friends.own_doubt else { return Task::none() };
             // (This device always is the person's; the engine knows that too.)
-            let asked = app.friends.in_question();
-            let all = asked.iter().map(|d| d.0.clone()).collect::<Vec<_>>();
-            let (mine, others): (Vec<_>, Vec<_>) = asked.into_iter().partition(|d| d.3 || mine.contains(&d.0));
-            let ids = |l: Vec<(String, String, u64, bool)>| l.into_iter().map(|d| d.0).collect::<Vec<_>>();
+            let shown = &app.friends.own_shown;
+            let (mine, others): (Vec<&Asked>, Vec<&Asked>) = shown.iter().partition(|d| d.3 || mine.contains(&d.0));
+            let ids = |l: Vec<&Asked>| l.into_iter().map(|d| d.0.clone()).collect::<Vec<_>>();
             let (mine, others) = (ids(mine), ids(others));
+            let now = app.friends.in_question();
             // One that wasn't there when the question came would go unseen.
-            if all.iter().any(|d| !app.friends.own_shown.contains(d)) {
-                app.friends.own_shown = all;
+            if now.iter().any(|d| !app.friends.own_shown.iter().any(|x| x.0 == d.0)) {
+                // (Who is gone from it and comes back isn't ticked beforehand either.)
+                if let Some(mine) = &mut app.friends.own_doubt {
+                    mine.retain(|m| now.iter().any(|d| &d.0 == m));
+                }
+                app.friends.own_shown = now;
                 app.say(tr("Ein Gerät ist dazugekommen. Schau noch einmal nach."));
                 return Task::none();
             }
@@ -910,17 +917,14 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
             // asked again, or it would go (or come back) without a word.
             let brings = app.friends.brings(&d);
             let (shown, kept) = &mut app.friends.brought;
-            let new: Vec<String> = brings.iter().filter(|b| !shown.contains(b)).map(|b| b.0.clone()).collect();
+            let new: Vec<String> = brings.iter().filter(|b| !shown.iter().any(|x| (&x.0, x.3) == (&b.0, b.3))).map(|b| b.0.clone()).collect();
             if !new.is_empty() {
                 kept.retain(|k| !new.contains(k));
                 *shown = brings;
                 app.friends.sure = Some(Sure::Device(d));
                 return Task::none();
             }
-            let (keep, mut gone): (Vec<String>, Vec<String>) = brings.into_iter().map(|b| b.0).partition(|b| app.friends.brought.1.contains(b));
-            // (Only those with a row in the question were seen.)
-            let me = app.friends.o.as_ref().map(|o| &o.me.devices);
-            gone.retain(|g| me.is_some_and(|l| l.iter().any(|x| &x.id == g || (x.id == d && x.brings_off.iter().any(|b| &b.id == g)))));
+            let (keep, gone): (Vec<String>, Vec<String>) = shown.iter().map(|b| b.0.clone()).partition(|b| kept.contains(b));
             call(app, move || api::remove_device(&d, &keep, &gone), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
         }
         Sure::Anew => {

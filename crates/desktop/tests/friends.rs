@@ -510,11 +510,18 @@ fn own_devices_that_disagree_are_asked_about_with_nothing_ticked() {
     click(&mut h, "Geräte auswählen");
     assert_shows(&mut h, &["Welche davon gehören dir?", "Dieses Gerät", "Altes Tablet"]);
     assert!(h.app.friends.own_doubt.as_ref().unwrap().is_empty(), "nothing is ticked");
+    assert_shows(&mut h, &["Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir."]);
     shot(&mut h, "own-doubt");
     h.message(fm(F::OwnTick("d2".into())));
-    // What isn't in question any more isn't ticked either.
+    // One that was never shown isn't told either.
     h.message(fm(F::OwnTick("gone".into())));
+    // The lists change before the tap: what was on the screen counts, and stays there.
+    with(|w| {
+        w.o.me.devices.retain(|d| d.id != "d3");
+        w.o.unclear.retain(|d| d.id != "d3");
+    });
     reload(&mut h);
+    assert_shows(&mut h, &["Altes Tablet"]);
     tap(&mut h, "own-settle");
     assert_eq!(heard("settle-devices"), ["settle-devices", "d1", "d2", "--", "d3"], "who was seen and not ticked is named");
     reload(&mut h);
@@ -538,6 +545,9 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
     assert_shows(&mut h, &["Tablet entfernen?", "Welche hast du noch?", "Altes Tablet"]);
     assert!(h.app.friends.brought.1.is_empty(), "nothing is ticked");
+    let w = n0te_core::friends::doubt("brought", "Tablet", "", false).unwrap();
+    assert!(w.text.contains("Was du nicht auswählst, wird für immer entfernt."), "{}", w.text);
+    assert_shows(&mut h, &[&w.text]);
     shot(&mut h, "brought");
     // Another one turns up meanwhile: asked again.
     with(|w| {
@@ -548,6 +558,10 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     h.message(fm(F::Keep("d3".into())));
     tap(&mut h, "yes");
     assert_eq!(times("remove-device"), 0);
+    assert_shows(&mut h, &["Windows-PC"]);
+    // Taken off elsewhere before the tap: still told as it was shown.
+    with(|w| w.o.me.devices[1].brings.retain(|b| b != "d4"));
+    reload(&mut h);
     assert_shows(&mut h, &["Windows-PC"]);
     tap(&mut h, "yes");
     assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3", "--", "d4"]);
@@ -651,9 +665,17 @@ fn sync_rests_until_it_is_said_whether_a_removed_device_was_right() {
     tap(&mut h, "own-d7");
     // One that turned up since the question came isn't decided about unseen.
     with(|w| w.o.paused.push(PausedDevice { id: "d6".into(), name: "Windows-PC".into(), by: String::new() }));
+    // One that was ticked, goes and comes back isn't ticked beforehand.
+    tap(&mut h, "own-d3");
+    let old = with(|w| w.o.me.devices.pop().unwrap());
     reload(&mut h);
     tap(&mut h, "own-settle");
     assert_eq!(times("settle-devices"), 0);
+    with(|w| w.o.me.devices.push(old));
+    reload(&mut h);
+    tap(&mut h, "own-settle");
+    assert_eq!(times("settle-devices"), 0);
+    assert_eq!(h.app.friends.own_doubt.as_ref().unwrap().iter().collect::<Vec<_>>(), ["d7"]);
     tap(&mut h, "own-settle");
     let said = heard("settle-devices");
     let cut = said.iter().position(|x| x == "--").unwrap();
