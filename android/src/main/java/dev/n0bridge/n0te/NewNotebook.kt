@@ -56,6 +56,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -523,7 +528,14 @@ private fun FolderColumns(s: NewNotebookState, folders: List<LibraryOrg.Node>, u
                                         if (typing.isEmpty()) Text("Name des Ordners", color = quiet, fontSize = 14.sp, maxLines = 1)
                                         BasicTextField(typing, { s.newFolder = it }, singleLine = true, textStyle = TextStyle(color = words, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
                                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { make() }), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { make() }),
+                                            // Enter on real keys makes it when let go: made on the way down, the field was gone and
+                                            // the key's release pressed what had the focus then, the ✕ (the whole dialog closed).
+                                            modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->
+                                                if (e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                                                if (e.type == KeyEventType.KeyUp) make()
+                                                true
+                                            })
                                     }
                                     Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Abbrechen") { s.newFolder = null }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, quiet, 14.dp) }
                                     Box(Modifier.size(34.dp).clip(CircleShape).clickable(enabled = typing.isNotBlank(), onClickLabel = "Anlegen") { make() }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CHECK, if (typing.isNotBlank()) Ui.Red else quiet, 17.dp) }
