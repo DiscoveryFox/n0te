@@ -76,9 +76,17 @@ pub fn paper_id(id: &str) -> iced::widget::Id {
 pub fn format_id(id: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-new-format-{id}"))
 }
-/// A folder chip ("" = none, "+" = new).
+/// A folder in the columns or among the hits ("" = none).
 pub fn folder_id(path: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-new-folder-{path}"))
+}
+/// "Neuer Ordner" in the column of folder `at` ("" = the top level).
+pub fn folder_new_id(at: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-new-folder-in-{at}"))
+}
+/// A folder under "Zuletzt".
+pub fn folder_lately_id(path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-new-folder-lately-{path}"))
 }
 /// A cover colour or kind.
 pub fn colour_id(c: &str) -> iced::widget::Id {
@@ -186,8 +194,9 @@ fn desk_colours() -> (Option<(Color, Color)>, Color, Color) {
 /// A: the notebook on the desk, the tabs, the choices of the tab chosen.
 fn desk_view(app: &App, w: f32, h: f32) -> Element<'_, Message> {
     let s = &app.shelf;
-    let strip_h = 236.0f32.min(h * 0.36);
     let tabs_h = 58.0;
+    // (The folders' columns need their height in a low window too.)
+    let strip_h = if s.new_tab == Tab::Folder { 236.0f32.min(h - tabs_h - 201.0) } else { 236.0f32.min(h * 0.36) };
     let desk_h = (h - strip_h - tabs_h - 1.0).max(200.0);
     let (wood, ink, quiet) = desk_colours();
     // The notebook: as tall as the desk allows (328 at full size), its paper peeking out behind.
@@ -232,7 +241,7 @@ fn desk_view(app: &App, w: f32, h: f32) -> Element<'_, Message> {
         layer = layer.push(pin(facts).x(w - 250.0).y(by + 214.0 * k));
     }
     let tabs = tab_row(app, w);
-    let strip = container(strip(app)).width(w).height(strip_h).center_y(strip_h).padding([0.0, if w < 640.0 { 16.0 } else { 34.0 }]);
+    let strip = container(strip(app, strip_h)).width(w).height(strip_h).center_y(strip_h).padding([0.0, if w < 640.0 { 16.0 } else { 34.0 }]);
     column![layer, tabs, container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), strip].into()
 }
 
@@ -279,7 +288,7 @@ fn tab_row(app: &App, w: f32) -> Element<'_, Message> {
 }
 
 /// The choices of the tab chosen, as pictures.
-fn strip(app: &App) -> Element<'_, Message> {
+fn strip(app: &App, height: f32) -> Element<'_, Message> {
     fn sideways(content: Element<'_, Message>) -> Element<'_, Message> {
         scrollable(container(content).padding(Padding { bottom: 8.0, ..Padding::ZERO })).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(library::scroll_quiet).width(Length::Fill).into()
     }
@@ -287,7 +296,7 @@ fn strip(app: &App) -> Element<'_, Message> {
         Tab::Paper => column![sideways(paper_strip(app)), exact_paper(app)].spacing(10).into(),
         Tab::Cover => sideways(cover_strip(app)),
         Tab::Format => column![sideways(format_strip(app)), exact_size(app)].spacing(10).into(),
-        Tab::Folder => folder_strip(app, true),
+        Tab::Folder => folder_strip(app, true, height - 24.0),
         Tab::Extras => extras_strip(app),
     }
 }
@@ -420,36 +429,165 @@ fn exact_size(app: &App) -> Element<'_, Message> {
     r.into()
 }
 
-/// The folders as chips: none, every folder (its path where a name comes twice), "+ Neu" (a
-/// folder inside the one chosen); `big`: the desk's strip, else the inside cover's.
-fn folder_strip(app: &App, big: bool) -> Element<'_, Message> {
-    let s = &app.shelf;
-    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
-    let twice = |n: &str| rows.iter().filter(|r| r.name == n).count() > 1;
-    let chip = |label: String, on: bool, msg: Message, id: iced::widget::Id| -> Element<'_, Message> {
-        let b = if big {
-            ui::small_choice_content(text(label).size(14).wrapping(text::Wrapping::None), on).padding([9, 14]).on_press(msg)
+/// The columns of the folder chooser: the top level, then every folder of the chosen one's path
+/// (its last column holds what lies in the chosen folder).
+pub fn folder_levels(chosen: &str) -> Vec<String> {
+    let mut levels = vec![String::new()];
+    let mut at = String::new();
+    for part in chosen.split('/').filter(|p| !p.is_empty()) {
+        at = shelf::join(&at, part);
+        levels.push(at.clone());
+    }
+    levels
+}
+
+/// The colours of the folder chooser: the desk's strip, or ink on the inside cover's paper.
+#[derive(Clone, Copy)]
+struct Ink {
+    text: Color,
+    quiet: Color,
+    /// The chosen folder: its ground, words and icon.
+    on: (Color, Color, Color),
+}
+
+impl Ink {
+    fn of(big: bool) -> Ink {
+        if big {
+            Ink { text: theme::p().text, quiet: theme::p().muted, on: (theme::alpha(theme::p().accent, 0.2), theme::p().text, theme::p().accent) }
         } else {
-            inside_chip(label, on).on_press(msg)
+            Ink { text: theme::INK, quiet: theme::PAPER_MUTED, on: (theme::INK, label_paper(), label_paper()) }
+        }
+    }
+}
+
+/// How the folder of a row stands to the chosen one.
+#[derive(Clone, Copy, PartialEq)]
+enum Stand {
+    Chosen,
+    /// The chosen one lies in it.
+    Above,
+    Apart,
+}
+
+/// A row of a column or of the hits: icon, name, where it lies (hits), "›" when more is in it.
+fn folder_line<'a>(ink: Ink, g: Glyph, name: String, within: String, stand: Stand, more: bool, msg: Message) -> button::Button<'a, Message> {
+    let on = stand == Stand::Chosen;
+    let mut words = row![text(name).size(14).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(if on { ink.on.1 } else if g == Glyph::NewFolder { ink.quiet } else { ink.text }).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
+    if !within.is_empty() {
+        words = words.push(text(within).size(12).color(if on { ink.on.1 } else { ink.quiet }).wrapping(text::Wrapping::None));
+    }
+    let mut r = row![ui::glyph(g, if on { ink.on.2 } else { ink.quiet }, 17.0), container(words).width(Length::Fill).clip(true)].spacing(9).align_y(Alignment::Center);
+    if more {
+        r = r.push(ui::glyph(Glyph::Forward, if on { ink.on.1 } else { ink.quiet }, 14.0));
+    }
+    button(r).padding([6, 9]).width(Length::Fill).on_press(msg).style(move |_, st| {
+        let hovered = matches!(st, button::Status::Hovered | button::Status::Pressed);
+        let bg = match stand {
+            Stand::Chosen => Some(ink.on.0),
+            Stand::Above => Some(theme::alpha(ink.text, 0.1)),
+            Stand::Apart => hovered.then(|| theme::alpha(ink.text, 0.05)),
         };
-        container(b).id(id).into()
-    };
-    let mut chips: Vec<Element<'_, Message>> = vec![chip(tr("Ohne").to_string(), s.new_in.is_empty(), sm(Msg::NewIn(String::new())), folder_id(""))];
-    for r in &rows {
-        let label = if twice(&r.name) { r.path.replace('/', " › ") } else { r.name.clone() };
-        chips.push(chip(fit(&label, 26), s.new_in == r.path, sm(Msg::NewIn(r.path.clone())), folder_id(&r.path)));
+        button::Style { background: bg.map(Bg::Color), border: Border { radius: theme::s().button.min(9.0).into(), ..Default::default() }, ..Default::default() }
+    })
+}
+
+/// The folders in columns, one per level, from left to right: what is chosen, the way to it and
+/// what lies in it stay in sight, and every column makes a new folder of its own. `big`: the
+/// desk's strip, with a search and the folders used lately above; else the inside cover's.
+/// (Chips of every folder side by side didn't show which lies in which.)
+fn folder_strip(app: &App, big: bool, height: f32) -> Element<'_, Message> {
+    let s = &app.shelf;
+    let ink = Ink::of(big);
+    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
+    let query = if big { s.new_in_query.trim() } else { "" };
+    let room = if big { (height - FOLDER_HEAD - 8.0).max(74.0) } else { height };
+    fn framed<'a>(inside: Element<'a, Message>, ink: Ink, room: f32) -> Element<'a, Message> {
+        container(inside).width(Length::Fill).height(room).clip(true).padding(1).style(move |_| container::Style {
+            border: Border { color: theme::alpha(ink.text, 0.16), width: 1.0, radius: theme::s().card.min(14.0).into() },
+            ..Default::default()
+        }).into()
     }
-    if let Some(name) = &s.new_in_name {
-        let hint = if s.new_in.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(&s.new_in)]) };
-        let ready = !shelf::folder_name(name).is_empty();
-        let field = widgets::on_escape(ui::field(&hint, name).id(folder_field_id()).on_input(|t| sm(Msg::NewInName(t))).on_submit(sm(Msg::NewInMake)).padding([7, 10]).size(14), sm(Msg::NewInAdd));
-        chips.push(row![container(field).width(220), ui::btn(tr("Anlegen"), BtnKind::Secondary).on_press_maybe(ready.then(|| sm(Msg::NewInMake)))].spacing(6).align_y(Alignment::Center).into());
+    fn quiet_scroll<'a>(list: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+        scrollable(container(list.spacing(1)).padding(5)).direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(theme::scroll_dark).width(Length::Fill).height(Length::Fill).into()
+    }
+    // Used lately: the folders of the notebooks changed last. With a search: what it finds.
+    let mut by_age: Vec<&crate::app::Entry> = Vec::new();
+    if big {
+        by_age.extend(app.entries.iter());
+        by_age.sort_by_key(|e| std::cmp::Reverse(e.modified));
+    }
+    let choices = n0te_core::import::folder_choices(rows.iter().map(|r| r.path.as_str()), by_age.iter().map(|e| e.folder.as_str()), query, 4);
+    let inside: Element<'_, Message> = if !query.is_empty() {
+        let mut list = column![];
+        for c in choices.recent.iter().chain(&choices.all) {
+            let stand = if c.path == s.new_in { Stand::Chosen } else { Stand::Apart };
+            list = list.push(container(folder_line(ink, Glyph::Folder, fit(&c.name, 40), fit(&c.within, 60), stand, false, sm(Msg::NewIn(c.path.clone())))).id(folder_id(&c.path)));
+        }
+        if choices.recent.is_empty() && choices.all.is_empty() {
+            list = list.push(container(text(tr("Kein Ordner gefunden.")).size(13).color(ink.quiet)).padding([8, 10]));
+        }
+        quiet_scroll(list)
     } else {
-        chips.push(chip(tr("+ Neu").to_string(), false, sm(Msg::NewInAdd), folder_id("+")));
+        let (wide, letters) = if big { (232.0, 22) } else { (186.0, 16) };
+        let mut columns = row![];
+        for at in folder_levels(&s.new_in) {
+            let mut list = column![];
+            if at.is_empty() {
+                let stand = if s.new_in.is_empty() { Stand::Chosen } else { Stand::Apart };
+                list = list.push(container(folder_line(ink, Glyph::Page, tr("Ohne Ordner").to_string(), String::new(), stand, false, sm(Msg::NewIn(String::new())))).id(folder_id("")));
+            }
+            for r in rows.iter().filter(|r| shelf::parent(&r.path) == at) {
+                let stand = if r.path == s.new_in { Stand::Chosen } else if shelf::within(&s.new_in, &r.path) { Stand::Above } else { Stand::Apart };
+                list = list.push(container(folder_line(ink, Glyph::Folder, fit(&r.name, letters), String::new(), stand, r.children, sm(Msg::NewIn(r.path.clone())))).id(folder_id(&r.path)));
+            }
+            match &s.new_in_name {
+                Some(name) if s.new_in_at == at => {
+                    let ready = !shelf::folder_name(name).is_empty();
+                    let field = widgets::on_escape(ui::field(tr("Name des Ordners"), name).id(folder_field_id()).on_input(|t| sm(Msg::NewInName(t))).on_submit(sm(Msg::NewInMake)).padding([6, 9]).size(14), sm(Msg::NewInAdd(at.clone())));
+                    let make = button(ui::glyph(Glyph::Check, if ready { theme::p().accent } else { ink.quiet }, 17.0)).padding(6).on_press_maybe(ready.then(|| sm(Msg::NewInMake))).style(|_, _| button::Style::default());
+                    list = list.push(row![field, make].spacing(2).align_y(Alignment::Center));
+                }
+                _ => list = list.push(container(folder_line(ink, Glyph::NewFolder, tr("Neuer Ordner").to_string(), String::new(), Stand::Apart, false, sm(Msg::NewInAdd(at.clone())))).id(folder_new_id(&at))),
+            }
+            let edge = container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(theme::alpha(ink.text, 0.12).into()), ..Default::default() });
+            columns = columns.push(container(quiet_scroll(list)).width(wide)).push(edge);
+        }
+        // (Held at its right end: the column of the chosen folder is the one in sight.)
+        scrollable(columns.height(Length::Fill)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).anchor_x(scrollable::Anchor::End).style(library::scroll_quiet).id(columns_id()).width(Length::Fill).height(Length::Fill).into()
+    };
+    if !big {
+        return framed(inside, ink, room);
     }
-    let flow = iced::widget::Row::with_children(chips).spacing(8).wrap().vertical_spacing(8);
-    // The desk's strip shows a few rows; the inside cover two, both scroll past that.
-    container(scrollable(flow).style(theme::scroll_dark)).max_height(if big { 196.0 } else { 76.0 }).into()
+    let first = choices.recent.first().or(choices.all.first()).filter(|_| !query.is_empty()).map(|c| c.path.clone());
+    let mut search = ui::field(tr("Ordner suchen"), &s.new_in_query).id(library::folder_search_id("new")).on_input(|q| sm(Msg::NewInQuery(q))).padding([7, 12]).size(14);
+    if let Some(path) = first {
+        search = search.on_submit(sm(Msg::NewIn(path)));
+    }
+    let mut head = row![container(widgets::on_escape(search, sm(Msg::NewInQuery(String::new())))).width(210)].spacing(12).align_y(Alignment::Center);
+    if query.is_empty() && !choices.recent.is_empty() {
+        let mut lately = row![].spacing(8).align_y(Alignment::Center);
+        for c in &choices.recent {
+            let above = shelf::name(shelf::parent(&c.path));
+            let label = if above.is_empty() { c.name.clone() } else { format!("{above} › {}", c.name) };
+            let chip = ui::small_choice_content(text(fit(&label, 30)).size(13).wrapping(text::Wrapping::None), c.path == s.new_in).padding([7, 12]).on_press(sm(Msg::NewIn(c.path.clone())));
+            lately = lately.push(container(chip).id(folder_lately_id(&c.path)));
+        }
+        let lately = scrollable(lately).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))).width(Length::Fill);
+        head = head.push(text(tr("Zuletzt")).size(13).color(ink.quiet)).push(lately);
+    }
+    column![container(head).height(FOLDER_HEAD).center_y(FOLDER_HEAD), framed(inside, ink, room)].spacing(8).into()
+}
+
+/// How tall the search and "Zuletzt" above the folder columns are.
+const FOLDER_HEAD: f32 = 36.0;
+
+fn columns_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-new-folder-columns")
+}
+
+/// The last column of the folder chooser into sight (START: counted from its right end).
+pub fn show_last_column() -> iced::Task<Message> {
+    iced::widget::operation::snap_to(columns_id(), iced::widget::operation::RelativeOffset::START)
 }
 
 /// The extras: pin it at once, give it tags, remember these choices for the next ones.
@@ -528,7 +666,7 @@ fn inside_chip<'a>(label: String, on: bool) -> button::Button<'a, Message> {
     })
 }
 
-/// The inside cover: title, folder (chips, a new one inside the chosen), cover colour and kind,
+/// The inside cover: title, folder (in columns), cover colour and kind,
 /// "Für neue Notizbücher merken".
 fn inside_cover(app: &App, w: f32, h: f32) -> Element<'_, Message> {
     let s = &app.shelf;
@@ -557,7 +695,7 @@ fn inside_cover(app: &App, w: f32, h: f32) -> Element<'_, Message> {
         .style(|_, _| button::Style::default());
     // (Nothing fills its height inside a scrollable: the spacer only when it doesn't scroll.)
     let spacer: Element<'_, Message> = if h >= 520.0 { Space::new().height(Length::Fill).into() } else { Space::new().height(6).into() };
-    let body = column![title_row, folder_row, folder_strip(app, false), text("Cover").size(13.5).color(quiet), swatches, kinds.wrap().vertical_spacing(8), spacer, keep].spacing(18);
+    let body = column![title_row, folder_row, folder_strip(app, false, 140.0), text("Cover").size(13.5).color(quiet), swatches, kinds.wrap().vertical_spacing(8), spacer, keep].spacing(18);
     // Tall enough: "merken" at the page's foot; else it all scrolls.
     let pad = Padding { top: 32.0, right: 40.0, bottom: 26.0, left: 32.0 };
     let inner: Element<'_, Message> = if h >= 520.0 { container(body).padding(pad).height(h).into() } else { scrollable(container(body).padding(pad)).style(theme::scroll_dark).height(h).into() };

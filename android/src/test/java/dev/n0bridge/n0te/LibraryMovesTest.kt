@@ -77,4 +77,12 @@ class LibraryMovesTest {
         assertEquals(13, handleSpan(Formats.pt(5f)))
         assertEquals(24, handleSpan(1f))
     }
+
+    @Test fun theNewNotebooksFolderColumns() {
+        assertEquals(listOf(""), folderLevels(""))
+        assertEquals(listOf("", "Uni", "Uni/Mathe", "Uni/Mathe/Übungen"), folderLevels("Uni/Mathe/Übungen"))
+        assertEquals("in the column it is typed in", "Uni/Labor 1", folderInside("Uni", " Labor/1 "))
+        assertEquals("Privat", folderInside("", "Privat"))
+        assertEquals("nothing typed makes nothing", "", folderInside("Uni", "  "))
+    }
 }

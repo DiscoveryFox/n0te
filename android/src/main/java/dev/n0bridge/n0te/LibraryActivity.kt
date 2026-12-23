@@ -1810,7 +1810,8 @@ class LibraryActivity : ComponentActivity() {
     /** "Neues Notizbuch" (1.0: on its desk, then opened; NewNotebook.kt) for [folder]. */
     @Composable
     private fun NewDialog(folder: String, list: List<Entry>, close: () -> Unit) {
-        NewNotebookDialog(folder, LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), tagsOf(list).map { it.first },
+        NewNotebookDialog(folder, LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders),
+            list.sortedByDescending { it.modified }.map { it.folder }, tagsOf(list).map { it.first },
             onMakeFolder = { path -> if (path !in extraFolders) { extraFolders += path; keepFolders() } }, onDismiss = close) { n -> close(); create(n) }
     }
 }

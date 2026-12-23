@@ -21,11 +21,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,8 +97,12 @@ class NewNotebookState(folder: String) {
     var pinned by mutableStateOf(false)
     val tags = mutableStateListOf<String>()
     var keep by mutableStateOf(false)
-    /** A new folder's name being typed (inside the folder chosen). */
+    /** A new folder's name being typed. */
     var newFolder by mutableStateOf<String?>(null)
+    /** The folder it goes into: the column it is typed in ("" = the top level). */
+    var newFolderAt by mutableStateOf("")
+    /** The search over the folders. */
+    var folderQuery by mutableStateOf("")
     /** How many squares the page's handle spans while it is held. */
     var span by mutableStateOf<Int?>(null)
 
@@ -142,12 +147,13 @@ private const val PAGE_MM_DP = 3.8f
 fun handleSpan(spacing: Float): Int = (240f / (Formats.mm(spacing) * PAGE_MM_DP)).let { kotlin.math.round(it).toInt() }.coerceIn(1, 24)
 
 /**
- * The new notebook over the library. [folders]: the folder tree; [knownTags]: the library's tags;
+ * The new notebook over the library. [folders]: the folder tree; [usedFolders]: the
+ * notebooks' folders, the one changed last first; [knownTags]: the library's tags;
  * [onMakeFolder]: a folder made here (kept while it is empty); [onCreate]: "Anlegen".
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NewNotebookDialog(folder: String, folders: List<LibraryOrg.Node>, knownTags: List<String>, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, onCreate: (NewNotebook) -> Unit) {
+fun NewNotebookDialog(folder: String, folders: List<LibraryOrg.Node>, usedFolders: List<String>, knownTags: List<String>, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, onCreate: (NewNotebook) -> Unit) {
     val s = remember { NewNotebookState(folder) }
     val create = { if (s.keep) s.remember(); onCreate(s.result()) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -161,7 +167,7 @@ fun NewNotebookDialog(folder: String, folders: List<LibraryOrg.Node>, knownTags:
                 val shape = RoundedCornerShape(if (narrow) 0.dp else Ui.theme.style.panel.dp)
                 Box(Modifier.size(w, h).then(if (narrow) Modifier.background(Ui.Surface) else Modifier.panel()).clip(shape).pointerInput(Unit) { detectTapGestures { } }) {
                     if (s.open) OpenNotebook(s, folders, w, h, narrow, onMakeFolder, onDismiss, create)
-                    else Desk(s, folders, knownTags, w, h, onMakeFolder, onDismiss, create)
+                    else Desk(s, folders, usedFolders, knownTags, w, h, onMakeFolder, onDismiss, create)
                 }
             }
         }
@@ -244,11 +250,12 @@ private fun ExactBox(on: Boolean, h: Dp) {
 // --- A: the desk --------------------------------------------------------------------------------------
 
 @Composable
-private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, knownTags: List<String>, w: Dp, h: Dp, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, create: () -> Unit) {
+private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, usedFolders: List<String>, knownTags: List<String>, w: Dp, h: Dp, onMakeFolder: (String) -> Unit, onDismiss: () -> Unit, create: () -> Unit) {
     val look = deskLook()
     // (Low, as over the on-screen keyboard: the strip keeps room for its pictures and their names,
     // the notebook goes on under the tabs, its title stays big enough to read while typing.)
-    val stripH = minOf(236.dp, maxOf(h * 0.36f, minOf(130.dp, h * 0.4f)))
+    // (The folders' columns need more of it: below the search only a row would be left.)
+    val stripH = minOf(236.dp, maxOf(h * 0.36f, minOf(130.dp, h * 0.4f), if (s.tab == "folder") h - 179.dp else 0.dp))
     val pic = ((stripH - 32.dp) / 126.dp).coerceIn(0.5f, 1f)
     val deskH = (h - stripH - 59.dp).coerceAtLeast(120.dp)
     val bh = minOf(328.dp, deskH - 70.dp).coerceAtLeast(240.dp)
@@ -319,7 +326,7 @@ private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, knownTags:
             when (s.tab) {
                 "cover" -> CoverStrip(s)
                 "format" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { FormatStrip(s, pic); ExactSize(s) }
-                "folder" -> FolderChips(s, folders, onMakeFolder, big = true)
+                "folder" -> FolderColumns(s, folders, usedFolders, onMakeFolder, big = true, height = stripH - 24.dp)
                 "extras" -> ExtrasStrip(s, knownTags)
                 else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { PaperStrip(s, pic); ExactPaper(s) }
             }
@@ -452,34 +459,102 @@ private fun ExactSize(s: NewNotebookState) {
     }
 }
 
-/** The folders as chips: none, every folder (its path where a name comes twice), "+ Neu" (inside the one chosen). */
-@OptIn(ExperimentalLayoutApi::class)
+/** The folder chooser's columns: the top level (""), then every folder of the chosen one's path. */
+fun folderLevels(chosen: String): List<String> =
+    listOf("") + LibraryOrg.clean(chosen).split('/').filter { it.isNotEmpty() }.runningFold("") { at, part -> if (at.isEmpty()) part else "$at/$part" }.drop(1)
+
+/** The folder a name typed under [at] makes ("" when nothing is typed); a "/" in it doesn't nest. */
+fun folderInside(at: String, typed: String): String = typed.replace("/", " ").trim().let { if (it.isEmpty()) "" else LibraryOrg.clean("$at/$it") }
+
+/**
+ * The folders in columns, one per level, from left to right: what is chosen, the way to it and
+ * what lies in it stay in sight, and every column makes a new folder of its own. [big]: the
+ * desk's strip ([height] in all), with a search and the folders used lately ([used]: the
+ * notebooks' folders, the one changed last first) above; else the inside cover's. (Chips of every
+ * folder side by side didn't show which lies in which.)
+ */
 @Composable
-private fun FolderChips(s: NewNotebookState, folders: List<LibraryOrg.Node>, onMakeFolder: (String) -> Unit, big: Boolean) {
-    @Composable fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
-        if (big) {
-            val st = Ui.theme.style
-            Text(label, color = if (on) Ui.Black else Ui.Chalk, fontSize = 14.sp, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(minOf(st.button, 10f).dp)).background(if (on) Ui.Chalk else if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated)
-                    .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp))
-        } else InsideChip(label, on, onClick)
-    }
-    FlowRow(Modifier.heightIn(max = if (big) 196.dp else 76.dp).verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Chip("Ohne", s.folder.isEmpty()) { s.folder = "" }
-        folders.forEach { n ->
-            val label = if (folders.count { it.name == n.name } > 1) n.path.split('/').joinToString(" › ") else n.name
-            Chip(label, s.folder == n.path) { s.folder = n.path }
+private fun FolderColumns(s: NewNotebookState, folders: List<LibraryOrg.Node>, used: List<String>, onMakeFolder: (String) -> Unit, big: Boolean, height: Dp) {
+    val words = if (big) Ui.Chalk else ink
+    val quiet = if (big) Ui.Muted else paperMuted
+    val pick = { f: String -> s.folder = f; s.newFolder = null; s.folderQuery = "" }
+    @Composable fun Line(g: Glyph, name: String, within: String, on: Boolean, above: Boolean, more: Boolean, click: () -> Unit) {
+        val ground = if (on) { if (big) Ui.Red.copy(alpha = 0.2f) else ink } else if (above) words.copy(alpha = 0.1f) else Color.Transparent
+        val front = if (on && !big) labelPaper else if (g == Glyph.NEW_FOLDER) quiet else words
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(minOf(Ui.theme.style.button, 9f).dp)).background(ground).clickable(onClick = click).padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(g, if (on) { if (big) Ui.Red else labelPaper } else quiet, 17.dp)
+            Text(name, color = front, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 9.dp).weight(1f, fill = within.isEmpty()))
+            if (within.isNotEmpty()) Text(within, color = if (on) front else quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f))
+            if (more) GlyphIcon(Glyph.FORWARD, if (on) front else quiet, 14.dp)
         }
-        val typing = s.newFolder
-        if (typing == null) Chip("+ Neu", false) { s.newFolder = "" }
-        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Field(typing, if (s.folder.isEmpty()) "Name des Ordners" else "Neuer Ordner in „${LibraryOrg.name(s.folder)}“", modifier = Modifier.width(220.dp)) { s.newFolder = it }
-            Btn("Anlegen", BtnKind.SECONDARY, enabled = typing.isNotBlank()) {
-                val path = LibraryOrg.clean(if (s.folder.isEmpty()) typing.replace("/", " ") else "${s.folder}/${typing.replace("/", " ")}")
-                if (path.isNotEmpty()) { onMakeFolder(path); s.folder = path }
-                s.newFolder = null
+    }
+    val query = if (big) s.folderQuery.trim() else ""
+    val choices = remember(folders, used, query) { uniffi.n0te_ffi.folderChoices(folders.map { it.path }, used, query, 4u) }
+    val frame = Modifier.fillMaxWidth().clip(RoundedCornerShape(minOf(Ui.theme.style.card, 14f).dp)).border(1.dp, words.copy(alpha = 0.16f), RoundedCornerShape(minOf(Ui.theme.style.card, 14f).dp))
+    val list = @Composable { room: Dp ->
+        if (query.isNotEmpty()) {
+            Column(frame.height(room).verticalScroll(rememberScrollState()).padding(5.dp)) {
+                (choices.recent + choices.all).forEach { c -> Line(Glyph.FOLDER, c.name, c.within, s.folder == c.path, false, false) { pick(c.path) } }
+                if (choices.recent.isEmpty() && choices.all.isEmpty()) Text("Kein Ordner gefunden.", color = quiet, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+            }
+        } else {
+            // The column of the chosen folder comes into sight by itself.
+            val across = rememberScrollState()
+            LaunchedEffect(s.folder, across.maxValue) { if (across.maxValue != Int.MAX_VALUE) across.animateScrollTo(across.maxValue) }
+            Row(frame.height(room).horizontalScroll(across)) {
+                folderLevels(s.folder).forEach { at ->
+                    androidx.compose.runtime.key(at) {
+                        Column(Modifier.width(if (big) 232.dp else 186.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(5.dp)) {
+                            if (at.isEmpty()) Line(Glyph.PAGE, "Ohne Ordner", "", s.folder.isEmpty(), false, false) { pick("") }
+                            folders.filter { LibraryOrg.parent(it.path) == at }.forEach { n ->
+                                Line(Glyph.FOLDER, n.name, "", s.folder == n.path, s.folder.startsWith("${n.path}/"), n.hasChildren) { pick(n.path) }
+                            }
+                            val typing = s.newFolder
+                            if (typing == null || s.newFolderAt != at) Line(Glyph.NEW_FOLDER, "Neuer Ordner", "", false, false, false) { s.newFolderAt = at; s.newFolder = "" }
+                            else {
+                                val make = { val path = folderInside(at, typing); if (path.isNotEmpty()) { onMakeFolder(path); pick(path) } }
+                                val focus = remember { FocusRequester() }
+                                // (Asked for with a tap: the keyboard may come.)
+                                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                                Row(Modifier.fillMaxWidth().padding(start = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) {
+                                        if (typing.isEmpty()) Text("Name des Ordners", color = quiet, fontSize = 14.sp, maxLines = 1)
+                                        BasicTextField(typing, { s.newFolder = it }, singleLine = true, textStyle = TextStyle(color = words, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { make() }), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                                    }
+                                    Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Abbrechen") { s.newFolder = null }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, quiet, 14.dp) }
+                                    Box(Modifier.size(34.dp).clip(CircleShape).clickable(enabled = typing.isNotBlank(), onClickLabel = "Anlegen") { make() }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CHECK, if (typing.isNotBlank()) Ui.Red else quiet, 17.dp) }
+                                }
+                            }
+                        }
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(words.copy(alpha = 0.12f)))
+                    }
+                }
             }
         }
+    }
+    if (!big) { list(height); return }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Field(s.folderQuery, "Ordner suchen", modifier = Modifier.width(190.dp)) { s.folderQuery = it }
+            if (query.isEmpty() && choices.recent.isNotEmpty()) {
+                Text("Zuletzt", color = Ui.Muted, fontSize = 13.sp)
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    choices.recent.forEach { c ->
+                        val above = LibraryOrg.name(LibraryOrg.parent(c.path))
+                        val on = s.folder == c.path
+                        val st = Ui.theme.style
+                        Text(if (above.isEmpty()) c.name else "$above › ${c.name}", color = if (on) Ui.Black else Ui.Chalk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 240.dp).clip(RoundedCornerShape(minOf(st.button, 10f).dp)).background(if (on) Ui.Chalk else if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated)
+                                .clickable { pick(c.path) }.padding(horizontal = 12.dp, vertical = 9.dp))
+                    }
+                }
+            }
+        }
+        list((height - 52.dp).coerceAtLeast(74.dp))
     }
 }
 
@@ -567,7 +642,7 @@ private fun InsideChip(label: String, on: Boolean, onClick: () -> Unit) {
         modifier = Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) ink else base).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp))
 }
 
-/** The inside cover: title, folder (chips, a new one inside the chosen), cover colour and kind, "Für neue Notizbücher merken". */
+/** The inside cover: title, folder (in columns), cover colour and kind, "Für neue Notizbücher merken". */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InsideCover(s: NewNotebookState, folders: List<LibraryOrg.Node>, onMakeFolder: (String) -> Unit, w: Dp, h: Dp) {
@@ -598,7 +673,7 @@ private fun InsideCover(s: NewNotebookState, folders: List<LibraryOrg.Node>, onM
             }
             Line()
         }
-        FolderChips(s, folders, onMakeFolder, big = false)
+        FolderColumns(s, folders, emptyList(), onMakeFolder, big = false, height = 140.dp)
         Text("Cover", color = paperMuted, fontSize = 13.5.sp)
         val now = CoverKinds.parse(s.cover)
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {

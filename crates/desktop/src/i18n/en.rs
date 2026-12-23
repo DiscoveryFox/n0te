@@ -453,7 +453,6 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Tippe auf das Heft: Titel schreiben, Cover tauschen, aufklappen.", "Tap the notebook: write its title, change the cover, open it."),
     ("Ohne", "None"),
     ("Genau", "Exact"),
-    ("+ Neu", "+ New"),
     ("Neuer Tag", "New tag"),
     ("Gleich anheften", "Pin it right away"),
     ("Für neue Notizbücher merken", "Keep for new notebooks"),

@@ -199,6 +199,8 @@ pub struct Shelf {
     /// "Neues Notizbuch": the folder it goes into ("" = none) and a folder being named there.
     pub new_in: String,
     pub new_in_name: Option<String>,
+    /// The folder the one being named goes into ("" = the top level): the column asked in.
+    pub new_in_at: String,
     /// The search over the folders of "Neues Notizbuch".
     pub new_in_query: String,
     /// "Als Standard für neue Notizbücher merken".
@@ -285,11 +287,11 @@ pub enum Msg {
     Over(Drop, bool),
     /// Held over a closed folder or a tile long enough ([`SPRING_MS`]): it opens.
     Spring(String),
-    /// "Neues Notizbuch": a folder for it ("" = none); "Neuer Ordner" there (open / closed),
-    /// its name, made.
+    /// "Neues Notizbuch": a folder for it ("" = none); "Neuer Ordner" inside a folder (open /
+    /// closed), its name, made.
     NewIn(String),
     NewInQuery(String),
-    NewInAdd,
+    NewInAdd(String),
     NewInName(String),
     NewInMake,
     /// "Als Standard für neue Notizbücher merken".
@@ -562,11 +564,6 @@ pub fn new_folder_id() -> iced::widget::Id {
 /// ⋯ on a notebook's card or row ("recent-<id>": its small card in "Zuletzt geöffnet").
 pub fn dots_id(id: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-dots-{id}"))
-}
-
-/// The new folder's name field in "Neues Notizbuch".
-pub fn new_in_id() -> iced::widget::Id {
-    iced::widget::Id::new("n0te-new-in")
 }
 
 /// A section of the start ("Zuletzt geöffnet", "Angeheftet", "Ordner", "Ohne Ordner").
@@ -1901,18 +1898,21 @@ impl App {
                 self.shelf.new_in = path;
                 self.shelf.new_in_name = None;
                 self.shelf.new_in_query.clear();
+                return crate::new_notebook::show_last_column();
             }
-            Msg::NewInAdd => {
-                self.shelf.new_in_name = if self.shelf.new_in_name.is_some() { None } else { Some(String::new()) };
-                if self.shelf.new_in_name.is_some() {
-                    return iced::widget::operation::focus(new_in_id());
+            Msg::NewInAdd(at) => {
+                let open = self.shelf.new_in_name.is_some() && self.shelf.new_in_at == at;
+                self.shelf.new_in_at = at;
+                self.shelf.new_in_name = if open { None } else { Some(String::new()) };
+                if !open {
+                    return iced::widget::operation::focus(crate::new_notebook::folder_field_id());
                 }
             }
             Msg::NewInName(n) => self.shelf.new_in_name = Some(n),
             Msg::NewInQuery(q) => self.shelf.new_in_query = q,
             Msg::NewInMake => {
                 let typed = self.shelf.new_in_name.as_deref().map(folder_name).unwrap_or_default();
-                let path = join(&self.shelf.new_in, &typed);
+                let path = join(&self.shelf.new_in_at, &typed);
                 if typed.is_empty() || path.is_empty() {
                     return Task::none();
                 }
@@ -1923,6 +1923,7 @@ impl App {
                 }
                 self.shelf.new_in = path;
                 self.shelf.new_in_name = None;
+                return crate::new_notebook::show_last_column();
             }
             Msg::NewDefault(on) => self.shelf.new_default = on,
             Msg::NewOpen(on) => {

@@ -1368,14 +1368,36 @@ fn a_new_notebook_is_made_on_the_desk_and_opened_to_drag_its_paper() {
     }
     click_on(&mut h, nn::format_id("exact"));
     assert!(h.app.size_text.is_some() && h.find("Jede Seite zwischen 25 mm und 5 m").is_none());
-    // Ordner: the folder open is chosen; "+ Neu" makes one inside it.
+    // Ordner: the folder open is chosen, a column for every level; "Neuer Ordner" makes one in
+    // the column it stands in, its name takes the keys at once.
     click_on(&mut h, nn::tab_id(Tab::Folder));
     assert_eq!(h.app.shelf.new_in, "Uni/WS26");
-    click_on(&mut h, nn::folder_id("+"));
-    click_on(&mut h, nn::folder_field_id());
+    assert_eq!(nn::folder_levels("Uni/WS26"), ["", "Uni", "Uni/WS26"]);
+    let x = |h: &mut Harness, id| h.bounds_of(id).expect("in a column").x;
+    let (top, uni, ws26) = (x(&mut h, nn::folder_id("Uni")), x(&mut h, nn::folder_id("Uni/WS26")), x(&mut h, nn::folder_new_id("Uni/WS26")));
+    assert!(top < uni && uni < ws26, "one column per level: {top} {uni} {ws26}");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk-folder.png"));
+    }
+    click_on(&mut h, nn::folder_new_id("Uni/WS26"));
     h.type_text("Übungen");
     h.press(Named::Enter);
     assert_eq!(h.app.shelf.new_in, "Uni/WS26/Übungen");
+    // One made in a column further left lies there, not in the folder chosen before.
+    h.message(Message::Shelf(Msg::NewInAdd("Uni".into())));
+    h.type_text("Labor");
+    h.press(Named::Enter);
+    assert_eq!(h.app.shelf.new_in, "Uni/Labor");
+    // The search finds folders of any level; Enter takes the first, and the columns are back.
+    click_on(&mut h, n0te_desktop::library::folder_search_id("new"));
+    h.type_text("übung");
+    assert!(h.bounds_of(nn::folder_id("Uni/WS26/Übungen")).is_some() && h.bounds_of(nn::folder_id("Uni")).is_none());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk-folder-search.png"));
+    }
+    h.press(Named::Enter);
+    assert_eq!(h.app.shelf.new_in, "Uni/WS26/Übungen");
+    assert!(h.app.shelf.new_in_query.is_empty() && h.bounds_of(nn::folder_id("Uni")).is_some());
     // Extras: pinned at once, a tag.
     click_on(&mut h, nn::tab_id(Tab::Extras));
     h.message(Message::Shelf(Msg::NewPin(true)));

@@ -1643,6 +1643,7 @@ impl App {
                     _ => String::new(),
                 };
                 self.shelf.new_in_name = None;
+                self.shelf.new_in_query.clear();
                 self.shelf.new_default = false;
                 // 1.0: on the desk first (new_notebook.rs), with the cover kept for new ones.
                 self.shelf.start_new(&self.settings.new_cover);
