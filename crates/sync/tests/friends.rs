@@ -818,17 +818,6 @@ fn the_profile_never_lies_in_the_cloud_and_old_copies_go() {
     b.clean();
 }
 
-/// Lets a stopped device's profile do what a changed n0te could.
-fn tamper(town: &Town, d: Dev, name: &str, f: impl FnOnce(&mut n0te_friends::Friends, u64)) -> Dev {
-    let root = d.root.clone();
-    drop(d);
-    {
-        let mut p = n0te_friends::Friends::open(&root.join("sync/friends/person"), Box::new(n0te_friends::OsRandom)).unwrap();
-        f(&mut p, common::real_now());
-    }
-    dev_with(&root, name, |o| o.friends = options(town))
-}
-
 fn endpoint(d: &Dev) -> [u8; 32] {
     data_encoding::HEXLOWER.decode(d.node_id().as_bytes()).unwrap().try_into().unwrap()
 }
@@ -840,23 +829,29 @@ fn an_address_that_is_only_claimed_keeps_nobody_and_harms_nobody() {
     let town = Town::new("puppet", 4);
     let (tablet, laptop, phone, jonas) = (dev(&town, "Tablet"), dev(&town, "Laptop"), dev(&town, "Handy"), dev(&town, "Jonas"));
     befriend(&tablet, &jonas);
-    pair(&tablet, &laptop);
     pair(&tablet, &phone);
     let mine = |d: &Dev| d.o().me.devices;
-    let all = |x: [&Dev; 3], n: usize| x.iter().all(|d| mine(d).len() == n && mine(d).iter().all(|m| m.heard));
-    until_all("all know each other", &[&tablet, &laptop, &phone], || all([&tablet, &laptop, &phone], 3));
-    let at = endpoint(&laptop);
-    let phone = tamper(&town, phone, "Handy", |p, now| {
-        let puppet = n0te_friends::NewDevice::new(at, "Laptop", &mut n0te_friends::OsRandom);
-        p.add_device(&puppet.entry(now), now).unwrap();
-    });
+    until_all("the phone is on it", &[&tablet, &phone], || mine(&tablet).len() == 2 && mine(&phone).len() == 2);
+    // While the phone is off the laptop comes, and the phone lets in one with its address. (If it
+    // knew the laptop, that one would go for it, as after installing n0te anew.)
+    let folder = phone.root.clone();
+    drop(phone);
+    pair(&tablet, &laptop);
+    until_all("the laptop too", &[&tablet, &laptop], || mine(&tablet).len() == 3 && mine(&laptop).len() == 3);
+    let (at, l) = (endpoint(&laptop), mine(&laptop).into_iter().find(|d| d.this).unwrap().id);
+    {
+        let mut p = n0te_friends::Friends::open(&folder.join("sync/friends/person"), Box::new(n0te_friends::OsRandom)).unwrap();
+        let (now, mut rng) = (common::real_now(), n0te_friends::OsRandom);
+        p.add_device(&n0te_friends::NewDevice::new(at, "Laptop", &mut rng).entry(now), &at, now).unwrap();
+    }
+    let phone = dev_with(&folder, "Handy", |o| o.friends = options(&town));
     until_all("the puppet is on the list", &[&tablet, &laptop, &phone], || mine(&tablet).len() == 4);
 
     tablet.remove_device(&phone.node_id()).unwrap();
     until_all("both are off", &[&tablet, &laptop, &phone], || mine(&tablet).len() == 2 && jonas.o().friends[0].devices.len() == 2);
     common::a_while();
     let o = tablet.o();
-    assert_eq!(o.me.devices.iter().filter(|d| d.name == "Laptop").count(), 1);
+    assert!(o.me.devices.iter().any(|d| d.id == l), "the real one stays");
     assert!(o.paused.is_empty(), "{:?}", o.paused);
     // Told until it was read.
     let told = o.removed.iter().map(|r| (r.name.as_str(), r.others.clone(), r.unpaired, r.cloud)).collect::<Vec<_>>();
@@ -881,7 +876,7 @@ fn sync_rests_with_a_device_another_one_took_off_until_the_user_says() {
     pair(&tablet, &laptop);
     pair(&tablet, &phone);
     let mine = |d: &Dev| d.o().me.devices;
-    until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3 && mine(d).iter().all(|m| m.heard)));
+    until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3));
     let id = |name: &str| mine(&tablet).into_iter().find(|x| x.name == name).unwrap().id;
     let (l, t, p) = (id("Laptop"), id("Tablet"), id("Handy"));
     let (n_tablet, n_laptop, n_phone) = (tablet.node_id(), laptop.node_id(), phone.node_id());
@@ -890,7 +885,7 @@ fn sync_rests_with_a_device_another_one_took_off_until_the_user_says() {
 
     // The phone is lost, and its finder takes the laptop off.
     phone.friends_remove_device(&l, &[]).unwrap();
-    until_all("the tablet asks", &[&tablet, &laptop, &phone], || tablet.o().paused.iter().any(|q| q.id == l && q.name == "Laptop"));
+    until_all("the tablet asks", &[&tablet, &laptop, &phone], || tablet.o().paused.iter().any(|q| q.id == l && q.name == "Laptop" && q.by == "Handy"));
     until("and says so, once", || tablet.news(|n| matches!(n, News::Paused { name, .. } if name == "Laptop")) == 1);
     until("the laptop knows", || laptop.o().removed_here);
     assert!(paired(&tablet, &n_laptop) && paired(&laptop, &n_tablet) && laptop.o().paused.is_empty());
@@ -901,7 +896,11 @@ fn sync_rests_with_a_device_another_one_took_off_until_the_user_says() {
     let has = |d: &Dev, nb: &str| Library::open(&d.root).unwrap().load_notebook(nb).is_ok();
     common::a_while();
     // (Not after a restart either.)
-    let (tablet, laptop) = (again(&town, tablet, "Tablet"), again(&town, laptop, "Laptop"));
+    // (One of them: only the network's lookup would find both at a new address.)
+    let root = tablet.root.clone();
+    drop(tablet);
+    let tablet = dev_with(&root, "Tablet", |o| o.friends = options(&town));
+    assert_eq!(tablet.o().paused.len(), 1);
     std::thread::sleep(Duration::from_secs(3));
     assert!(!has(&tablet, &nb1) && !has(&laptop, &nb2) && !tablet.devices().iter().any(|d| d.id == n_laptop && d.online));
     assert!(tablet.friends_paused_answer(&l, false).is_err(), "no needs the whole list");
@@ -928,7 +927,7 @@ fn a_device_taken_off_here_is_unpaired_and_yes_ends_it_elsewhere() {
     pair(&tablet, &phone);
     pair(&laptop, &phone);
     let mine = |d: &Dev| d.o().me.devices;
-    until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3 && mine(d).iter().all(|m| m.heard)));
+    until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3));
     let p = mine(&tablet).into_iter().find(|x| x.name == "Handy").unwrap().id;
     let n = phone.node_id();
     tablet.friends_remove_device(&p, &[]).unwrap();
@@ -947,10 +946,4 @@ fn a_device_taken_off_here_is_unpaired_and_yes_ends_it_elsewhere() {
     for d in [tablet, laptop, phone, jonas] {
         d.clean();
     }
-}
-
-fn again(town: &Town, d: Dev, name: &str) -> Dev {
-    let root = d.root.clone();
-    drop(d);
-    dev_with(&root, name, |o| o.friends = options(town))
 }

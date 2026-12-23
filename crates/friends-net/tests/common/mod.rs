@@ -602,7 +602,7 @@ impl Town {
         let mut rng = SeededRandom::new(n as u64 + 77);
         let owner = &self.people[of];
         let (new, now) = (NewDevice::new([n as u8 + 1; 32], "Laptop", &mut rng), owner.now());
-        let bundle = owner.f().add_device(&new.entry(now), now).unwrap();
+        let bundle = owner.f().add_device(&new.entry(now), &[n as u8 + 1; 32], now).unwrap();
         let f = Friends::join(&dir.join("friends"), new, &bundle, Box::new(rng)).unwrap();
         let name = owner.name.clone();
         self.people.push(Person { name, friends: Arc::new(Mutex::new(f)), net: None, ears: Arc::default(), dir, skew: Arc::default(), world: self.world.clone() });

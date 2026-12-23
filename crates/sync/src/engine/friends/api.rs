@@ -400,6 +400,7 @@ impl Inner {
         (o.ways.drive_things, o.ways.drive_bytes, o.ways.drive_rests) = (status.drive.things as u32, status.drive.bytes, status.drive.rests.unwrap_or(0));
         o.ways.clock_off = status.clock_off;
         o.twin = lock(&run.twin).clone();
+        o.newer_own = notes.newer.contains(&o.me.person);
         (o.removed, o.paused) = (notes.removed, paused);
         o
     }

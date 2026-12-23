@@ -353,6 +353,7 @@ impl Hub {
                 part.set_trouble(match e {
                     n0te_friends::Error::InUse => "busy",
                     n0te_friends::Error::Newer => "newer",
+                    n0te_friends::Error::TooOld => "old",
                     n0te_friends::Error::Io(_) => "disk",
                     _ => "key",
                 });
@@ -375,6 +376,8 @@ impl Hub {
             net.road(Arc::new(Direct(links.clone())));
             let mut notes = Notes::read(&part.dir.join("notes.json"));
             notes.tidy(clock());
+            // (Said again if it still is so: this n0te may be the newer one by now.)
+            notes.newer.clear();
             let run = Run {
                 friends,
                 net,
@@ -864,6 +867,12 @@ impl Hub {
             let ends: HashSet<String> = f.my_card().devices.iter().map(|d| node(&d.endpoint)).collect();
             (f.is_removed(), f.devices_in_question().is_empty(), own_ids(f), ends)
         });
+        // (Who said so, for the question.)
+        let off: Vec<String> = lock(&run.notes).off.keys().cloned().collect();
+        let by: HashMap<String, String> = run.read(|f| {
+            let who = |d: &String| f.removed_by(&d.parse().ok()?).filter(|x| x.id != f.my_device()).map(|x| n0te_friends::clean(&x.name, 64));
+            off.iter().filter_map(|d| Some((d.clone(), who(d)?))).collect()
+        });
         let paired = inner.device_names();
         let (mut asks, mut over) = (vec![], vec![]);
         {
@@ -883,7 +892,8 @@ impl Hub {
                     // (An address in the list is only claimed. Whoever is still on it is left alone.)
                     let Some(name) = paired.get(&e).filter(|_| !ends.contains(&e)) else { continue };
                     if !p.devices.contains_key(&e) {
-                        p.devices.insert(e, PausedDevice { id: d, name: n0te_friends::clean(name, 64), by: String::new() });
+                        let by = by.get(&d).cloned().unwrap_or_default();
+                        p.devices.insert(e, PausedDevice { id: d, name: n0te_friends::clean(name, 64), by });
                     }
                 }
                 for (e, q) in &p.devices {
@@ -944,24 +954,12 @@ impl Hub {
         // now and never showed up with the profile only didn't get its answer.)
         let now = run.now();
         let waits = lock(&run.notes).awaited.get(&node(&from)).is_some_and(|t| now.abs_diff(*t) < n0te_friends::DAY);
-        if !waits && run.read(|f| f.my_card().has_endpoint(&from)) && self.by_hand.get(&from).is_none_or(|t| t.elapsed() > BY_HAND) {
+        if !waits && run.read(|f| f.my_card().has_endpoint(&from) || f.had_endpoint(&from)) && self.by_hand.get(&from).is_none_or(|t| t.elapsed() > BY_HAND) {
             n0te_platform::diag::log("friends", "a device that was on the profile before has to be paired anew");
             return no(self);
         }
-        let bundle = run.change(|f, now| {
-            let b = f.add_device(entry, now)?;
-            // For the device at the other end and no other.
-            let mine = f.my_card().devices.iter().max_by_key(|d| d.added).map(|d| (d.id, d.endpoint));
-            match mine {
-                Some((_, e)) if e == from => Ok(b),
-                _ if f.my_card().has_endpoint(&from) => Ok(b),
-                Some((id, _)) => {
-                    let _ = f.remove_device(&id, &[], now);
-                    Err(n0te_friends::Error::Forged)
-                }
-                None => Err(n0te_friends::Error::Unknown),
-            }
-        });
+        // (An entry for another device than the one at the other end is refused before it counts.)
+        let bundle = run.change(|f, now| f.add_device(entry, &from, now));
         let Ok(bundle) = bundle else { return no(self) };
         let id = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == from).map(|d| d.id.to_string()));
         run.note(|n| {

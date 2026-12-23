@@ -69,6 +69,9 @@ pub struct Overview {
     pub waiting: u32,
     /// Own devices that were taken off and the user hasn't confirmed reading of yet ([`removed`]).
     pub removed: Vec<Removed>,
+    /// Another own device has a newer n0te, and something of it can't be read here before this one is
+    /// updated ([`trouble`]: "newer_own").
+    pub newer_own: bool,
     /// Own devices another one took off: a question each ([`paused`]).
     pub paused: Vec<PausedDevice>,
     /// An own device has another friends profile: the user has to choose one.
@@ -874,7 +877,7 @@ pub fn trouble(id: &str, english: bool) -> Words {
             english,
             (
                 "Der Schlüssel ist beschädigt",
-                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Fang hier neu an und verbinde dieses Gerät dann noch einmal mit einem anderen eigenen: So kommen Freunde und Unterhaltungen von dort zurück.",
+                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Fang hier neu an und kopple dieses Gerät dann noch einmal mit einem anderen eigenen: So kommen Freunde und Unterhaltungen von dort zurück.",
             ),
             ("The key is damaged", "This device's friends key can't be read any more. Start anew here, then pair this device once more with another one of yours: friends and conversations come back from there."),
         ),
@@ -882,6 +885,11 @@ pub fn trouble(id: &str, english: bool) -> Words {
             english,
             ("Von einer Testversion", "Die Freunde auf diesem Gerät stammen aus einer Testversion von n0te und lassen sich nicht übernehmen. Fang hier neu an."),
             ("From a test version", "Friends on this device come from a test version of n0te and can't be taken over. Start anew here."),
+        ),
+        "newer_own" => words(
+            english,
+            ("Ein anderes Gerät ist neuer", "Eins deiner Geräte hat ein neueres n0te und sagt etwas, das dieses hier noch nicht versteht. Aktualisiere n0te hier."),
+            ("Another device is newer", "One of your devices has a newer n0te and says something this one doesn't understand yet. Update n0te here."),
         ),
         "newer" => words(
             english,
@@ -927,8 +935,8 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
         "unheard" => words(english, ("Weiß es noch nicht", "Bis dahin schreibt {} noch an das entfernte Gerät."), ("Doesn't know yet", "Until then {} still writes to the removed device.")),
         "removed_here" => words(
             english,
-            ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
-            ("This device was removed", "Another device of yours took it off your list. Friends are off here. If that wasn't you, say so: your friends then compare the four words with you again."),
+            ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus, und der Abgleich mit deinen Geräten ruht. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
+            ("This device was removed", "Another device of yours took it off your list. Friends are off here, and syncing with your devices is paused. If that wasn't you, say so: your friends then compare the four words with you again."),
         ),
         "own" => words(
             english,
@@ -985,7 +993,7 @@ mod tests {
                 let w = doubt(d, "Lena", "Alex", en).unwrap();
                 assert!(!w.title.is_empty() && !format!("{w:?}").contains("{}"), "{d}");
             }
-            for t in ["busy", "newer", "old", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
+            for t in ["busy", "newer", "newer_own", "old", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
                 assert!(!trouble(t, en).title.is_empty());
             }
         }

@@ -59,6 +59,7 @@ pub struct FriendsOverview {
     pub unread: u32,
     pub waiting: u32,
     pub removed: Vec<FriendsRemoved>,
+    pub newer_own: bool,
     pub paused: Vec<FriendsPausedDevice>,
     pub twin: Option<FriendsTwin>,
 }
