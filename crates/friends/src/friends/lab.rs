@@ -40,6 +40,10 @@ impl Root {
     pub(super) fn open(&self, n: u8, seed: u64) -> Friends {
         Friends::open_fast(&self.dir(n), Box::new(SeededRandom::new(seed))).unwrap()
     }
+    pub(super) fn open_again(&self, n: u8, f: Friends) -> Friends {
+        drop(f);
+        self.open(n, 77)
+    }
     pub(super) fn person(&self, n: u8, name: &str) -> Friends {
         drop(Friends::create(&self.dir(n), name, 0, [n; 32], "Tablet", T, Box::new(SeededRandom::new(n as u64))).unwrap());
         self.open(n, 100 + n as u64)
@@ -47,7 +51,7 @@ impl Root {
     pub(super) fn device(&self, of: &mut Friends, n: u8, now: Millis) -> Friends {
         let mut rng = SeededRandom::new(n as u64);
         let new = NewDevice::new([n; 32], "Zweites", &mut rng);
-        let b = of.add_device(&new.entry(now), now).unwrap();
+        let b = of.add_device(&new.entry(now), &[n; 32], now).unwrap();
         drop(Friends::join(&self.dir(n), new, &b, Box::new(rng)).unwrap());
         self.open(n, 100 + n as u64)
     }

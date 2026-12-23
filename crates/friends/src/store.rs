@@ -9,11 +9,13 @@
 //! Every file begins with two numbers: which format it was written in, and which one is needed to
 //! read it. Fields that are only added ([`crate::codec`]) raise the first; anything an older n0te
 //! can't make sense of raises the second. Then the older one says "braucht ein neueres n0te" and
-//! touches nothing. A newer one reads every older format: it knows the first number.
+//! touches nothing ([`Error::Newer`]). A newer one reads every older format since the first release: it
+//! knows the first number. The vault has the same head ([`wrap`]); so has a list of devices its own
+//! number.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -24,9 +26,12 @@ use crate::{Error, Result};
 
 const MAGIC: &[u8; 4] = b"n0f1";
 const LOG_MAGIC: &[u8; 4] = b"n0l1";
-/// The format this n0te writes, and the oldest one that can read it.
-const FORMAT: u8 = 1;
-const NEEDS: u8 = 1;
+/// The format this n0te writes, and which one has to be known to read it.
+const FORMAT: u8 = 2;
+const NEEDS: u8 = 2;
+/// The oldest format that is still read. (1 was only in test versions before the first release with
+/// friends.) From here on this number stays: whoever raises FORMAT teaches [`today`] the old one.
+const OLDEST: u8 = 2;
 /// Magic, the two numbers, checksum.
 const HEAD: usize = 14;
 /// The same with the snapshot's name in front of the checksum.
@@ -48,6 +53,33 @@ fn sum(numbers: &[u8], data: &[u8]) -> [u8; 8] {
     h.finalize().as_bytes()[..8].try_into().expect("8 bytes")
 }
 
+/// The numbers, a checksum and the bytes: as every file lies on the disk, and the vault too.
+pub(crate) fn wrap(magic: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    [&magic[..], &[FORMAT, NEEDS], &sum(&[FORMAT, NEEDS], data), data].concat()
+}
+/// Back again. [`Error::Newer`], [`Error::TooOld`], or [`Error::Unreadable`]: really damaged.
+pub(crate) fn unwrap(magic: &[u8; 4], b: &[u8]) -> Result<Vec<u8>> {
+    if b.len() < HEAD || b[..4] != *magic || b[6..HEAD] != sum(&b[4..6], &b[HEAD..]) {
+        return Err(Error::Unreadable);
+    }
+    known(b[4], b[5])?;
+    Ok(today(b[4], b[HEAD..].to_vec()))
+}
+fn known(format: u8, needs: u8) -> Result<()> {
+    if needs > FORMAT {
+        Err(Error::Newer)
+    } else if format < OLDEST {
+        Err(Error::TooOld)
+    } else {
+        Ok(())
+    }
+}
+/// What an older format said, as this one says it. (There is only one so far. Fields that were only
+/// added need nothing here.)
+fn today(_format: u8, data: Vec<u8>) -> Vec<u8> {
+    data
+}
+
 /// What has to hold for something before it counts, from the disk or for it.
 pub(crate) trait Whole: Serialize + DeserializeOwned {
     fn whole(self) -> Result<Self>;
@@ -55,6 +87,10 @@ pub(crate) trait Whole: Serialize + DeserializeOwned {
 
 fn copy_of(name: &str) -> String {
     name.replace(".bin", ".copy")
+}
+
+fn log_head(b: &[u8]) -> bool {
+    b.len() >= LOG_HEAD && b[..4] == *LOG_MAGIC && b[LOG_HEAD - 8..LOG_HEAD] == sum(&b[4..6], &b[6..LOG_HEAD - 8])
 }
 
 /// A log as it lies on the disk.
@@ -103,10 +139,7 @@ impl Store {
         let path = self.path(name);
         let tmp = path.with_extension("tmp");
         let mut f = self.create(&tmp)?;
-        f.write_all(MAGIC)?;
-        f.write_all(&[FORMAT, NEEDS])?;
-        f.write_all(&sum(&[FORMAT, NEEDS], data))?;
-        f.write_all(data)?;
+        f.write_all(&wrap(MAGIC, data))?;
         if self.durable {
             f.sync_all()?;
         }
@@ -132,11 +165,40 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        if b.len() >= HEAD && b[..4] == *MAGIC && b[6..HEAD] == sum(&b[4..6], &b[HEAD..]) {
-            return if b[5] > FORMAT { Err(Error::Newer) } else { Ok(Some(b[HEAD..].to_vec())) };
+        match unwrap(MAGIC, &b) {
+            Ok(b) => Ok(Some(b)),
+            Err(Error::Unreadable) => {
+                self.set_aside(name);
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
-        self.set_aside(name);
-        Ok(None)
+    }
+
+    /// Whether another version wrote any of it that can't be read here: asked before anything in
+    /// the folder is touched.
+    pub(crate) fn ask_version(&self) -> Result<()> {
+        // (Not what was set aside, and not "lock": Windows lets nobody read it while it is held.)
+        let ours = |f: &PathBuf| f.extension().is_some_and(|e| ["bin", "copy", "loro", "log"].iter().any(|x| e == *x));
+        for f in Self::files(&self.path("")).into_iter().filter(ours) {
+            let (mut head, mut n) = ([0; 6], 0);
+            // What can't be read at all says nothing here; whoever needs it finds out.
+            let Ok(mut file) = fs::File::open(&f) else { continue };
+            while let Ok(k @ 1..) = file.read(&mut head[n..]) {
+                n += k;
+            }
+            let log = head[..4] == *LOG_MAGIC;
+            if n < head.len() || !(log || head[..4] == *MAGIC) || known(head[4], head[5]).is_ok() {
+                continue;
+            }
+            // Only if the numbers are really those that were written: else it is damaged.
+            let Ok(b) = fs::read(&f) else { continue };
+            let right = if log { log_head(&b) } else { b.len() >= HEAD && b[6..HEAD] == sum(&b[4..6], &b[HEAD..]) };
+            if right {
+                known(head[4], head[5])?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn set_aside(&mut self, name: &str) {
@@ -265,12 +327,10 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        if b.len() < LOG_HEAD || b[..4] != *LOG_MAGIC || b[LOG_HEAD - 8..LOG_HEAD] != sum(&b[4..6], &b[6..LOG_HEAD - 8]) {
+        if !log_head(&b) {
             return Ok(Some(Log { base: None, entries: vec![], whole: false }));
         }
-        if b[5] > FORMAT {
-            return Err(Error::Newer);
-        }
+        known(b[4], b[5])?;
         let mut l = Log { base: b[6..LOG_HEAD - 8].try_into().ok(), entries: vec![], whole: true };
         let mut at = LOG_HEAD;
         while at < b.len() {
@@ -293,11 +353,27 @@ impl Store {
 impl Store {
     /// As a later n0te would write it that needs at least itself to be read.
     pub(crate) fn make_newer(&self, name: &str) {
+        self.make(name, FORMAT + 3, FORMAT + 1);
+    }
+    /// As the test versions before the first release wrote it.
+    pub(crate) fn make_old(&self, name: &str) {
+        self.make(name, 1, 1);
+    }
+    fn make(&self, name: &str, format: u8, needs: u8) {
         let mut b = fs::read(self.path(name)).unwrap();
-        (b[4], b[5]) = (FORMAT + 3, FORMAT + 1);
+        renumber(&mut b, format, needs);
+        fs::write(self.path(name), &b).unwrap();
+    }
+}
+#[cfg(test)]
+pub(crate) fn renumber(b: &mut [u8], format: u8, needs: u8) {
+    (b[4], b[5]) = (format, needs);
+    if b[..4] == *LOG_MAGIC {
+        let c = sum(&b[4..6], &b[6..LOG_HEAD - 8]);
+        b[LOG_HEAD - 8..LOG_HEAD].copy_from_slice(&c);
+    } else {
         let c = sum(&b[4..6], &b[HEAD..]);
         b[6..HEAD].copy_from_slice(&c);
-        fs::write(self.path(name), &b).unwrap();
     }
 }
 

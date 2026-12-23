@@ -21,7 +21,7 @@ fn u01_the_finder_comes_back_with_the_old_vault() {
     assert!(lost.removed_here && b.heard() == [(a.me(), true)] && b.my_card().recovery.is_empty());
     now += 60 * DAY;
     let mut x = Friends::restore(&r.0.join("9"), &vault, [9; 32], "Neu", now, Box::new(SeededRandom::new(9))).unwrap();
-    let key = dec::<Bundle>(&vault).unwrap().recovery.unwrap();
+    let key = Bundle::read(&vault).unwrap().recovery.unwrap();
     x.id.me.come_back(&key, lost.id.me.cards(), &x.id.keys.entry([9; 32], "Neu", now), &mut SeededRandom::new(5));
     x.boxes = None;
     x.tell_card(now).unwrap();
@@ -236,6 +236,7 @@ fn what_is_not_believed_is_not_confirmed() {
     talk(&mut a, &mut laptop, &mut now, 6);
     assert_eq!(a.friend(&tablet.me()).unwrap().devices.len(), 2);
     assert_eq!(laptop.heard(), [(a.me(), false)]);
+    assert!(laptop.out.values().any(|i| i.kind == CARD && i.open()), "it goes on trying");
 }
 
 /// Somebody's clock ran far ahead before they were taken out of a group: what the founder has of
@@ -260,6 +261,16 @@ fn the_last_words_of_somebody_whose_clock_ran_ahead() {
     talk(&mut a, &mut m, &mut now, 3);
     assert_eq!(texts(&a, &g), ["vorher", "zuletzt"]);
     a.remove_member(&g, &m.me(), now).unwrap();
+    // First only the new list; what else there is comes later, or when they meet.
+    let from = a.id.endpoint;
+    for d in a.pump(now, &[&Open(vec![b.id.endpoint])]) {
+        if a.out.get(&d.item).is_some_and(|i| i.kind == GROUP) {
+            d.wires.iter().for_each(|w| drop(b.receive(w, Some(&from), now)));
+        }
+        a.sent(d.ticket, Outcome::Handed, now).unwrap();
+    }
+    now += MINUTE;
+    assert!(texts(&b, &g).is_empty() && b.groups()[0].members.len() == 2);
     for _ in 0..4 {
         meet(&mut a, &mut b, &mut now);
     }
@@ -272,13 +283,221 @@ fn a_failed_start_takes_only_its_own_files_away() {
     let r = Root::new("failed-start");
     let mut a = r.person(1, "Alex");
     let vault = a.vault(true, T).unwrap();
-    let mut b: Bundle = dec(&vault).unwrap();
+    let mut b = Bundle::read(&vault).unwrap();
     b.chats.push((a.chat_with(&a.me()), vec![0xFF; 9]));
     let dir = r.0.join("5");
     std::fs::create_dir_all(dir.join("chats")).unwrap();
     std::fs::write(dir.join("chats/alt.loro"), b"alt").unwrap();
-    assert!(Friends::restore(&dir, &enc(&b), [5; 32], "Neu", T, Box::new(SeededRandom::new(5))).is_err());
+    assert!(Friends::restore(&dir, &b.write(), [5; 32], "Neu", T, Box::new(SeededRandom::new(5))).is_err());
     assert!(!Friends::exists(&dir));
     assert_eq!(std::fs::read(dir.join("chats/alt.loro")).unwrap(), b"alt");
     assert!(Friends::restore(&dir, &vault, [5; 32], "Neu", T, Box::new(SeededRandom::new(5))).is_ok());
+}
+
+/// Written by a newer n0te, by an old test version, or really damaged: three different things. Only
+/// for the last one anything is touched. For every kind of file there is.
+#[test]
+fn newer_older_and_damaged_are_told_apart() {
+    let r = Root::new("versions");
+    let mut now = T;
+    let (mut a, mut b, mut k) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Kim"));
+    befriend(&mut a, &mut b, &mut now);
+    let chat = a.chat_with(&b.me());
+    a.create_group("G", &[b.me()], now).unwrap();
+    a.make_code(now).unwrap();
+    a.add_friend(&Code::parse(&k.make_code(now).unwrap()).unwrap(), now).unwrap();
+    talk(&mut a, &mut b, &mut now, 2);
+    // A snapshot and a log behind it.
+    let m = say(&mut a, &chat, "weg", now);
+    a.delete(&chat, &m, now).unwrap();
+    say(&mut a, &chat, "da", now);
+    drop(a);
+    let dir = r.0.join("1");
+    let all = || Store::files(&dir).into_iter().filter(|f| f.file_name().unwrap() != "lock").map(|f| (f.clone(), std::fs::read(f).unwrap())).collect::<Vec<_>>();
+    let open = || Friends::open_fast(&dir, Box::new(SeededRandom::new(1)));
+    let before = all();
+    let kinds: BTreeSet<String> = before.iter().map(|(f, _)| f.strip_prefix(&dir).unwrap()).map(|f| format!("{}/{}", f.parent().unwrap().display(), f.extension().unwrap().display())).collect();
+    for k in ["/bin", "/copy", "friends/bin", "friends/copy", "groups/bin", "pending/bin", "codes/bin", "out/bin", "chats/loro", "chats/log"] {
+        assert!(kinds.contains(k), "{k} {kinds:?}");
+    }
+    for (f, was) in &before {
+        let name = f.strip_prefix(&dir).unwrap().to_str().unwrap().to_string();
+        for old in [false, true] {
+            let s = Store::open(&dir, false).unwrap();
+            if old { s.make_old(&name) } else { s.make_newer(&name) }
+            drop(s);
+            let now = all();
+            let e = open().err().unwrap_or_else(|| panic!("{name} {old}"));
+            assert!(if old { matches!(e, Error::TooOld) } else { matches!(e, Error::Newer) }, "{name} {e:?}");
+            assert_eq!(all(), now, "{name}: nothing is touched");
+            assert!(Friends::exists(&dir) && Friends::create(&dir, "x", 0, [1; 32], "x", T, Box::new(SeededRandom::new(1))).is_err());
+        }
+        // A number that nobody wrote is damage, and that never says "update".
+        let mut b = was.clone();
+        b[5] = 77;
+        std::fs::write(f, &b).unwrap();
+        assert!(open().is_ok(), "{name}");
+        // As it was.
+        Store::files(&dir).into_iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        before.iter().for_each(|(f, b)| std::fs::write(f, b).unwrap());
+    }
+    assert_eq!(texts(&open().unwrap(), &chat), ["da"]);
+}
+
+/// The same for the vault, for what two devices show each other, and for lists of devices.
+#[test]
+fn a_newer_vault_or_list_is_said_and_left_alone() {
+    let r = Root::new("newer-vault");
+    let mut now = T;
+    let (mut a, mut b) = (r.person(1, "Alex"), r.person(2, "Lea"));
+    befriend(&mut a, &mut b, &mut now);
+    let vault = a.vault(true, now).unwrap();
+    let new = NewDevice::new([7; 32], "Neu", &mut SeededRandom::new(7));
+    let as_ = |b: &[u8], format, needs| {
+        let mut b = b.to_vec();
+        crate::store::renumber(&mut b, format, needs);
+        b
+    };
+    let restore = |v: &[u8]| Friends::restore(&r.0.join("8"), v, [8; 32], "Neu", now, Box::new(SeededRandom::new(8))).map(drop);
+    let join = |v: &[u8]| Friends::join(&r.0.join("8"), NewDevice::new([7; 32], "Neu", &mut SeededRandom::new(7)), v, Box::new(SeededRandom::new(8))).map(drop);
+    for f in [&restore as &dyn Fn(&[u8]) -> Result<()>, &join, &Friends::check_vault] {
+        assert!(matches!(f(&as_(&vault, 9, 9)), Err(Error::Newer)));
+        assert!(matches!(f(&as_(&vault, 1, 1)), Err(Error::TooOld)));
+        let mut bad = vault.clone();
+        bad[40] ^= 1;
+        assert!(matches!(f(&bad), Err(Error::Unreadable)));
+        assert!(!Friends::exists(&r.0.join("8")));
+    }
+    // (Written by a newer one, but nothing in it that this one has to know.)
+    assert!(Friends::check_vault(&vault).is_ok() && Friends::check_vault(&as_(&vault, 9, 2)).is_ok());
+    assert!(matches!(a.add_device(&as_(&new.entry(now), 9, 9), &[7; 32], now), Err(Error::Newer)));
+    // Only for the device at the other end, and nobody gets the answer with an entry that every
+    // friend knows.
+    assert!(matches!(a.add_device(&new.entry(now), &[9; 32], now), Err(Error::NotAllowed)));
+    assert!(a.add_device(&new.entry(now), &[7; 32], now).is_ok());
+    assert!(a.add_device(&new.entry(now), &[7; 32], now).is_ok());
+    assert_eq!(a.my_card().device(&new.keys.id()).unwrap().name, "Neu");
+    let copied = |endpoint| write_entry(&crate::person::Entry::claimed(Device { endpoint, ..new.keys.entry([7; 32], "Neu", now).device }));
+    assert!(a.add_device(&copied([9; 32]), &[9; 32], now).is_err() && a.add_device(&copied([7; 32]), &[9; 32], now).is_err());
+    // A friend's list with something new in it.
+    let known = b.friend(&a.me()).unwrap().clone();
+    b.events();
+    let mut newer = a.id.me.clone();
+    newer.make_newer();
+    std::mem::swap(&mut a.id.me, &mut newer);
+    assert!(matches!(Friends::check_vault(&a.bundle(None, false).write()), Err(Error::Newer)));
+    a.tell_card(now).unwrap();
+    talk(&mut a, &mut b, &mut now, 2);
+    assert!(b.events().contains(&Event::Newer { person: a.me() }));
+    assert_eq!(b.friend(&a.me()).unwrap(), &known);
+    assert!(r.open_again(2, b).friend(&a.me()).is_some());
+}
+
+/// Rules 1 and 2 between friends: a word from nobody on the list counts for nothing, and nobody can
+/// call another person's device their own.
+#[test]
+fn a_strangers_word_and_a_foreign_device() {
+    use crate::person::{Entry, Word};
+    let r = Root::new("strangers");
+    let mut now = T;
+    let (mut a, mut b, mut m) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Max"));
+    befriend(&mut a, &mut b, &mut now);
+    befriend(&mut b, &mut m, &mut now);
+    let tablet = r.device(&mut m, 4, now);
+    talk(&mut b, &mut m, &mut now, 3);
+    let on = |b: &Friends, m: &Friends| b.friend(&m.me()).unwrap().devices.iter().map(|d| d.id).collect::<BTreeSet<_>>();
+    let right = BTreeSet::from([m.device(), tablet.device()]);
+    assert_eq!(on(&b, &m), right);
+    let (good, own) = (m.id.me.clone(), m.id.keys.sign.clone());
+    let alex = a.my_card().device(&a.device()).unwrap().clone();
+    let words = [
+        (Secret::new(&mut SeededRandom::new(9)), Word::Off { off: vec![tablet.device()], stay: vec![], against: vec![] }),
+        (own, Word::Device(Entry::claimed(alex))),
+    ];
+    for (by, word) in words {
+        m.id.me = good.clone();
+        m.id.me.forge(&by, word);
+        assert_ne!(enc(m.id.me.cards()), enc(good.cards()));
+        m.tell_card(now).unwrap();
+        talk(&mut b, &mut m, &mut now, 3);
+        assert_eq!(on(&b, &m), right);
+    }
+    // And what he says rightly still arrives.
+    m.id.me = good;
+    m.set_name("Maxi", 0, now).unwrap();
+    talk(&mut b, &mut m, &mut now, 3);
+    assert_eq!(b.friend(&m.me()).unwrap().name, "Maxi");
+}
+
+/// Rule 8 between friends: the lost phone filled the list that Max knows, and another one that the
+/// tablet knows. That the owner took it off still counts for Max.
+#[test]
+fn a_full_list_stops_no_removal_between_friends() {
+    use crate::person::Word;
+    let r = Root::new("full-list");
+    let mut now = T;
+    let (mut b, mut m) = (r.person(2, "Lea"), r.person(3, "Max"));
+    let mut lost = r.device(&mut b, 4, now);
+    befriend(&mut b, &mut m, &mut now);
+    talk(&mut b, &mut lost, &mut now, 3);
+    talk(&mut lost, &mut m, &mut now, 3);
+    let (key, plain) = (lost.id.keys.sign.clone(), lost.id.me.clone());
+    let mut rng = SeededRandom::new(5);
+    for who in [&mut m, &mut b] {
+        lost.id.me = plain.clone();
+        for _ in 0..60 {
+            let k = DeviceKeys::new(&mut rng);
+            lost.id.me.forge(&key, Word::Device(k.entry([9; 32], "x", 0)));
+        }
+        lost.tell_card(now).unwrap();
+        talk(&mut lost, who, &mut now, 3);
+    }
+    assert!(m.friend(&b.me()).unwrap().device(&lost.device()).is_some());
+    if b.is_removed() { b.settle_devices(&[], now).unwrap(); } else { b.remove_device(&lost.device(), &[], now).unwrap(); }
+    talk(&mut b, &mut m, &mut now, 3);
+    let on: Vec<DeviceId> = m.friend(&b.me()).unwrap().devices.iter().map(|d| d.id).collect();
+    assert_eq!(on, [b.device()]);
+}
+
+/// Only a device's own word makes its earlier word needless: with a helper the lost phone says "the
+/// phone is off, and the tablet too", which is more than the owner said. For friends the tablet
+/// doesn't just disappear.
+#[test]
+fn nobody_speaks_over_the_owners_removal() {
+    use crate::person::Word;
+    let r = Root::new("speaks-over");
+    let mut now = T;
+    let (mut b, mut m) = (r.person(2, "Lea"), r.person(3, "Max"));
+    let mut lost = r.device(&mut b, 4, now);
+    befriend(&mut b, &mut m, &mut now);
+    talk(&mut b, &mut lost, &mut now, 3);
+    talk(&mut lost, &mut m, &mut now, 3);
+    let helper = DeviceKeys::new(&mut SeededRandom::new(6));
+    lost.id.me.forge(&lost.id.keys.sign.clone(), Word::Device(helper.entry([9; 32], "Tablet", 0)));
+    let off = vec![lost.device(), b.device()];
+    lost.id.me.forge(&helper.sign, Word::Off { off, stay: vec![], against: vec![] });
+    b.remove_device(&lost.device(), &[], now).unwrap();
+    talk(&mut b, &mut m, &mut now, 3);
+    let on = |m: &Friends| m.friend(&b.me()).unwrap().device(&b.device()).is_some();
+    assert!(on(&m) && m.in_doubt().is_empty());
+    lost.tell_card(now).unwrap();
+    talk(&mut lost, &mut m, &mut now, 3);
+    assert!(on(&m) || !m.in_doubt().is_empty(), "the tablet went without a word");
+}
+
+/// The first device says once more that it is the first, with other words: that step is no news, and
+/// what else it brings still counts.
+#[test]
+fn a_second_first_step_is_left_out() {
+    let r = Root::new("second-first");
+    let mut now = T;
+    let (mut b, mut m) = (r.person(2, "Lea"), r.person(3, "Max"));
+    befriend(&mut b, &mut m, &mut now);
+    let (key, e) = (m.id.keys.sign.clone(), m.id.keys.entry([3; 32], "Anders", now));
+    m.id.me.second_root(&key, &e);
+    m.set_name("Maxi", 0, now).unwrap();
+    talk(&mut b, &mut m, &mut now, 3);
+    let max = b.friend(&m.me()).unwrap();
+    assert_eq!((max.name.as_str(), max.devices.len()), ("Maxi", 1));
+    assert_ne!(max.devices[0].name, "Anders");
 }

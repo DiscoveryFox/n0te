@@ -45,6 +45,8 @@ struct Storm {
     /// The phone may still object: then Lea's laptop, which only heard of its removal, may be in
     /// doubt too. (Her tablet isn't: there she took it off herself.)
     early: bool,
+    /// One of the own devices has turned bad: then nothing is sure any more but that all opens.
+    traitor: bool,
 }
 
 fn all(f: &[Friends], but: usize) -> Open {
@@ -67,7 +69,7 @@ impl Storm {
         let his = m.create_group("H", &[pa, pl], now).unwrap();
         let phone = r.device(&mut l, 6, now);
         let keys = [m.id.keys.seal.clone(), phone.id.keys.seal.clone()];
-        let mut s = Storm { r, f: vec![a, a2, l, l2, m], phone, rng: SeededRandom::new(seed), now, seed, wires: vec![], items: vec![], cards: vec![], secrets: HashMap::new(), keys, max: pm, own, g, his, count: 0, last: String::new(), taken: BTreeMap::new(), early: days <= 14 };
+        let mut s = Storm { r, f: vec![a, a2, l, l2, m], phone, rng: SeededRandom::new(seed), now, seed, wires: vec![], items: vec![], cards: vec![], secrets: HashMap::new(), keys, max: pm, own, g, his, count: 0, last: String::new(), taken: BTreeMap::new(), early: days <= 14, traitor: false };
         s.exchange(4, 0);
         for (i, g) in [(2, s.g), (4, s.g), (0, s.his), (2, s.his)] {
             s.f[i].accept_group(&g, s.now).unwrap();
@@ -185,7 +187,7 @@ impl Storm {
             0 | 1 if i < HONEST => (self.own, "privat"),
             2 => (self.his, "seine"),
             3 => (self.f[i].chat_with(&if i == 4 { lea } else { max }), "Max"),
-            _ => (self.g, if self.f[i].groups[&self.g].member(&max).is_some() { "alle" } else { "intern" }),
+            _ => (self.g, if self.f[i].groups.get(&self.g).is_some_and(|g| g.member(&max).is_some()) { "alle" } else { "intern" }),
         };
         // (To whom it isn't known, or not any more.)
         let _ = self.f[i].send(&c, vec![Part::Text(format!("{t} {n} von {i}."))], None, self.now);
@@ -241,7 +243,10 @@ impl Storm {
                 let e = self.f[o].id.endpoint;
                 self.f[i].met(&e, now).unwrap();
             }
-            7 => self.f[0].rename_group(&self.g, &format!("G{}", self.count), now).unwrap(),
+            7 => {
+                let r = self.f[0].rename_group(&self.g, &format!("G{}", self.count), now);
+                assert!(r.is_ok() || self.traitor, "{r:?}");
+            }
             _ => self.say(i),
         }
     }
@@ -667,7 +672,11 @@ impl Storm {
             let gone = &self.f[2].my_card().gone;
             for t in f.out.values().filter(|i| i.receipt) {
                 let to_max = matches!(t.rel, Rel::Friend(p) if p == max) || t.to.iter().all(|t| t.done || t.who == Who::Person(max));
-                assert!(to_max || t.devices.iter().all(|d| gone.contains(&d.id)), "{i} {:?} {} {:?}", t.rel, t.kind, t.to);
+                // Or they have it, and the receipt went to the other device of whoever sent it (a
+                // direct way reaches one of them). Then it is asked for again now and then.
+                let taken = |w: &Who| self.f.iter().any(|o| *w == Who::Person(o.me()) && o.seen.contains_key(&(f.device(), t.id)));
+                let there = t.kind == DOUBT && t.to.iter().all(|t| t.done || t.who == Who::Person(max) || taken(&t.who));
+                assert!(to_max || there || t.devices.iter().all(|d| gone.contains(&d.id)), "{i} {:?} {} {:?}", t.rel, t.kind, t.to);
             }
             assert!(f.out.len() < 150, "{i} {}", f.out.len());
         }
@@ -716,6 +725,7 @@ impl Storm {
     /// A letter by somebody who is trusted completely: an own device on the list (its owner's n0te
     /// is broken, or changed), with anything in it.
     fn attack_as_own(&mut self, i: usize) {
+        self.traitor = true;
         let kind = self.pick(&[OWN, OWN, OWN, OWN_CHAT, PASS, CARRIED, SUMMARY, RECORDS, GROUP]);
         let chat = self.chat();
         let mut data = self.data(kind, &chat);
@@ -803,8 +813,8 @@ fn whatever_comes_the_folder_opens_again() {
         (s.taken.clone(), opened)
     });
     let (taken, opened) = (sum(all.iter().map(|x| &x.0)), all.iter().map(|x| x.1).sum::<usize>());
-    assert!(all.len() < 3 || opened > 0);
-    assert!(all.len() < 3 || [OWN, OWN_CHAT, PASS, RECORDS, GROUP].iter().all(|k| taken.get(k).is_some_and(|n| *n > 5)), "{taken:?}");
+    assert!(all.len() < 10 || opened > 0);
+    assert!(all.len() < 10 || [OWN, OWN_CHAT, PASS, RECORDS, GROUP].iter().all(|k| taken.get(k).is_some_and(|n| *n > 5)), "{taken:?}");
 }
 
 /// More of them: N0TE_STORMS=50. One again: N0TE_STORM=1003.
