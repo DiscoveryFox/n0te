@@ -6,6 +6,22 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [1.0.0-alpha.2] - 2026-12-23
+
+The second preview of n0te 1.0. It is a pre-release and may have faults, so make a backup before
+you try it. With "Vorabversionen anbieten" on (Einstellungen › Über n0te), n0te offers it by
+itself.
+
+### New notebook
+
+- The folder is chosen in columns, one per level: a tap on a folder shows what lies in it beside
+  it, so subfolders are found without opening menus. The same on the laptop, Windows, iPad and
+  Android, on the desk and in the opened notebook.
+- A new folder is made in the column where it belongs ("Neuer Ordner"), at any level.
+- On the desk, a search finds folders by any part of their path, and the folders used last are one
+  tap away.
+- In narrow windows and on phones two columns always fit.
+
 ## [1.0.0-alpha.1] - 2026-12-23
 
 A preview of n0te 1.0: your own bars, designs for the whole app, new settings, and your devices

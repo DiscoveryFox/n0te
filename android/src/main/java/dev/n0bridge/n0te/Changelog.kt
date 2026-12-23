@@ -11,6 +11,12 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("1.0.0-alpha.2", "23. Dez. 2026", "Ordner in Spalten", listOf(
+            "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut",
+            "Neues Notizbuch: Der Ordner wird in Spalten gewählt, eine je Ebene. Ein Tipp auf einen Ordner zeigt daneben, was darin liegt; auch im aufgeklappten Notizbuch",
+            "„Neuer Ordner“ steht in jeder Spalte und legt ihn genau dort an",
+            "Eine Suche findet Ordner über jeden Teil ihres Pfads, und die zuletzt benutzten sind einen Tipp entfernt",
+        )),
         Entry("1.0.0-alpha.1", "23. Dez. 2026", "Vorschau auf 1.0: deine Leisten, Designs und Geräte", listOf(
             "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut. Weitere Vorabversionen kommen nur mit „Vorabversionen anbieten“ (Einstellungen › Über n0te)",
             "Freunde (in der Bibliothek): per QR-Code oder Link, Chat mit Text und Handschrift, Seiten, Dateien, Zettel, Notizbücher teilen, Gruppen mit Lerngruppe; verschlüsselt und ohne Konto. Am iPad kommen Nachrichten nur, solange n0te offen ist, am Laptop meldet n0te sie nur bei offenem Fenster, und sind alle eigenen Geräte weg, fügst du Freunde neu hinzu (keine Kopie in der Cloud). Die Verschlüsselung hat noch niemand von außen geprüft: nichts schreiben, was geheim bleiben muss. Ein verlorenes Gerät gleich entfernen",
