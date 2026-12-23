@@ -38,7 +38,10 @@ pub struct World {
     /// The own code ("": [`LINK`]).
     pub code: String,
     n: u32,
+    /// A real engine that answers instead (friends_engine.rs).
+    pub real: Option<Real>,
 }
+pub type Real = Arc<dyn Fn(&[String]) -> Result<String, String> + Send + Sync>;
 
 fn world() -> &'static Arc<Mutex<World>> {
     static WORLD: OnceLock<Arc<Mutex<World>>> = OnceLock::new();
@@ -67,7 +70,12 @@ fn world() -> &'static Arc<Mutex<World>> {
                             continue;
                         }
                         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-                        let out = if a.first() == Some(&"friends") { w.lock().unwrap().answer(&a[1..]) } else { Ok("{}".into()) };
+                        let real = w.lock().unwrap().real.clone();
+                        let out = match (a.first() == Some(&"friends"), real) {
+                            (true, Some(r)) => r(&args[1..]),
+                            (true, None) => w.lock().unwrap().answer(&a[1..]),
+                            _ => Ok("{}".into()),
+                        };
                         let line = match out {
                             Ok(out) => serde_json::json!({ "ok": true, "out": out }),
                             Err(e) => serde_json::json!({ "ok": false, "out": e, "error": e }),

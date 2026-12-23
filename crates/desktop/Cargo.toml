@@ -131,3 +131,14 @@ n0te-sync.workspace = true
 png = "0.18"
 # QR codes to scan in the webcam tests (the crate iced's qr_code widget draws with).
 qrcode = { version = "0.13", default-features = false }
+# The windows with real engines (tests/friends_engine.rs): the relays and the Drive of
+# friends-net's tests (crates/friends-net/tests/common), all on 127.0.0.1.
+n0te-cloud.workspace = true
+n0te-friends.workspace = true
+n0te-friends-net.workspace = true
+data-encoding = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+k256 = { version = "0.14", default-features = false, features = ["schnorr"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+tokio-websockets = { version = "0.13", default-features = false, features = ["client", "server", "getrandom", "rand", "sha1_smol"] }
