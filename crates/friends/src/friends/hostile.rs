@@ -120,7 +120,17 @@ impl Storm {
                     let list = |x: &Item| dec::<GroupNews>(&x.data).is_ok_and(|n| n.signed.id().is_ok_and(|g| g == self.his));
                     let his = |x: &Item| matches!(x.kind, TAKEN | RECEIPT) || (x.kind == GROUP && list(x)) || matches!(x.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == self.his) || x.to.iter().all(|t| t.done || t.who == Who::Person(self.max));
                     let age = (self.f[i].age, item.map(|x| x.tries.clone()));
-                    let ours = i < HONEST && to < HONEST && !item.is_some_and(his);
+                    // A letter that fills gaps and holds something of his that the other one doesn't
+                    // believe: it isn't confirmed, and comes again for half a day.
+                    let refused = |x: &Item| {
+                        x.kind == RECORDS
+                            && x.replace.as_ref().is_some_and(|r| r.starts_with("fill "))
+                            && x.msgs.as_ref().is_some_and(|(c, all)| {
+                                let (here, there) = (self.f[i].chats.get(c), self.f[to].chats.get(c));
+                                all.iter().any(|m| here.and_then(|c| c.record(m)?.head().ok()).is_some_and(|h| h.person == self.max) && there.is_some_and(|c| c.refused.has(m)))
+                            })
+                    };
+                    let ours = i < HONEST && to < HONEST && !item.is_some_and(|x| his(x) || refused(x));
                     if ours {
                         sent += 1;
                         self.last = item.map(|x| format!("{i} to {to}: {:?} {} {:?} born {} sends {:?} at {} by {:?}", x.rel, x.kind, x.replace, x.born, x.to, self.now, d.wires.len())).unwrap_or_default();
