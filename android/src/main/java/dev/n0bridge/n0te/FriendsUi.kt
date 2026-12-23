@@ -130,11 +130,12 @@ fun rememberNow(): Long {
 
 /** A person's round picture: the first letter on their colour; [online] adds the dot, [count] a group's size instead. */
 @Composable
-fun Face(name: String, colour: Int, size: Dp = 40.dp, online: Boolean? = null, count: Int = 0, ground: Color = Ui.Surface) {
+fun Face(name: String, given: Int, size: Dp = 40.dp, online: Boolean? = null, count: Int = 0, ground: Color = Ui.Surface) {
+    val colour = FriendsLogic.faceColour(given)
     Box(Modifier.size(size)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(colour or 0xFF000000.toInt())), contentAlignment = Alignment.Center) {
             if (count > 0) GlyphIcon(Glyph.PEOPLE, Color(FriendsLogic.inkOn(colour)), size * 0.56f)
-            else Text(FriendsLogic.initial(name), color = Color(FriendsLogic.inkOn(colour)), fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold, fontFamily = Type.Sans, maxLines = 1)
+            else Text(FriendsLogic.initial(name), color = Color(FriendsLogic.inkOn(colour)), fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         if (online != null) {
             val d = (size * 0.3f).coerceAtLeast(9.dp)
@@ -143,6 +144,16 @@ fun Face(name: String, colour: Int, size: Dp = 40.dp, online: Boolean? = null, c
         if (count > 0) Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).heightIn(min = 16.dp).widthIn(min = 16.dp).clip(CircleShape).background(ground).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
             Text("$count", color = Ui.Chalk, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
+    }
+}
+
+/** "Mathematische Met…, Seite 12": a long title is shortened, its page stays (as on the devices' tiles). */
+@Composable
+fun PlaceLine(line: String, color: Color, size: Float, weight: FontWeight = FontWeight.Normal) {
+    val (title, page) = remember(line) { placeParts(line) }
+    Row {
+        Text(title, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (page.isNotEmpty()) Text(page, color = color, fontSize = size.sp, fontWeight = weight, maxLines = 1, softWrap = false)
     }
 }
 
@@ -287,7 +298,7 @@ private fun Page(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, two: Bo
             FriendsPage.NewGroup -> NewGroupPage(nav, o)
             is FriendsPage.Group -> GroupPage(nav, host, o, p.chat)
             is FriendsPage.Study -> StudyPage(nav, host, o, p.chat)
-            FriendsPage.Me -> MePage(nav, o)
+            FriendsPage.Me -> MePage(nav, o, two)
             FriendsPage.Ways -> WaysPage(nav, o)
             FriendsPage.Safe -> SafePage(nav)
         }
@@ -302,21 +313,11 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
     var name by remember { mutableStateOf(Settings.personName.ifBlank { PersonName.suggestion() }) }
     var colour by remember { mutableStateOf(FriendsLogic.COLOURS[3]) }
     var wrong by remember { mutableStateOf("") }
-    var found by remember { mutableStateOf<uniffi.n0te_ffi.FriendsVault?>(null) }
     var busy by remember { mutableStateOf(false) }
     FriendsColumn(Ui.word("friends", "Freunde"), { nav.back() }) {
         Plain("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.", size = 18f)
         Plain("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.", muted = true)
         TroubleCards(o)
-        found?.let { v ->
-            val w = remember(v.state) { uniffi.n0te_ffi.friendsVaultWords(v.state) }
-            if (v.state == "found") NoticeCard(w.title, w.text, note = "${v.name}, ${FriendsLogic.count(v.friends.toInt(), "Freund", "Freunde")}") {
-                Btn("Zurückholen", BtnKind.PRIMARY, enabled = !busy) {
-                    busy = true
-                    Friends.call({ it.friendsVaultRestore() }, failed = { busy = false; wrong = it }) { busy = false; Friends.toast("Alle früheren Geräte sind abgemeldet. Hast du noch eins, kopple es neu."); Friends.refresh() }
-                }
-            } else NoticeCard("In der Cloud liegt kein Freunde-Profil.")
-        }
         Column(Modifier.fillMaxWidth().settingsBox().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(name, colour, 56.dp)
@@ -334,10 +335,6 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
                 if (Settings.personName.isBlank()) PersonName.set(name)
                 Friends.call({ it.friendsStart(name.trim(), colour.toUInt()) }, failed = { busy = false; wrong = it }) { busy = false; Friends.refresh() }
             }
-            Btn("Aus der Cloud zurückholen", BtnKind.QUIET, enabled = !busy) {
-                busy = true; wrong = ""
-                Friends.call({ it.friendsVaultFind() }, failed = { busy = false; wrong = it }) { busy = false; found = it }
-            }
         }
     }
 }
@@ -350,17 +347,55 @@ fun TroubleCards(o: FriendsOverview) {
     var sure by remember { mutableStateOf(false) }
     if (o.trouble.isNotEmpty()) {
         val w = remember(o.trouble) { uniffi.n0te_ffi.friendsTroubleWords(o.trouble) }
-        NoticeCard(w.title, w.text, warn = true, buttons = if (o.trouble != "key") null else ({
+        NoticeCard(w.title, w.text, warn = true, buttons = if (!FriendsLogic.anew(o.trouble)) null else ({
             Btn(if (sure) "Wirklich neu anfangen?" else "Hier neu anfangen", BtnKind.DANGER) {
                 if (!sure) sure = true else { sure = false; Friends.call({ it.friendsForget() }) { Friends.refresh() } }
             }
         }))
     }
+    if (o.newerOwn) {
+        val w = remember { uniffi.n0te_ffi.friendsTroubleWords("newer_own") }
+        NoticeCard(w.title, w.text, warn = true)
+    }
+    DeviceCards(o)
+}
+
+/** What has to be said or asked about the own devices: here, and on the settings' page of the devices. */
+@Composable
+fun DeviceCards(o: FriendsOverview) {
+    /** Asked about: every own device there was when the question came. */
+    var which by remember { mutableStateOf<List<FriendsLogic.Own>?>(null) }
     if (o.removedHere) {
         val w = remember { Friends.words.doubt("removed_here", "") }
         NoticeCard(w.first, w.second, warn = true) {
-            Btn("Das war ich nicht", BtnKind.SECONDARY) { Friends.call({ it.friendsNotMe() }) { Friends.toast("Deine Freunde vergleichen die vier Wörter noch einmal mit dir."); Friends.refresh() } }
+            Btn("Das war ich nicht", BtnKind.SECONDARY) { which = FriendsLogic.allOwn(o) }
             Btn("Ja, das war ich", BtnKind.PRIMARY) { Friends.call({ it.friendsForget() }) { Friends.refresh() } }
+        }
+    } else if (o.unclear.isNotEmpty()) {
+        val w = remember { Friends.words.doubt("own", "") }
+        NoticeCard(w.first, w.second, warn = true) { Btn("Geräte auswählen", BtnKind.PRIMARY) { which = FriendsLogic.allOwn(o) } }
+    }
+    // Another own device took these off: nothing goes there or comes from there until it is answered.
+    // (While the devices are in question that one question covers these, too.)
+    if (o.unclear.isEmpty()) o.paused.forEach { p ->
+        val w = remember(p) { Friends.words.paused(FriendsLogic.deviceName(p.name), p.by) }
+        NoticeCard(w.first, w.second, warn = true) {
+            // Without friends nobody can say which devices are theirs: the two simply go on.
+            Btn("Nein", BtnKind.SECONDARY) { if (o.ready) which = FriendsLogic.allOwn(o) else Friends.call({ it.friendsPausedAnswer(p.id, false) }) { Friends.refresh() } }
+            Btn("Ja, entkoppeln", BtnKind.PRIMARY) { Friends.call({ it.friendsPausedAnswer(p.id, true) }) { Friends.refresh(); SyncHub.refreshDevices() } }
+        }
+    }
+    o.removed.forEach { r ->
+        val w = remember(r) { uniffi.n0te_ffi.friendsRemovedWords(r) }
+        NoticeCard(w.title, w.text) { Btn("Verstanden", BtnKind.PRIMARY) { Friends.call({ it.friendsRemovedRead(r.id) }) { Friends.refresh() } } }
+    }
+    which?.let { all ->
+        DevicesDialog("Welche davon gehören dir?", "Was du nicht auswählst, wird für immer entfernt und entkoppelt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.", FriendsLogic.Question(all), "Diese sind meine", { which = null }) { mine, others ->
+            // Who isn't named goes for good, so nobody may be missing who turned up meanwhile.
+            Friends.call({ it.friends() }) { now ->
+                if (FriendsLogic.another(now, all)) { which = FriendsLogic.allOwn(now); Friends.toast(ONE_MORE) }
+                else { which = null; Friends.call({ it.friendsSettleDevices(mine, others) }) { Friends.toast("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind."); Friends.refresh(); SyncHub.refreshDevices() } }
+            }
         }
     }
 }
@@ -406,7 +441,7 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
             }
             FriendsLogic.invitations(o).forEach { g ->
                 NoticeCard("${g.invited} lädt dich in „${g.name}“ ein", note = "Alle in der Gruppe sehen deinen Namen und deine Geräte.",
-                    lead = { Face(g.name, FriendsLogic.GROUP_COLOUR, 40.dp, count = maxOf(1, g.members.size)) }) {
+                    lead = { Face(g.name, FriendsLogic.GROUP_COLOUR, 40.dp, count = maxOf(1, FriendsLogic.joined(g))) }) {
                     Btn("Nein", BtnKind.QUIET) { Friends.call({ it.friendsGroupLeave(g.chat) }) { Friends.refresh() } }
                     Btn("Annehmen", BtnKind.PRIMARY) { Friends.call({ it.friendsGroupAccept(g.chat) }) { Friends.refresh(); nav.open(FriendsPage.Talk(g.chat)) } }
                 }
@@ -426,7 +461,7 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
 @Composable
 private fun TalkRow(r: FriendsLogic.Row, on: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(Rows.shape(14f)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Face(r.title, r.colour, 46.dp, online = r.online, count = if (r.online == null) maxOf(1, r.members) else 0, ground = if (on) Ui.Elevated else Ui.Black)
+        Face(r.title, r.colour, 46.dp, online = if (r.former) null else r.online, count = if (r.online == null) maxOf(1, r.members) else 0, ground = if (on) Ui.Elevated else Ui.Black)
         Column(Modifier.weight(1f).padding(start = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(r.title, color = Ui.Chalk, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = Voice.titleFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

@@ -10,6 +10,7 @@ import uniffi.n0te_ffi.FriendPart
 import uniffi.n0te_ffi.FriendRequest
 import uniffi.n0te_ffi.FriendStage
 import uniffi.n0te_ffi.FriendsChat
+import uniffi.n0te_ffi.FriendsDevice
 import uniffi.n0te_ffi.FriendsGroup
 import uniffi.n0te_ffi.FriendsMember
 import uniffi.n0te_ffi.FriendsNews
@@ -124,7 +125,10 @@ object FriendsLogic {
         else -> (if (group) "${who[0].name} " else "") + if (who[0].label.isBlank()) "schreibt gerade …" else "schreibt gerade auf ${who[0].label}"
     }
 
-    fun people(g: FriendsGroup): String = "${count(g.members.size, "Person", "Personen")}, ${g.members.count { it.online && !it.me }} online"
+    /** Who is in it: someone only invited isn't yet. */
+    fun joined(g: FriendsGroup): Int = g.members.count { !it.waiting }
+    fun persons(g: FriendsGroup): String = count(joined(g), "Person", "Personen")
+    fun people(g: FriendsGroup): String = "${persons(g)}, ${g.members.count { it.online && !it.me }} online"
 
     /** "Freunde online" on the settings' start page, and whether its light is on. */
     fun lamp(o: FriendsOverview?): Pair<String, Boolean> {
@@ -142,6 +146,8 @@ object FriendsLogic {
         val chat: String, val title: String, val line: String, val time: String, val unread: Int, val quiet: Boolean, val colour: Int,
         /** Null: a group. */
         val online: Boolean?, val members: Int, val warn: Boolean, val typing: Boolean,
+        /** Someone who is no friend any more: only to be read. */
+        val former: Boolean = false,
     )
 
     const val GROUP_COLOUR = 0xFF6B7280.toInt()
@@ -153,7 +159,81 @@ object FriendsLogic {
         fun sent(m: FriendMessage, name: String): String
         /** Title and text of a doubt. */
         fun doubt(id: String, name: String, founder: String = ""): Pair<String, String>
+        fun paused(name: String, by: String): Pair<String, String>
+        fun wentWith(name: String, others: List<String>): Pair<String, String>
     }
+
+    const val READ_ONLY = "Nur noch zum Nachlesen"
+
+    /** A conversation kept after its friend was removed. */
+    fun former(c: FriendsChat) = c.former.isNotEmpty()
+
+    /** An own device as the person is asked about it: on the list, resting, in question or off already. */
+    data class Own(val id: String, val name: String, val here: Boolean = false, val added: Long = 0)
+
+    fun own(d: FriendsDevice) = Own(d.id, deviceName(d.name), d.`this`, d.added.toLong())
+    fun deviceName(name: String) = name.ifBlank { "Unbekanntes Gerät" }
+
+    /** Under its name in such a question. */
+    fun deviceLine(d: Own, now: Long, tz: TimeZone = TimeZone.getDefault()): String =
+        if (d.here) "Dieses Gerät" else if (d.added == 0L) "" else "Hinzugefügt am ${date(d.added, now, tz)}"
+
+    /**
+     * "Welche davon gehören dir?": every own device there is, on the list, resting and in question.
+     * What isn't named in the answer goes for good, so none may be missing in the question.
+     */
+    fun allOwn(o: FriendsOverview): List<Own> =
+        (o.me.devices.map { own(it) } + o.unclear.map { own(it) } + o.paused.map { Own(it.id, deviceName(it.name)) }).distinctBy { it.id }.sortedByDescending { it.here }
+
+    /** Own devices that came by way of [d]: the person says which of them they have before it goes. */
+    fun brought(o: FriendsOverview, d: FriendsDevice): List<Own> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }.map { own(it) }
+
+    /** Those of them that are off already, maybe the very one that was lost: asked about apart. */
+    fun broughtOff(o: FriendsOverview, d: FriendsDevice): List<Own> = d.bringsOff.filter { x -> x.id != d.id && o.me.devices.none { it.id == x.id } }.map { Own(it.id, deviceName(it.name), added = it.added.toLong()) }
+
+    /**
+     * A question about own devices, exactly as it is on the screen: [devices], and apart below them [off], removed already.
+     * It isn't read anew while it is open; the answer names every one that was shown, as ticked or as not ticked.
+     */
+    data class Question(val devices: List<Own>, val off: List<Own> = emptyList()) {
+        val all get() = devices + off
+        /** Ticked when it opens: only this device, which is never in question. */
+        fun on(d: Own, ticked: Set<String>) = d.here || d.id in ticked
+        fun mine(ticked: Set<String>) = all.filter { on(it, ticked) }.map { it.id }
+        fun others(ticked: Set<String>) = all.filter { !on(it, ticked) }.map { it.id }
+    }
+
+    /**
+     * Against a double tap: a question that came back changed at the tap can't be confirmed for a second,
+     * or the second tap would answer a list nobody has read. The first time it is asked there is no wait.
+     */
+    class Hold {
+        private var shown: Question? = null
+        private var until = 0L
+        fun show(q: Question, now: Long) { if (shown != null && shown != q) until = now + 1000; shown = q }
+        fun left(now: Long) = (until - now).coerceAtLeast(0)
+        /** The answer to [q], or nothing while it rests and when [q] isn't what is on the screen any more. */
+        fun answer(q: Question, ticked: Set<String>, now: Long): Pair<List<String>, List<String>>? = if (q != shown || left(now) > 0) null else q.mine(ticked) to q.others(ticked)
+    }
+
+    /** The question before the lost [d] goes. */
+    fun lost(o: FriendsOverview, d: FriendsDevice) = Question(brought(o, d), broughtOff(o, d))
+
+    /** Whether [now] says of the device [id] that others came with it which the person wasn't [asked] about: then the question comes (again) before it goes. */
+    fun unasked(now: FriendsOverview, id: String, asked: Set<String>): Boolean =
+        now.me.devices.firstOrNull { it.id == id }?.let { d -> (brought(now, d) + broughtOff(now, d)).any { it.id !in asked } } == true
+
+    /** Friends can be started anew here: the key is gone, or they are a test version's. Never for a newer n0te's. */
+    fun anew(trouble: String) = trouble == "key" || trouble == "old"
+
+    /** Whether an own device is in [now] that the question about [asked] didn't name. */
+    fun another(now: FriendsOverview, asked: List<Own>) = allOwn(now).any { d -> asked.none { it.id == d.id } }
+
+    /** The own device behind the paired [node], when others came in through it: taking it off asks about them. */
+    fun letIn(o: FriendsOverview?, node: String): FriendsDevice? = o?.me?.devices?.firstOrNull { it.node == node && !it.`this` && unasked(o, it.id, emptySet()) }
+
+    /** Sync rests with a device of this name: another own one took it off. */
+    fun rests(o: FriendsOverview?, name: String) = o?.paused?.any { it.name == name } == true
 
     fun rows(o: FriendsOverview, typists: Map<String, List<Typist>>, now: Long, w: Words, tz: TimeZone = TimeZone.getDefault()): List<Row> {
         val friends = o.friends.associateBy { it.chat }
@@ -168,7 +248,9 @@ object FriendsLogic {
             val who = typists[chat].orEmpty()
             val last = c?.last
             val doubt = f?.let { doubt(it) }
+            val former = f == null && g == null && c != null && former(c)
             val text = when {
+                former -> if (last == null || last.deleted) READ_ONLY else if (last.mine) "Du: ${w.line(last)}" else w.line(last)
                 doubt != null -> w.doubt(doubt, title).first
                 who.isNotEmpty() -> typing(who, group).orEmpty()
                 last == null && f != null -> if (f.online && f.open.isNotEmpty()) "In „${f.open}“" else presence(f, now, tz)
@@ -180,7 +262,7 @@ object FriendsLogic {
                 else -> w.line(last)
             }
             return Row(chat, title, text, rowTime(last?.at?.toLong() ?: 0L, now, tz), c?.unread?.toInt() ?: 0, c?.quiet ?: (f?.rules?.quiet == true),
-                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.members?.size ?: 0, doubt != null, who.isNotEmpty())
+                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.let { joined(it) } ?: 0, doubt != null, who.isNotEmpty(), former)
         }
         val have = o.chats.mapTo(HashSet()) { it.chat }
         val rest = (o.friends.map { it.chat } + o.groups.map { it.chat }).filter { it !in have }.mapNotNull { row(it, null) }
@@ -468,14 +550,22 @@ object FriendsLogic {
     fun memberLine(m: FriendsMember, founder: String): String = listOfNotNull(
         if (m.me) "du" else null,
         if (m.person == founder) "leitet" else null,
-        if (m.leaving) "möchte gehen" else if (m.online && !m.me) "online" else null,
+        if (m.waiting) "eingeladen" else if (m.leaving) "möchte gehen" else if (m.online && !m.me) "online" else null,
     ).joinToString(" · ")
 
     fun founderName(g: FriendsGroup) = g.members.firstOrNull { it.person == g.founder }?.name.orEmpty()
+    /** Someone in a group whose colour nobody told us yet has none (0): grey, not black. */
+    fun faceColour(c: Int) = if (c == 0) GROUP_COLOUR else c
     fun leads(g: FriendsGroup) = g.members.any { it.me && it.person == g.founder }
 
     /** A study room: who is there (not me), and the names of those who aren't. */
-    fun study(g: FriendsGroup): Pair<List<FriendsMember>, List<String>> = g.members.filter { !it.me }.partition { it.online }.let { (a, b) -> a to b.map { it.name } }
+    fun study(g: FriendsGroup): Pair<List<FriendsMember>, List<String>> = g.members.filter { !it.me && !it.waiting }.partition { it.online }.let { (a, b) -> a to b.map { it.name } }
+
+    /** The group's timer and tasks as they are drawn; null: none (then they aren't shown). */
+    fun room(g: FriendsGroup): StudyRoom? = g.study?.let { s ->
+        StudyRoom(StudyRoom.Timer(s.timer.running, s.timer.until.toLong(), s.timer.left.toInt(), s.timer.total.toInt(), s.timer.by),
+            s.tasks.map { StudyRoom.Task(it.id, it.text, it.person, it.name, it.done, it.doneBy) })
+    }
 
     // --- ways ---------------------------------------------------------------------------------
 
@@ -524,6 +614,9 @@ object FriendsLogic {
         is FriendsNews.InDoubt -> w.doubt(if (n.group.isEmpty()) "in_doubt" else "group", n.name, n.group).let { Notice("d:${n.person}", it.first, it.second) }
         is FriendsNews.DoubtsUs -> w.doubt("doubts_us", n.name).let { Notice("d:${n.person}", it.first, it.second) }
         is FriendsNews.RemovedHere -> w.doubt("removed_here", "").let { Notice("removed", it.first, it.second) }
+        is FriendsNews.DevicesUnclear -> w.doubt("own", "").let { Notice("own", it.first, it.second) }
+        is FriendsNews.Paused -> w.paused(n.name, n.by).let { Notice("paused:${n.name}", it.first, it.second) }
+        is FriendsNews.WentWith -> w.wentWith(n.name, n.others).let { Notice("went:${n.name}", it.first, it.second) }
         is FriendsNews.Damaged -> Notice("damaged", "Freunde: etwas war beschädigt", "n0te hat es beiseite gelegt, der Rest geht weiter.")
         else -> null
     }

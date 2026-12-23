@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,13 +35,14 @@ import androidx.compose.ui.unit.sp
 /** What a group shares while it studies together: one timer and the tasks for today. */
 data class StudyRoom(val timer: Timer, val tasks: List<Task>) {
     /** [until]: when it ends (unix ms) while it runs; [left]: seconds left while it rests; [total]: seconds it started with. */
-    data class Timer(val running: Boolean, val until: Long, val left: Int, val total: Int)
+    data class Timer(val running: Boolean, val until: Long, val left: Int, val total: Int, val by: String = "")
     /** [person] "": nobody has taken it. */
-    data class Task(val id: String, val text: String, val person: String, val name: String, val done: Boolean)
+    data class Task(val id: String, val text: String, val person: String, val name: String, val done: Boolean, val doneBy: String = "")
 
     companion object {
         val MINUTES = listOf(5, 15, 25, 45, 60)
         const val USUAL = 25
+        const val MOST = 50
 
         fun seconds(t: Timer, now: Long): Int = if (t.running) ((t.until - now + 999) / 1000).coerceIn(0, 86_400).toInt() else t.left.coerceAtLeast(0)
         /** It ran down (and nobody set it anew). */
@@ -79,7 +81,7 @@ fun StudyTimer(r: StudyRoom, act: (StudyDo) -> Unit) {
             if (pick) UnderMenu({ pick = false }) {
                 MenuSection("Minuten")
                 StudyRoom.MINUTES.forEach { m -> MenuRow(null, "$m Minuten", trailing = if (t.total == m * 60) ({ GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp) }) else null) { pick = false; act(StudyDo.Start(m * 60)) } }
-                if (t.total > 0) { MenuLine(); MenuRow(Glyph.RELOAD, "Zurücksetzen") { pick = false; act(StudyDo.Reset) } }
+                if (t.total > 0) { MenuLine(); MenuRow(Glyph.CLOSE, "Timer beenden") { pick = false; act(StudyDo.Reset) } }
             }
         }
         Spacer(Modifier.weight(1f))
@@ -96,6 +98,15 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
     var text by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         CardTitle("Aufgaben für heute", Modifier.padding(start = 4.dp))
+        // Above the tasks: the keyboard leaves it in view.
+        if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            LinesField(text, "Was ist zu tun?", Modifier.weight(1f).focusRequester(focus)) { text = it.take(200) }
+            Spacer(Modifier.width(6.dp))
+            RoundBtn(Glyph.CLOSE, "Abbrechen") { adding = false; text = "" }
+            RoundBtn(Glyph.CHECK, "Hinzufügen", accent = true, enabled = text.isNotBlank()) { act(StudyDo.Put("", text.trim(), "", false)); text = ""; adding = false }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             r.tasks.forEach { t ->
                 var menu by remember(t.id) { mutableStateOf(false) }
@@ -106,6 +117,7 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
                         Text(StudyRoom.chip(t), color = if (t.done) Ui.Muted else Ui.Chalk, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (menu) UnderMenu({ menu = false }) {
+                        if (t.done && t.doneBy.isNotEmpty()) MenuSection("Erledigt: ${t.doneBy}")
                         if (!t.done && t.person != me) MenuRow(Glyph.HAND, "Ich mache das") { menu = false; act(StudyDo.Put(t.id, t.text, me, false)) }
                         if (t.done) MenuRow(Glyph.UNDO, "Wieder offen") { menu = false; act(StudyDo.Put(t.id, t.text, t.person, false)) }
                         else MenuRow(Glyph.CHECK, "Erledigt") { menu = false; act(StudyDo.Put(t.id, t.text, t.person.ifEmpty { me }, true)) }
@@ -113,13 +125,7 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
                     }
                 }
             }
-            if (!adding) Btn("+ Aufgabe") { adding = true }
-        }
-        if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
-            LinesField(text, "Was ist zu tun?", Modifier.weight(1f)) { text = it.take(200) }
-            Spacer(Modifier.width(6.dp))
-            RoundBtn(Glyph.CLOSE, "Abbrechen") { adding = false; text = "" }
-            RoundBtn(Glyph.CHECK, "Hinzufügen", accent = true, enabled = text.isNotBlank()) { act(StudyDo.Put("", text.trim(), "", false)); text = ""; adding = false }
+            if (!adding && r.tasks.size < StudyRoom.MOST) Btn("+ Aufgabe") { adding = true }
         }
     }
 }

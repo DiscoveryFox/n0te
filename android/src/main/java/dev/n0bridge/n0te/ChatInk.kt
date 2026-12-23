@@ -209,7 +209,7 @@ fun LinesField(value: String, hint: String, modifier: Modifier = Modifier, minLi
     val shape = Rows.shape(minOf(Ui.theme.style.button, 20f))
     Box(modifier.fillMaxWidth().clip(shape).background(Rows.ground).then(if (Ui.theme.style.fill == Fill.TONAL) Modifier else Modifier.border(1.dp, Ui.Border, shape)).heightIn(min = 42.dp).padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Text(hint, color = Ui.Muted, fontSize = 15.sp, maxLines = 1)
-        BasicTextField(value, onChange, minLines = minLines, maxLines = maxLines, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, lineHeight = 21.sp, fontFamily = Type.Sans), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth(),
+        BasicTextField(value, onChange, minLines = minLines, maxLines = maxLines, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, lineHeight = 21.sp, fontFamily = Type.of(Ui.look.fontBody)), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth(),
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences))
     }
 }

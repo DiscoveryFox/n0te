@@ -99,7 +99,7 @@ fun AboutPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, person: St
                 }
             }
         } + groups.map { g ->
-            @Composable { SettingRow(g.name, sub = FriendsLogic.count(g.members.size, "Person", "Personen"), lead = { GlyphIcon(Glyph.PEOPLE, Ui.Muted, 20.dp) }, onPick = { nav.go(FriendsPage.Group(g.chat)) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } }
+            @Composable { SettingRow(g.name, sub = FriendsLogic.persons(g), lead = { GlyphIcon(Glyph.PEOPLE, Ui.Muted, 20.dp) }, onPick = { nav.go(FriendsPage.Group(g.chat)) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } }
         })
         SettingCard("", rows = listOfNotNull(
             { SettingRow("Was ${f.name} darf", onPick = { nav.go(FriendsPage.May(person)) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } },
@@ -222,7 +222,7 @@ fun GroupPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: Stri
             val w = remember(m.name, founder) { Friends.words.doubt("group", m.name, founder) }
             NoticeCard(w.first, w.second, warn = true)
         }
-        SettingCard("${FriendsLogic.count(g.members.size, "Person", "Personen")}, höchstens acht", rows = g.members.map { m -> @Composable { MemberRow(nav, g, m, leads, founder) } })
+        SettingCard("${FriendsLogic.persons(g)}, höchstens acht", rows = g.members.map { m -> @Composable { MemberRow(nav, g, m, leads, founder) } })
         g.members.filter { it.leaving && !it.me }.forEach { Plain("${it.name} möchte gehen und liest vielleicht noch mit.", size = 13f, muted = true) }
         if (leads && !g.out) {
             val rest = o.friends.filter { f -> !f.blocked && !f.inDoubt && g.members.none { it.person == f.person } }
@@ -277,13 +277,12 @@ fun StudyPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: Stri
     val g = o.groups.firstOrNull { it.chat == chat } ?: return FriendsColumn("Lerngruppe", { nav.back() }) {}
     val (here, away) = FriendsLogic.study(g)
     FriendsColumn(g.name, { nav.back() }, right = { RoundBtn(Glyph.SEND, "Gespräch") { nav.go(FriendsPage.Talk(chat)) } }) {
-        // Timer and tasks as soon as the engine has them for this group.
-        val room = Friends.study(chat)
+        val room = remember(g.study) { FriendsLogic.room(g) }
         if (room != null) StudyTimer(room) { Friends.studyDo(chat, it) }
         if (here.isEmpty()) Plain("Gerade ist niemand da. Stups jemanden an, oder schreib in die Gruppe.", muted = true)
         here.forEach { m -> StudyTile(host, o.friends.firstOrNull { it.person == m.person }, m) }
         if (away.isNotEmpty()) Plain("Nicht da: ${away.joinToString(", ")}", size = 13.5f, muted = true)
-        val asleep = g.members.filter { m -> !m.me && !m.online && m.friend }
+        val asleep = g.members.filter { m -> !m.me && !m.online && m.friend && !m.waiting }
         if (asleep.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             asleep.forEach { m -> Btn("${m.name.take(20)} anstupsen", BtnKind.SECONDARY, keepCase = true) { Friends.call({ it.friendsNudge(m.person) }) { ok -> Friends.toast(if (ok) "${m.name} angestupst" else "${m.name} ist gerade nicht verbunden.") } } }
         }
@@ -302,7 +301,7 @@ private fun StudyTile(host: FriendsHost, f: FriendInfo?, m: FriendsMember) {
         Face(m.name, m.colour.toInt(), 44.dp, online = true)
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(m.name, color = Ui.Chalk, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (f == null || f.open.isEmpty()) "Zeigt nicht, wo" else listOf(f.open, f.place).filter { it.isNotEmpty() }.joinToString(" · "), color = Ui.Muted, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            PlaceLine(if (f == null || f.open.isEmpty()) "Zeigt nicht, wo" else listOf(f.open, f.place).filter { it.isNotEmpty() }.joinToString(" · "), Ui.Muted, 13.5f)
         }
         val b = host.beside
         if (f != null && b != null && b.canFollow(f)) RoundBtn(Glyph.EYE, "Folgen", on = b.follows(f)) { b.follow(f) }

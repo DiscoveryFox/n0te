@@ -666,7 +666,7 @@ private fun OrderPanel(
     var held by remember { mutableStateOf<String?>(null) }
     Column(modifier.padding(horizontal = 18.dp, vertical = if (narrow) 12.dp else 18.dp), verticalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 11.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("So wird das PDF", color = Ui.Chalk, fontSize = 17.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (friends) "In dieser Reihenfolge" else "So wird das PDF", color = Ui.Chalk, fontSize = 17.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text(if (n == 1) "1 Seite" else "$n Seiten", color = Ui.Muted, fontSize = 13.sp)
         }
         if (n == 0) Text("Keine Seite gewählt", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
