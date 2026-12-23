@@ -33,6 +33,25 @@ class LibraryMovesTest {
         assertNull(LibraryOrg.folderOf("tag:Uni"))
     }
 
+    @Test fun theFoldedSidebarsRowsWinOverTheTilesBehindThem() {
+        fun r(l: Float, t: Float, r: Float, b: Float) = androidx.compose.ui.geometry.Rect(l, t, r, b)
+        fun at(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x, y)
+        val targets = mapOf("tile:Uni" to r(20f, 100f, 400f, 200f), "folder:Uni/WS26" to r(10f, 110f, 230f, 150f), "tag:Mathe" to r(10f, 160f, 230f, 190f), "pin" to r(10f, 210f, 230f, 250f))
+        assertEquals("folder:Uni/WS26", LibraryOrg.targetAt(targets, at(100f, 120f), 240f))
+        assertEquals("tag:Mathe", LibraryOrg.targetAt(targets, at(100f, 170f), 240f))
+        assertEquals("pin", LibraryOrg.targetAt(targets, at(100f, 220f), 240f))
+        assertNull("hidden behind the sidebar", LibraryOrg.targetAt(targets, at(100f, 105f), 240f))
+        assertEquals("beside it", "tile:Uni", LibraryOrg.targetAt(targets, at(300f, 120f), 240f))
+        assertEquals("tile:Uni", LibraryOrg.targetAt(targets, at(300f, 120f), null))
+    }
+
+    @Test fun aLongTitleOnADevicesTileLeavesItsPage() {
+        assertEquals("Analysis" to ", Seite 4", placeParts("Analysis, Seite 4"))
+        assertEquals("Übung, Seite 3 bis 5" to ", Seite 12", placeParts("Übung, Seite 3 bis 5, Seite 12"))
+        assertEquals("Bibliothek" to "", placeParts("Bibliothek"))
+        assertEquals("Analysis" to " · Seite 4", placeParts("Analysis · Seite 4"))
+    }
+
     @Test fun coversAreKindsOnColoursStoredAsTheLaptopDoes() {
         assertEquals("stripes:green", uniffi.n0te_ffi.coverCompose("stripes", "green"))
         assertEquals("initial", uniffi.n0te_ffi.coverCompose("initial", "black"))

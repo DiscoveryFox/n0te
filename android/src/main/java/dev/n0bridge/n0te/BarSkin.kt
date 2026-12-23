@@ -85,9 +85,9 @@ class BarSkin(
                 }
             }
         }
-        // (Pages scroll under the bar here, docked or not: a wash keeps the blots, the colours
-        // and the widths readable.)
-        "blots" -> m.clip(RoundedCornerShape(radius.dp)).background(Ui.Surface.copy(alpha = 0.92f))
+        // (Pages scroll under the bar here, docked or not: it lies on paper of its own, no ink
+        // shows between the blots.)
+        "blots" -> m.clip(RoundedCornerShape(radius.dp)).background(Ui.Surface)
         else -> m.bar(radius)
     }
 

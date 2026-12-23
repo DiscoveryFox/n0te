@@ -63,9 +63,9 @@ impl BarSkin {
                 BarForm::PencilCase => (Some(leather()), mix(leather(), Color::BLACK, 0.3), 1.0, 16.0, Shadow { color: alpha(Color::BLACK, 0.35), offset: Vector::new(0.0, 4.0), blur_radius: 12.0 }),
                 // (The rules are drawn over it: `framed`.)
                 BarForm::Paper => (Some(p().chrome), Color::TRANSPARENT, 0.0, 0.0, soft),
-                // (Blots lie on the page themselves; lying over it, on a wash that keeps the
-                // colours and widths readable.)
-                BarForm::Blots => (floating.then(|| alpha(p().surface, 0.92)), Color::TRANSPARENT, 0.0, radius, Shadow::default()),
+                // (Blots lie on the page themselves; lying over it, on paper of their own: no ink
+                // shows between them.)
+                BarForm::Blots => (floating.then_some(p().surface), Color::TRANSPARENT, 0.0, radius, Shadow::default()),
             };
             container::Style {
                 background: background.map(Background::Color),

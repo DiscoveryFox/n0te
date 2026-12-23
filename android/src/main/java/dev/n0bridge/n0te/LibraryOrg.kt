@@ -44,6 +44,18 @@ object LibraryOrg {
         return to.takeIf { it.isNotEmpty() && it != path }
     }
 
+    /** Below this window width (dp) the library's sidebar is folded away (☰ brings it out). */
+    const val NARROW_DP = 600
+
+    /**
+     * The drop target under [at]; with the sidebar lying over the notebooks ([side]: how wide it
+     * is) only its own rows count on it, not the tiles hidden behind.
+     */
+    fun targetAt(targets: Map<String, androidx.compose.ui.geometry.Rect>, at: androidx.compose.ui.geometry.Offset, side: Float?): String? {
+        fun ofSide(k: String) = k == "pin" || k == "top" || k.startsWith("folder:") || k.startsWith("tag:")
+        return targets.entries.firstOrNull { (k, r) -> r.contains(at) && (side == null || ofSide(k) == at.x < side) }?.key
+    }
+
     /** Every folder (with the ones above it) of [folders] and [extra] (made but still empty), sorted. */
     fun allFolders(folders: Collection<String>, extra: Collection<String> = emptyList()): List<String> {
         val out = sortedSetOf(compareBy<String>({ it.lowercase() }, { it }))

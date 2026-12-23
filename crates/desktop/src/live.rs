@@ -455,12 +455,12 @@ pub struct Device {
     pub online: bool,
 }
 
-pub fn devices() -> Vec<Device> {
-    let Ok(out) = request(&["devices-json"]) else { return Vec::new() };
-    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+/// None: the service didn't say (what was known stays; nothing claims "none paired").
+pub fn devices() -> Option<Vec<Device>> {
+    let out = request(&["devices-json"]).ok()?;
+    let v: Value = serde_json::from_str(&out).ok()?;
     v.as_array()
         .map(|a| a.iter().map(|d| Device { id: d["id"].as_str().unwrap_or_default().into(), name: d["name"].as_str().unwrap_or_default().into(), online: d["online"].as_bool().unwrap_or(false) }).collect())
-        .unwrap_or_default()
 }
 
 /// An invite to a notebook.
