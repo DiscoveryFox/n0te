@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Account, Town, quick, until};
-use n0te_core::friends::{File, FileState, Message, News, Overview, Part, Stage};
+use n0te_core::friends::{File, FileState, Message, News, Overview, Part, Stage, Study};
 use n0te_core::notebook::{Background, SheetSpec};
 use n0te_core::store::Library;
 use n0te_sync::{Engine, EngineOptions, Event, FriendsOptions};
@@ -503,6 +503,28 @@ fn what_a_lost_device_let_in_stays_if_the_user_has_it() {
 }
 
 #[test]
+fn a_conversation_stays_to_be_read_after_its_friend_is_removed() {
+    let town = Town::new("former", 3);
+    let (a, b) = (dev(&town, "Mia"), dev(&town, "Jonas"));
+    befriend(&a, &b);
+    let (c, pb) = (a.chat(&b), b.person());
+    a.say(&b, "Bis morgen");
+    until("he has it", || b.texts(&a) == ["Bis morgen"]);
+    a.friends_remove(&pb, false).unwrap();
+    let row = a.o().chats.into_iter().find(|r| r.chat == c).unwrap();
+    assert_eq!((row.former.as_str(), row.person.as_str(), row.group, row.title.as_str()), (pb.as_str(), "", false, "Jonas"));
+    assert!(a.o().friends.is_empty());
+    assert_eq!(a.friends_messages(&c, "", 9).unwrap().iter().map(|m| m.line(false)).collect::<Vec<_>>(), ["Bis morgen"]);
+    assert!(a.friends_send(&c, vec![Part::Text { text: "x".into() }], "").is_err());
+    a.friends_chat_delete(&c).unwrap();
+    assert!(a.o().chats.is_empty() && a.friends_chat_delete(&c).is_err());
+    assert!(b.friends_chat_delete(&b.chat(&a)).is_err(), "not with a friend");
+    for d in [a, b] {
+        d.clean();
+    }
+}
+
+#[test]
 fn two_devices_with_friends_each_are_a_question_for_the_user() {
     let town = Town::new("twin", 3);
     let (laptop, tablet, jonas, emma) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Jonas"), dev(&town, "Emma"));
@@ -549,6 +571,32 @@ fn a_group_is_joined_by_saying_yes() {
     until("he reads it", || texts(&b) == ["Morgen um drei?"]);
     until("Emma is out", || a.o().groups[0].members.iter().all(|m| m.person != pc || m.leaving));
     assert!(texts(&c).is_empty());
+    // The study room: one timer and one list for all, and no message of it.
+    let room = |d: &Dev| d.o().groups.into_iter().find(|x| x.chat == g).and_then(|x| x.study);
+    assert_eq!(room(&a), Some(Study::default()), "nothing in it yet");
+    assert_eq!(room(&c), None, "Emma isn't in the group");
+    let news = b.news(|n| matches!(n, News::Message { .. }));
+    a.friends_study_timer(&g, "start", 1500).unwrap();
+    let t = a.friends_study_task(&g, "", "Aufgabe 1", "", false).unwrap();
+    until("Jonas sees both", || room(&b).is_some_and(|s| s.timer.running && s.tasks.len() == 1));
+    let (s, now) = (room(&b).unwrap(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64);
+    assert_eq!((s.timer.total, s.timer.by.as_str(), s.tasks[0].id.as_str(), s.tasks[0].text.as_str(), s.tasks[0].person.as_str()), (1500, "Mia", t.as_str(), "Aufgabe 1", ""));
+    assert!((1400..=1500).contains(&s.timer.left) && (now + 1_400_000..=now + 1_510_000).contains(&s.timer.until));
+    b.friends_study_task(&g, &t, "Aufgabe 1", &pb, false).unwrap();
+    until("Mia sees who does it", || room(&a).unwrap().tasks[0].name == "Jonas");
+    a.friends_study_task(&g, &t, "Aufgabe 1", &pb, true).unwrap();
+    b.friends_study_timer(&g, "pause", 0).unwrap();
+    until("both know", || [&a, &b].iter().all(|d| room(d).is_some_and(|s| !s.timer.running && s.timer.until == 0 && s.timer.left > 1400 && s.tasks[0].done && s.tasks[0].done_by == "Mia" && s.tasks[0].name == "Jonas")));
+    b.friends_study_timer(&g, "start", 0).unwrap();
+    until("it goes on", || room(&a).unwrap().timer.running);
+    a.friends_study_timer(&g, "reset", 0).unwrap();
+    a.friends_study_task_delete(&g, &t).unwrap();
+    until("the room is empty", || [&a, &b].iter().all(|d| room(d) == Some(Study::default())));
+    assert!(a.friends_study_task(&g, &t, "Aufgabe 1", "", false).is_err(), "it is gone");
+    assert!(a.friends_study_task(&g, "", " ", "", false).is_err() && a.friends_study_timer(&g, "start", 90_000).is_err() && a.friends_study_timer(&g, "x", 1).is_err());
+    assert!(c.friends_study_timer(&g, "start", 60).is_err());
+    assert_eq!(b.news(|n| matches!(n, News::Message { .. })), news, "nothing to notify of");
+
     // Muted here: said with the news, not counted, nobody else hears of it.
     assert_eq!(b.o().unread, 1);
     b.friends_chat_quiet(&g, true).unwrap();

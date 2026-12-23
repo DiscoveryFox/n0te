@@ -162,7 +162,7 @@ fn q04_what_a_friend_claims_to_have_takes_no_room() {
             have.add(MsgId { device: DeviceId(random(&mut rng)), seq: 1 });
             have.add(MsgId { device: own, seq: 1000 * i + 2 * n });
         }
-        let s = Summary { chat, have, reply: false, refused: Have::default(), checks: vec![], epoch: 0 };
+        let s = Summary { chat, have, reply: false, refused: Have::default(), checks: vec![], epoch: 0, study: None };
         m.post(Rel::Friend(pa), vec![Who::Person(pa)], SUMMARY, enc(&s), None, now + i).unwrap();
     }
     talk(&mut a, &mut m, &mut now, 2);
@@ -305,6 +305,7 @@ fn q09_a_later_version_is_understood() {
         refused: Have,
         checks: Vec<LaterCheck>,
         epoch: u64,
+        study: Option<[u8; 32]>,
         new: Vec<String>,
     }
     #[derive(Serialize)]
@@ -328,7 +329,7 @@ fn q09_a_later_version_is_understood() {
     let checks = (1..4).map(|n| LaterCheck { device: DeviceId([n; 32]), hash: [n; 16], new: 9 }).collect();
     let mut have = Have::default();
     have.add(MsgId { device: DeviceId([1; 32]), seq: 5 });
-    let later = LaterSummary { chat: ChatId([1; 32]), have: have.clone(), reply: true, refused: Have::default(), checks, epoch: 7, new: vec!["x".into()] };
+    let later = LaterSummary { chat: ChatId([1; 32]), have: have.clone(), reply: true, refused: Have::default(), checks, epoch: 7, study: None, new: vec!["x".into()] };
     let s: Summary = dec(&enc(&later)).unwrap();
     assert_eq!((s.chat, s.reply, s.epoch, s.checks.iter().map(|c| c.device.0[0]).collect::<Vec<_>>()), (ChatId([1; 32]), true, 7, vec![1, 2, 3]));
     assert!(s.have == have);
