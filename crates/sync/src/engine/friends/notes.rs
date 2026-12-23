@@ -25,6 +25,8 @@ pub(super) struct Notes {
     /// Node ids of own devices that were taken off the profile: they don't get it back by merely
     /// asking (a lost device is still paired with those that haven't heard of it).
     pub gone: BTreeSet<String>,
+    /// Own devices (node ids) this one took on the profile, that haven't shown up with it yet.
+    pub awaited: BTreeMap<String, Millis>,
     /// Friends whose n0te is newer, and whose card was refused.
     pub newer: BTreeSet<String>,
     pub odd: BTreeSet<String>,
