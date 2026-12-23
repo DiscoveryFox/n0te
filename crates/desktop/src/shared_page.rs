@@ -1048,7 +1048,10 @@ impl Encoder {
 
     /// A picture waits or is being encoded.
     fn busy(&self) -> bool {
-        self.shared.working.load(std::sync::atomic::Ordering::SeqCst) || self.shared.slot.lock().map(|s| s.0.is_some()).unwrap_or(false)
+        // Both under the lock: the encoder takes a picture and says "working" under it, so one
+        // just taken can't be missed by both questions.
+        let slot = self.shared.slot.lock().unwrap_or_else(|p| p.into_inner());
+        slot.0.is_some() || self.shared.working.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
