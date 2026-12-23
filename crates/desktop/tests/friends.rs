@@ -516,7 +516,7 @@ fn own_devices_that_disagree_are_asked_about_with_nothing_ticked() {
     h.message(fm(F::OwnTick("gone".into())));
     reload(&mut h);
     tap(&mut h, "own-settle");
-    assert_eq!(heard("settle-devices"), ["settle-devices", "d1", "d2"]);
+    assert_eq!(heard("settle-devices"), ["settle-devices", "d1", "d2", "--", "d3"], "who was seen and not ticked is named");
     reload(&mut h);
     assert_not(&mut h, &["Welche davon gehören dir?", "Deine Geräte sind sich nicht einig"]);
     assert_eq!(h.app.friends.own_doubt, None);
@@ -550,7 +550,7 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     assert_eq!(times("remove-device"), 0);
     assert_shows(&mut h, &["Windows-PC"]);
     tap(&mut h, "yes");
-    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3"]);
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3", "--", "d4"]);
 }
 
 /// A device that is off already may be the very one that was lost: shown apart, and nothing
@@ -582,18 +582,18 @@ fn a_device_that_is_off_already_stays_off_unless_it_is_ticked_by_hand() {
     shot(&mut h, "brought-off");
     h.message(fm(F::Keep("d3".into())));
     tap(&mut h, "yes");
-    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3"]);
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3", "--", "d8"]);
     assert_eq!(there(), ["d1", "d3"]);
     // Nothing ticked, and only such a one: no question about others.
     let mut h = begin("off-alone", &["d8"]);
     assert_not(&mut h, &["Welche hast du noch?"]);
     tap(&mut h, "yes");
-    assert_eq!(heard("remove-device"), ["remove-device", "d2"]);
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "--", "d8"]);
     // Ticked by hand: it comes back.
     let mut h = begin("off-back", &["d8"]);
     tap(&mut h, "own-d8");
     tap(&mut h, "yes");
-    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d8"]);
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "d8", "--"]);
     assert!(there().contains(&"d8".to_string()));
     // Ticked while it still was on the list, then taken off elsewhere: the tick is gone.
     let (mut h, id) = start("off-meanwhile", WIDE);
@@ -615,7 +615,19 @@ fn a_device_that_is_off_already_stays_off_unless_it_is_ticked_by_hand() {
     assert_eq!(times("remove-device"), 0, "asked again");
     assert_shows(&mut h, &["Schon entfernt", "Altes Tablet"]);
     tap(&mut h, "yes");
-    assert_eq!(heard("remove-device"), ["remove-device", "d2"]);
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "--", "d3"]);
+    // One the list knows nothing about has no row: it isn't said to have been seen.
+    let (mut h, id) = start("off-unseen", WIDE);
+    people(&id);
+    with(|w| {
+        w.o.me.devices = devices();
+        w.o.me.devices[1].brings = vec!["d3".into(), "d9".into()];
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "--", "d3"]);
 }
 
 /// Another own device took one off: sync rests until it is answered. "Nein" asks about every own
@@ -643,9 +655,20 @@ fn sync_rests_until_it_is_said_whether_a_removed_device_was_right() {
     tap(&mut h, "own-settle");
     assert_eq!(times("settle-devices"), 0);
     tap(&mut h, "own-settle");
-    let mut said = heard("settle-devices");
-    said[1..].sort();
-    assert_eq!(said, ["settle-devices", "d1", "d7"], "all others go");
+    let said = heard("settle-devices");
+    let cut = said.iter().position(|x| x == "--").unwrap();
+    let (mut mine, mut others) = (said[1..cut].to_vec(), said[cut + 1..].to_vec());
+    mine.sort();
+    others.sort();
+    assert_eq!((mine, others), (vec!["d1".to_string(), "d7".into()], vec!["d2".to_string(), "d3".into(), "d6".into()]), "all others go");
+    // The lists disagree as well: one question, each device once.
+    with(|w| (w.o.me.devices, w.o.unclear, w.o.paused) = (devices(), devices(), vec![phone.clone(), PausedDevice { id: "d3".into(), name: "Altes Tablet".into(), by: "Tablet".into() }]));
+    reload(&mut h);
+    assert_shows(&mut h, &["Deine Geräte sind sich nicht einig"]);
+    assert_not(&mut h, &["Handy wurde von Altes Tablet entfernt. Stimmt das?"]);
+    shot(&mut h, "paused-unclear");
+    assert_eq!(h.app.friends.in_question().iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["d1", "d2", "d3", "d7"]);
+    with(|w| w.o.unclear.clear());
     // Yes: unpaired.
     with(|w| w.o.paused = vec![phone.clone()]);
     reload(&mut h);

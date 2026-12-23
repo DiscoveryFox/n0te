@@ -186,15 +186,18 @@ pub fn use_other(device: &str) -> R<()> {
     ask(&["use-other", device], LONG).map(drop)
 }
 /// `keep`: those of its `brings` the user still has; the others go too.
-pub fn remove_device(id: &str, keep: &[String]) -> R<()> {
-    let args: Vec<&str> = ["remove-device", id].into_iter().chain(keep.iter().map(String::as_str)).collect();
-    go(&args)
+/// `gone`: those shown with it and not ticked; anybody else who goes along is asked about.
+pub fn remove_device(id: &str, keep: &[String], gone: &[String]) -> R<()> {
+    go(&two(&["remove-device", id], keep, gone))
 }
 /// Which own devices belong to the user, of `Overview::unclear`, `paused` and `me.devices` (this
-/// device always does); the others go, for good.
-pub fn settle_devices(mine: &[String]) -> R<()> {
-    let args: Vec<&str> = std::iter::once("settle-devices").chain(mine.iter().map(String::as_str)).collect();
-    go(&args)
+/// device always does); the others go, for good. `others`: those shown and not ticked.
+pub fn settle_devices(mine: &[String], others: &[String]) -> R<()> {
+    go(&two(&["settle-devices"], mine, others))
+}
+/// A command with two lists of devices, "--" between them.
+fn two<'a>(what: &[&'a str], a: &'a [String], b: &'a [String]) -> Vec<&'a str> {
+    what.iter().copied().chain(a.iter().map(String::as_str)).chain(["--"]).chain(b.iter().map(String::as_str)).collect()
 }
 /// The notice about a device that was taken off (`Overview::removed`) was read.
 pub fn removed_read(id: &str) -> R<()> {

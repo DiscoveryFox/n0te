@@ -214,8 +214,9 @@ pub fn own<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
         let b = container(btn(tr("Verstanden"), Kind::Primary, Some(F::RemovedRead(r.id.clone())))).id(id(&format!("read-{}", r.id))).into();
         out.push(notice(&words::removed(r, en()), vec![b], true));
     }
-    // (While it is asked which are theirs, all of them are in that question.)
-    if f.own_doubt.is_none() {
+    // (While it is asked which are theirs, or while that is to be asked, all of them are in that
+    // question.)
+    if f.own_doubt.is_none() && o.unclear.is_empty() {
         for d in &o.paused {
             let name = if d.name.trim().is_empty() { tr("Unbekanntes Gerät") } else { d.name.as_str() };
             let b = |label: &str, kind: Kind, right: bool| -> Element<'a, Message> { container(btn(label, kind, Some(F::Paused(d.id.clone(), right)))).id(id(&format!("paused-{}-{}", if right { "yes" } else { "no" }, d.id))).into() };

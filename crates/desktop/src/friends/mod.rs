@@ -872,14 +872,16 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             // (This device always is the person's; the engine knows that too.)
             let asked = app.friends.in_question();
             let all = asked.iter().map(|d| d.0.clone()).collect::<Vec<_>>();
-            let mine: Vec<String> = asked.into_iter().filter(|d| d.3 || mine.contains(&d.0)).map(|d| d.0).collect();
+            let (mine, others): (Vec<_>, Vec<_>) = asked.into_iter().partition(|d| d.3 || mine.contains(&d.0));
+            let ids = |l: Vec<(String, String, u64, bool)>| l.into_iter().map(|d| d.0).collect::<Vec<_>>();
+            let (mine, others) = (ids(mine), ids(others));
             // One that wasn't there when the question came would go unseen.
             if all.iter().any(|d| !app.friends.own_shown.contains(d)) {
                 app.friends.own_shown = all;
                 app.say(tr("Ein Gerät ist dazugekommen. Schau noch einmal nach."));
                 return Task::none();
             }
-            return call(app, move || api::settle_devices(&mine), |()| Msg::Say(tr("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()));
+            return call(app, move || api::settle_devices(&mine, &others), |()| Msg::Say(tr("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()));
         }
         Msg::Keep(d) => {
             let kept = &mut app.friends.brought.1;
@@ -915,8 +917,11 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
                 app.friends.sure = Some(Sure::Device(d));
                 return Task::none();
             }
-            let keep: Vec<String> = brings.into_iter().map(|b| b.0).filter(|b| app.friends.brought.1.contains(b)).collect();
-            call(app, move || api::remove_device(&d, &keep), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
+            let (keep, mut gone): (Vec<String>, Vec<String>) = brings.into_iter().map(|b| b.0).partition(|b| app.friends.brought.1.contains(b));
+            // (Only those with a row in the question were seen.)
+            let me = app.friends.o.as_ref().map(|o| &o.me.devices);
+            gone.retain(|g| me.is_some_and(|l| l.iter().any(|x| &x.id == g || (x.id == d && x.brings_off.iter().any(|b| &b.id == g)))));
+            call(app, move || api::remove_device(&d, &keep, &gone), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
         }
         Sure::Anew => {
             let f = &mut app.friends;
