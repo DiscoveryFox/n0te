@@ -575,7 +575,9 @@ fn a_group_is_joined_by_saying_yes() {
     let room = |d: &Dev| d.o().groups.into_iter().find(|x| x.chat == g).and_then(|x| x.study);
     assert_eq!(room(&a), Some(Study::default()), "nothing in it yet");
     assert_eq!(room(&c), None, "Emma isn't in the group");
-    let news = b.news(|n| matches!(n, News::Message { .. }));
+    // (A message can be read a moment before the app is told of it.)
+    let news = 1;
+    until("told of the message", || b.news(|n| matches!(n, News::Message { .. })) == news);
     a.friends_study_timer(&g, "start", 1500).unwrap();
     let t = a.friends_study_task(&g, "", "Aufgabe 1", "", false).unwrap();
     until("Jonas sees both", || room(&b).is_some_and(|s| s.timer.running && s.tasks.len() == 1));
