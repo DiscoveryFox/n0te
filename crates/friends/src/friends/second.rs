@@ -470,6 +470,29 @@ fn who_took_it_off_and_no_it_was_not_me() {
     }
 }
 
+/// The same for a friend who had heard of the removal: one of Lea's devices says that it was not her,
+/// the other one, which is on the list too, never took it back. Max can't know which is right.
+#[test]
+fn a_friend_hears_that_a_removal_was_not_the_person() {
+    let r = Root::new("not-the-person");
+    let mut now = T;
+    let (mut tablet, mut max) = (r.person(1, "Lea"), r.person(5, "Max"));
+    befriend(&mut tablet, &mut max, &mut now);
+    let mut phone = r.device(&mut tablet, 2, now);
+    let laptop = r.device(&mut tablet, 3, now);
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    talk(&mut tablet, &mut max, &mut now, 2);
+    let (t, p, l) = (tablet.device(), phone.device(), laptop.device());
+    phone.remove_device(&l, &[], now).unwrap();
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    talk(&mut tablet, &mut max, &mut now, 2);
+    let lea = tablet.me();
+    assert!(max.friend(&lea).unwrap().device(&l).is_none() && max.in_doubt().is_empty());
+    tablet.settle_devices(&[t, p, l], now).unwrap();
+    talk(&mut tablet, &mut max, &mut now, 2);
+    assert_eq!(max.in_doubt(), [(lea, None)]);
+}
+
 /// M5 once more: a laptop that came by the phone, and the tablet hasn't heard of it when the phone is
 /// taken off there. The laptop goes too, may ask once, and the person sorts it out.
 #[test]
