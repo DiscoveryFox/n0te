@@ -508,10 +508,11 @@ private fun FolderColumns(s: NewNotebookState, folders: List<LibraryOrg.Node>, u
             // The column of the chosen folder comes into sight by itself.
             val across = rememberScrollState()
             LaunchedEffect(s.folder, across.maxValue) { if (across.maxValue != Int.MAX_VALUE) across.animateScrollTo(across.maxValue) }
-            Row(frame.height(room).horizontalScroll(across)) {
+            // (Never wider than half the room: the chosen folder and what lies in it are both in sight.)
+            BoxWithConstraints { val wide = minOf(if (big) 232.dp else 186.dp, (maxWidth - 4.dp) / 2); Row(frame.height(room).horizontalScroll(across)) {
                 folderLevels(s.folder).forEach { at ->
                     androidx.compose.runtime.key(at) {
-                        Column(Modifier.width(if (big) 232.dp else 186.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(5.dp)) {
+                        Column(Modifier.width(wide).fillMaxHeight().verticalScroll(rememberScrollState()).padding(5.dp)) {
                             if (at.isEmpty()) Line(Glyph.PAGE, "Ohne Ordner", "", s.folder.isEmpty(), false, false) { pick("") }
                             folders.filter { LibraryOrg.parent(it.path) == at }.forEach { n ->
                                 Line(Glyph.FOLDER, n.name, "", s.folder == n.path, s.folder.startsWith("${n.path}/"), n.hasChildren) { pick(n.path) }
@@ -545,7 +546,7 @@ private fun FolderColumns(s: NewNotebookState, folders: List<LibraryOrg.Node>, u
                         Box(Modifier.width(1.dp).fillMaxHeight().background(words.copy(alpha = 0.12f)))
                     }
                 }
-            }
+            } }
         }
     }
     if (!big) { list(height); return }

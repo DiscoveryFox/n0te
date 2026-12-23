@@ -241,7 +241,7 @@ fn desk_view(app: &App, w: f32, h: f32) -> Element<'_, Message> {
         layer = layer.push(pin(facts).x(w - 250.0).y(by + 214.0 * k));
     }
     let tabs = tab_row(app, w);
-    let strip = container(strip(app, strip_h)).width(w).height(strip_h).center_y(strip_h).padding([0.0, if w < 640.0 { 16.0 } else { 34.0 }]);
+    let strip = container(strip(app, w - if w < 640.0 { 32.0 } else { 68.0 }, strip_h)).width(w).height(strip_h).center_y(strip_h).padding([0.0, if w < 640.0 { 16.0 } else { 34.0 }]);
     column![layer, tabs, container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), strip].into()
 }
 
@@ -288,7 +288,7 @@ fn tab_row(app: &App, w: f32) -> Element<'_, Message> {
 }
 
 /// The choices of the tab chosen, as pictures.
-fn strip(app: &App, height: f32) -> Element<'_, Message> {
+fn strip(app: &App, width: f32, height: f32) -> Element<'_, Message> {
     fn sideways(content: Element<'_, Message>) -> Element<'_, Message> {
         scrollable(container(content).padding(Padding { bottom: 8.0, ..Padding::ZERO })).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(library::scroll_quiet).width(Length::Fill).into()
     }
@@ -296,7 +296,7 @@ fn strip(app: &App, height: f32) -> Element<'_, Message> {
         Tab::Paper => column![sideways(paper_strip(app)), exact_paper(app)].spacing(10).into(),
         Tab::Cover => sideways(cover_strip(app)),
         Tab::Format => column![sideways(format_strip(app)), exact_size(app)].spacing(10).into(),
-        Tab::Folder => folder_strip(app, true, height - 24.0),
+        Tab::Folder => folder_strip(app, true, width, height - 24.0),
         Tab::Extras => extras_strip(app),
     }
 }
@@ -495,7 +495,7 @@ fn folder_line<'a>(ink: Ink, g: Glyph, name: String, within: String, stand: Stan
 /// what lies in it stay in sight, and every column makes a new folder of its own. `big`: the
 /// desk's strip, with a search and the folders used lately above; else the inside cover's.
 /// (Chips of every folder side by side didn't show which lies in which.)
-fn folder_strip(app: &App, big: bool, height: f32) -> Element<'_, Message> {
+fn folder_strip(app: &App, big: bool, width: f32, height: f32) -> Element<'_, Message> {
     let s = &app.shelf;
     let ink = Ink::of(big);
     let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
@@ -528,7 +528,9 @@ fn folder_strip(app: &App, big: bool, height: f32) -> Element<'_, Message> {
         }
         quiet_scroll(list)
     } else {
-        let (wide, letters) = if big { (232.0, 22) } else { (186.0, 16) };
+        // (Never wider than half the room: the chosen folder and what lies in it are both in sight.)
+        let wide = (if big { 232.0f32 } else { 186.0 }).min(((width - 4.0) / 2.0).floor());
+        let letters = ((wide - 65.0) / 7.6) as usize;
         let mut columns = row![];
         for at in folder_levels(&s.new_in) {
             let mut list = column![];
@@ -695,7 +697,7 @@ fn inside_cover(app: &App, w: f32, h: f32) -> Element<'_, Message> {
         .style(|_, _| button::Style::default());
     // (Nothing fills its height inside a scrollable: the spacer only when it doesn't scroll.)
     let spacer: Element<'_, Message> = if h >= 520.0 { Space::new().height(Length::Fill).into() } else { Space::new().height(6).into() };
-    let body = column![title_row, folder_row, folder_strip(app, false, 140.0), text("Cover").size(13.5).color(quiet), swatches, kinds.wrap().vertical_spacing(8), spacer, keep].spacing(18);
+    let body = column![title_row, folder_row, folder_strip(app, false, w - 72.0, 140.0), text("Cover").size(13.5).color(quiet), swatches, kinds.wrap().vertical_spacing(8), spacer, keep].spacing(18);
     // Tall enough: "merken" at the page's foot; else it all scrolls.
     let pad = Padding { top: 32.0, right: 40.0, bottom: 26.0, left: 32.0 };
     let inner: Element<'_, Message> = if h >= 520.0 { container(body).padding(pad).height(h).into() } else { scrollable(container(body).padding(pad)).style(theme::scroll_dark).height(h).into() };
