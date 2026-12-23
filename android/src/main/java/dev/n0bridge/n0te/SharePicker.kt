@@ -719,10 +719,9 @@ private fun OrderPanel(
             }
         }
         if (narrow) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                seg(Modifier.weight(1f))
-                buttons()
-            }
+            // Its own row: beside "Laptop" and "7 teilen" its words don't fit on a phone.
+            seg(Modifier.fillMaxWidth())
+            Row { Spacer(Modifier.weight(1f)); buttons() }
         } else {
             Text("Seitenblätter", color = Ui.Muted, fontSize = 12.5.sp)
             seg(Modifier.fillMaxWidth())
