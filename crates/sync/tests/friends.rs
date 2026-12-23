@@ -126,6 +126,23 @@ fn meet(a: &Dev, b: &Dev) {
     until("they are connected", || there(a, b) && there(b, a));
 }
 
+/// `until`, telling how things stand when it takes too long.
+#[track_caller]
+fn until_all(what: &str, all: &[&Dev], mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !f() {
+        if Instant::now() > end {
+            for d in all {
+                let o = d.o();
+                let names = |v: &[n0te_core::friends::MyDevice]| v.iter().map(|x| format!("{} {}{}", x.name, &x.id[..6], if x.heard { "" } else { "?" })).collect::<Vec<_>>().join(", ");
+                eprintln!("{}: devices [{}] unclear [{}] removed {}", d.root.file_name().unwrap().to_string_lossy(), names(&o.me.devices), names(&o.unclear), o.removed_here);
+            }
+            panic!("waited too long: {what}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn pair(a: &Dev, b: &Dev) {
     let code = a.pair_code().unwrap();
     b.accept_pair(&code).unwrap();
@@ -378,12 +395,12 @@ fn own_devices_that_disagree_ask_whose_they_are() {
     let (laptop, tablet, phone, jonas) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Handy"), dev(&town, "Jonas"));
     befriend(&laptop, &jonas);
     pair(&laptop, &tablet);
-    until("the tablet has the friends", || tablet.person() == laptop.person() && laptop.o().me.devices.iter().all(|d| d.heard));
+    until_all("the tablet has the friends", &[&laptop, &tablet, &phone], || tablet.person() == laptop.person() && laptop.o().me.devices.iter().all(|d| d.heard));
     // (Off for a moment: it doesn't hear of the phone.)
     laptop.friends_set("on", false).unwrap();
     pair(&tablet, &phone);
     let mine = |d: &Dev| d.o().me.devices;
-    until("the phone too", || phone.person() == laptop.person() && mine(&tablet).len() == 3 && mine(&phone).len() == 3);
+    until_all("the phone too", &[&laptop, &tablet, &phone], || phone.person() == laptop.person() && mine(&tablet).len() == 3 && mine(&phone).len() == 3);
     let id = |name: &str| mine(&tablet).into_iter().find(|x| x.name == name).unwrap().id;
     let (l, t, p) = (id("Laptop"), id("Tablet"), id("Handy"));
     assert!(tablet.o().unclear.is_empty());
@@ -394,21 +411,21 @@ fn own_devices_that_disagree_ask_whose_they_are() {
     assert_eq!(mine(&laptop).len(), 2);
     laptop.friends_remove_device(&t, &[]).unwrap();
     laptop.friends_set("on", true).unwrap();
-    until("Jonas knows", || jonas.o().friends[0].devices.len() == 1);
+    until_all("Jonas knows", &[&laptop, &tablet, &phone], || jonas.o().friends[0].devices.len() == 1);
     phone.friends_start("Mia!", 0xff00_8080).unwrap(); // (something the laptop is told)
-    until("the phone hears of it", || phone.o().removed_here && phone.news(|n| matches!(n, News::RemovedHere)) >= 1);
+    until_all("the phone hears of it", &[&laptop, &tablet, &phone], || phone.o().removed_here && phone.news(|n| matches!(n, News::RemovedHere)) >= 1);
     let root = phone.root.clone();
     drop(phone);
     let phone = dev_with(&root, "Handy", |o| o.friends = options(&town));
-    until("still off", || phone.o().removed_here);
+    until_all("still off", &[&laptop, &tablet, &phone], || phone.o().removed_here);
     assert!(phone.o().unclear.iter().any(|d| d.id == l) && phone.o().unclear.iter().any(|d| d.id == p && d.this));
 
     // "The laptop and this one are mine": it goes on, and the laptop is asked too.
     phone.friends_settle_devices(&[l.clone()]).unwrap();
     assert!(!phone.o().removed_here);
-    until("the laptop asks", || laptop.o().unclear.iter().any(|d| d.id == p) && laptop.news(|n| matches!(n, News::DevicesUnclear)) >= 1);
+    until_all("the laptop asks", &[&laptop, &tablet, &phone], || laptop.o().unclear.iter().any(|d| d.id == p) && laptop.news(|n| matches!(n, News::DevicesUnclear)) >= 1);
     laptop.friends_settle_devices(&[p]).unwrap();
-    until("they agree again", || [&laptop, &phone].iter().all(|d| d.o().unclear.is_empty() && !d.o().removed_here && mine(d).len() == 2));
+    until_all("they agree again", &[&laptop, &tablet, &phone], || [&laptop, &phone].iter().all(|d| d.o().unclear.is_empty() && !d.o().removed_here && mine(d).len() == 2));
     assert!([&laptop, &phone].iter().all(|d| mine(d).iter().all(|x| x.id != t)), "the lost one stays off");
     for d in [laptop, tablet, phone, jonas] {
         d.clean();
@@ -421,18 +438,28 @@ fn what_a_lost_device_let_in_stays_if_the_user_has_it() {
     let (laptop, tablet, phone, jonas) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Handy"), dev(&town, "Jonas"));
     befriend(&laptop, &jonas);
     pair(&laptop, &tablet);
-    until("the tablet has the friends", || tablet.person() == laptop.person());
+    until_all("the tablet has the friends", &[&laptop, &tablet, &phone], || tablet.person() == laptop.person());
     pair(&tablet, &phone);
     let mine = |d: &Dev| d.o().me.devices;
-    until("all three know each other", || [&laptop, &tablet, &phone].iter().all(|d| mine(d).len() == 3));
+    until_all("all three know each other", &[&laptop, &tablet, &phone], || [&laptop, &tablet, &phone].iter().all(|d| mine(d).len() == 3));
     let of = |name: &str| mine(&laptop).into_iter().find(|x| x.name == name).unwrap();
     let (t, p) = (of("Tablet"), of("Handy"));
     assert_eq!((t.brings, p.brings), (vec![p.id.clone()], vec![]));
     laptop.friends_remove_device(&t.id, std::slice::from_ref(&p.id)).unwrap();
-    until("the tablet is off", || tablet.o().removed_here);
-    until("the phone knows", || mine(&phone).len() == 2);
-    until("Jonas too", || jonas.o().friends[0].devices.len() == 2);
+    until_all("the tablet is off", &[&laptop, &tablet, &phone], || tablet.o().removed_here);
+    until_all("the phone knows", &[&laptop, &tablet, &phone], || mine(&phone).len() == 2);
+    until_all("Jonas too", &[&laptop, &tablet, &phone], || jonas.o().friends[0].devices.len() == 2);
     assert!(!phone.o().removed_here && phone.o().unclear.is_empty() && laptop.o().unclear.is_empty());
+
+    // It doesn't get back in by itself, though it is still paired with the phone.
+    common::a_while();
+    let ids = |d: &Dev| mine(d).into_iter().map(|d| d.id).collect::<std::collections::BTreeSet<_>>();
+    assert!(tablet.o().removed_here && !ids(&laptop).contains(&t.id) && ids(&laptop).len() == 2);
+    assert_eq!(ids(&laptop), ids(&phone));
+    // Found again, and paired anew by hand: it is back.
+    laptop.remove_device(&tablet.node_id()).unwrap();
+    pair(&laptop, &tablet);
+    until_all("the tablet is back", &[&laptop, &tablet, &phone], || !tablet.o().removed_here && [&laptop, &tablet, &phone].iter().all(|d| mine(d).len() == 3));
     for d in [laptop, tablet, phone, jonas] {
         d.clean();
     }
@@ -559,8 +586,13 @@ fn trouble_with_friends_never_reaches_the_notebooks() {
     let o = a.o();
     assert!(o.ready && o.friends.is_empty());
     assert!(a.friends_code().is_err() && a.friends_notes("nb", "s").is_empty());
-    // Starting anew brings the friends back from the tablet.
+    // Starting anew brings the friends back from the tablet, once the user has paired the two
+    // again: a lost device could ask for the same.
     a.friends_forget().unwrap();
+    until("nothing is wrong any more", || a.o().trouble.is_empty());
+    common::a_while();
+    assert!(a.o().friends.is_empty() && b.o().me.devices.len() == 2);
+    pair(&b, &a);
     until("they are back", || a.o().friends.len() == 1 && a.o().trouble.is_empty());
     for d in [a, b, jonas] {
         d.clean();
