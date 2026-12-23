@@ -12,6 +12,7 @@ use crate::outbox::{ItemId, Rel, Who};
 use crate::codec::{dec, enc};
 use crate::person::{Cards, Entry, PersonId, StepId};
 use crate::store::{unwrap, wrap};
+use crate::study::Signed;
 use crate::{Millis, Result};
 
 pub(crate) const RECORDS: u16 = 1;
@@ -31,6 +32,8 @@ pub(crate) const LIES_AT: u16 = 14;
 pub(crate) const FILE_GOT: u16 = 15;
 /// "I don't know any more which of your devices are yours": nothing in it.
 pub(crate) const DOUBT: u16 = 16;
+/// The timer and the tasks of a group.
+pub(crate) const STUDY: u16 = 17;
 pub(crate) const REQUEST: u16 = 20;
 pub(crate) const REVEAL: u16 = 21;
 pub(crate) const CONFIRM: u16 = 22;
@@ -39,8 +42,8 @@ pub(crate) const PASS: u16 = 31;
 pub(crate) const OWN_CHAT: u16 = 32;
 pub(crate) const SIGNAL: u16 = 40;
 /// All of these, for "that is from a later n0te".
-pub(crate) const KNOWN: [u16; 23] = [
-    RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_WANT, FILE_READY, LIES_AT, FILE_GOT, DOUBT, REQUEST, REVEAL, CONFIRM, OWN, PASS, OWN_CHAT, SIGNAL,
+pub(crate) const KNOWN: [u16; 24] = [
+    RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_WANT, FILE_READY, LIES_AT, FILE_GOT, DOUBT, STUDY, REQUEST, REVEAL, CONFIRM, OWN, PASS, OWN_CHAT, SIGNAL,
 ];
 /// Only in the outbox: records after which there is more. They travel as [`RECORDS`].
 pub(crate) const RECORDS_MORE: u16 = 1001;
@@ -96,6 +99,17 @@ pub(crate) struct Summary {
     pub checks: Vec<Check>,
     /// The list of the group known here: who has a later one brings it.
     pub epoch: u64,
+    /// Of a group: the timer and tasks known here, in one number. Who has others sends them.
+    #[serde(default)]
+    pub study: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct StudyNews {
+    pub chat: ChatId,
+    /// How far the relays' clock is ahead of the sender's.
+    pub off: i64,
+    pub entries: Vec<Signed>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,10 +156,14 @@ pub(crate) struct Own {
     pub refused: BTreeSet<StepId>,
     pub friends: Vec<(PersonId, Friend)>,
     pub removed: Vec<(PersonId, u64)>,
+    /// Those of them whose conversation goes too.
+    pub forget: Vec<PersonId>,
     pub groups: Vec<Group>,
     pub settings: Option<Settings>,
     /// Groups that are gone for good, up to that list.
     pub left: Vec<(ChatId, u64)>,
+    #[serde(default)]
+    pub studies: Vec<StudyNews>,
 }
 
 #[derive(Serialize, Deserialize)]

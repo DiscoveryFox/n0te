@@ -817,7 +817,19 @@ fn many_devices_random_meetings_everything_ends_up_the_same() {
                 w.devs[d].online = !w.devs[d].online;
             }
             _ if i % 10 == 0 => w.restart(d),
-            _ => {}
+            _ => {
+                // They also learn together.
+                let now = w.time(d);
+                let tasks = w.devs[d].f.study(&g, now).unwrap().tasks;
+                let one = tasks.get(w.rng.below(8) as usize).map(|t| t.id);
+                let f = &mut w.devs[d].f;
+                match (i % 4, one) {
+                    (0, _) => f.set_timer(&g, TimerStep::Start(25 * MINUTE), now).unwrap(),
+                    (1, Some(t)) => f.remove_task(&g, &t, now).unwrap(),
+                    (2, Some(t)) => drop(f.put_task(&g, Some(&t), TaskChange { done: Some(true), ..TaskChange::default() }, now).unwrap()),
+                    _ => drop(f.put_task(&g, None, TaskChange { text: Some(format!("Aufgabe {i}")), place: Some(0), ..TaskChange::default() }, now).unwrap()),
+                }
+            }
         }
         w.run(2);
     }
@@ -834,6 +846,8 @@ fn many_devices_random_meetings_everything_ends_up_the_same() {
     let group = w.texts(a, &g);
     for d in 0..7 {
         assert_eq!(w.texts(d, &g), group, "{d}");
+        let tasks = |d: usize| w.devs[d].f.study(&g, w.time(d)).unwrap().tasks;
+        assert!(!tasks(d).is_empty() && tasks(d) == tasks(a), "{d}");
         if owner[d] != c {
             assert_eq!(w.texts(d, &ab).len(), said, "{d}");
             assert_eq!(w.texts(d, &ab), w.texts(a, &ab));
@@ -1034,4 +1048,98 @@ fn whoever_leaves_the_relays_says_so_once() {
     w.run(5);
     assert!(w.relays[0].kept.iter().skip(kept).all(|k| w.devs[b].f.mailboxes(now).iter().any(|m| m.address == k.1)), "only things for her");
     assert_eq!(w.devs[a].f.friend(&w.id(b)).unwrap().name, "Lea");
+}
+
+/// Learning together over a relay: it gets to everybody, nobody is told of it as of a message, and
+/// whoever isn't in the group any more has no say.
+#[test]
+fn a_group_learns_together() {
+    let mut w = World::new("learns");
+    let (a, b, c) = (w.person("Alex"), w.person("Lea"), w.person("Max"));
+    w.befriend(a, b);
+    w.befriend(a, c);
+    w.befriend(b, c);
+    let people = [w.id(b), w.id(c)];
+    let g = w.devs[a].f.create_group("Lernraum", &people, w.now).unwrap();
+    w.relay();
+    w.run(3);
+    w.accept(&[b, c], &g);
+    w.links.clear();
+    w.run(5);
+    let new = |t: &str| TaskChange { text: Some(t.into()), ..TaskChange::default() };
+    let now = w.time(b);
+    w.devs[b].f.set_timer(&g, TimerStep::Start(25 * MINUTE), now).unwrap();
+    let ids: Vec<TaskId> = (0..5).map(|i| w.devs[b].f.put_task(&g, None, new(&format!("Aufgabe {i}")), now).unwrap()).collect();
+    w.run(5);
+    let seen = |w: &World, d: usize| w.devs[d].f.study(&g, w.time(d)).unwrap();
+    for d in [a, b, c] {
+        let s = seen(&w, d);
+        assert_eq!(s.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), ids, "{d}");
+        let t = s.timer.unwrap();
+        assert!(t.running && t.by == w.id(b) && t.left.abs_diff(20 * MINUTE) <= 2 * MINUTE, "{d} {t:?}");
+        let row = w.devs[d].f.chats().into_iter().find(|r| r.chat == g).unwrap();
+        assert!(row.unread == 0 && w.texts(d, &g).is_empty(), "no message and nothing unread");
+    }
+    // Max is away, is taken out, and goes on ticking off.
+    w.devs[c].online = false;
+    let max = w.id(c);
+    w.devs[a].f.remove_member(&g, &max, w.now).unwrap();
+    let now = w.time(c);
+    w.devs[c].f.put_task(&g, Some(&ids[0]), TaskChange { done: Some(true), ..TaskChange::default() }, now).unwrap();
+    let now = w.time(b);
+    w.devs[b].f.remove_task(&g, &ids[1], now).unwrap();
+    w.run(5);
+    w.devs[c].online = true;
+    w.run(20);
+    for d in [a, b] {
+        let s = seen(&w, d);
+        assert_eq!(s.tasks.iter().map(|t| (t.id, t.done)).collect::<Vec<_>>(), [ids[0], ids[2], ids[3], ids[4]].map(|i| (i, None)), "{d}");
+    }
+    assert!(w.devs[c].f.study(&g, w.time(c)).is_none());
+}
+
+/// Somebody who isn't a friend any more: what was written can still be read, and deleted later.
+#[test]
+fn the_conversation_with_a_former_friend_stays_until_it_is_deleted() {
+    let mut w = World::new("former");
+    let (a, b) = (w.person("Alex"), w.person("Max"));
+    w.befriend(a, b);
+    let a2 = w.device(a, "Laptop");
+    w.link(a, b);
+    w.link(a, a2);
+    let chat = w.chat(a, b);
+    w.say(b, &chat, "Hallo");
+    w.run(3);
+    let max = w.id(b);
+    w.devs[a].f.remove_friend(&max, false, w.now).unwrap();
+    w.run(3);
+    w.restart(a);
+    w.say(b, &chat, "Noch da?");
+    w.run(3);
+    for d in [a, a2] {
+        let row = w.devs[d].f.chats().into_iter().find(|r| r.chat == chat).unwrap();
+        assert_eq!((row.title.as_str(), row.friend, row.former), ("Max", None, Some(max)));
+        assert_eq!(w.texts(d, &chat), ["Hallo"]);
+        w.devs[d].f.mark_read(&chat, w.now).unwrap();
+        assert!(w.devs[d].f.send(&chat, vec![Part::Text("x".into())], None, w.now).is_err());
+    }
+    w.devs[a2].f.delete_chat(&chat, w.now).unwrap();
+    w.run(3);
+    w.restart(a);
+    for d in [a, a2] {
+        assert!(w.devs[d].f.chats().is_empty() && w.devs[d].f.chat(&chat).is_none(), "{d}");
+        assert!(w.devs[d].f.delete_chat(&chat, w.now).is_err());
+    }
+    // Friends again: that one can't be deleted without them, and one step does both.
+    w.links.clear();
+    w.befriend(a, b);
+    w.link(a, a2);
+    w.say(a, &chat, "Wieder da");
+    w.run(3);
+    // (Max still has the old ones, and gives them back.)
+    assert_eq!(w.texts(a2, &chat).last().unwrap(), "Wieder da");
+    assert!(w.devs[a].f.delete_chat(&chat, w.now).is_err());
+    w.devs[a].f.remove_friend(&max, true, w.now).unwrap();
+    w.run(3);
+    assert!([a, a2].iter().all(|d| w.devs[*d].f.chats().is_empty()));
 }

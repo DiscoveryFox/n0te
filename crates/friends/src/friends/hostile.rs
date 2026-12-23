@@ -8,6 +8,7 @@
 use super::lab::*;
 use super::*;
 use crate::chat::Known;
+use crate::study::{Body as Line, Clock as Watch, Entry, Job, More, Signed, TaskChange, TimerStep};
 use crate::person::{Barred, Word};
 use crate::testing::SeededRandom;
 
@@ -199,6 +200,28 @@ impl Storm {
         let c = self.pick(&[self.own, self.g, self.his]);
         let now = self.now;
         let mine: Vec<MsgId> = self.f[i].chat(&c).map(|c| c.messages(None, 9).iter().filter(|m| m.id.device == self.f[i].device() && !m.deleted).map(|m| m.id).collect()).unwrap_or_default();
+        // A timer and tasks, as in every group that learns.
+        let g = self.pick(&[self.g, self.his]);
+        if self.chance(40)
+            && let Some(s) = self.f[i].study(&g, now)
+        {
+            let who = self.pick(&[None, Some(self.f[0].me()), Some(self.f[2].me())]);
+            let (n, max) = (self.below(12), self.max);
+            let intern = g == self.g && self.f[i].groups[&g].member(&max).is_none();
+            let text = format!("{} {}", if intern { "intern" } else { "Aufgabe" }, self.count);
+            let task = if s.tasks.is_empty() { None } else { Some(self.pick(&s.tasks)) };
+            // (Nobody takes a tick off his: that is how what he signs is told from what they sign.)
+            let (task, his) = (task.as_ref().map(|t| t.id), task.as_ref().is_some_and(|t| t.text.starts_with("Unfug")));
+            let _ = match (n, task) {
+                (0..=3, _) => self.f[i].put_task(&g, None, TaskChange { text: Some(text), who: Some(who), place: Some(n), ..TaskChange::default() }, now).map(|_| ()),
+                (4..=6, Some(t)) => self.f[i].put_task(&g, Some(&t), TaskChange { done: Some(his || n > 4), ..TaskChange::default() }, now).map(|_| ()),
+                (7, Some(t)) => self.f[i].put_task(&g, Some(&t), TaskChange { text: Some(text), place: Some(0), ..TaskChange::default() }, now).map(|_| ()),
+                (8, Some(t)) => self.f[i].remove_task(&g, &t, now),
+                (9, _) => self.f[i].set_timer(&g, TimerStep::Start(25 * MINUTE), now),
+                (10, _) => self.f[i].set_timer(&g, TimerStep::Pause, now),
+                _ => self.f[i].set_timer(&g, TimerStep::Go, now),
+            };
+        }
         match self.below(20) {
             0 if !mine.is_empty() => {
                 let m = self.pick(&mine);
@@ -433,6 +456,38 @@ impl Storm {
         GroupNews { handovers: if self.chance(50) { news.handovers } else { vec![signed.clone()] }, signed, secret }
     }
 
+    /// Tasks and timers he signs, in anybody's name, and those of others, whole and changed.
+    fn study(&mut self, chat: &ChatId) -> Vec<Signed> {
+        let there: Vec<Signed> = self.f.iter().filter_map(|f| f.boards.get(chat)).flat_map(|b| b.entries.values()).map(|e| e.signed.clone()).collect();
+        let mut v = Vec::new();
+        for _ in 0..1 + self.below(5) {
+            if !there.is_empty() && self.chance(40) {
+                let mut b = enc(&self.pick(&there));
+                if self.chance(50) {
+                    let i = self.below(b.len());
+                    b[i] ^= 1 << self.below(8);
+                }
+                v.extend(dec::<Signed>(&b));
+                continue;
+            }
+            let (key, dev, p) = if self.chance(70) { (self.f[4].id.keys.sign.clone(), self.f[4].device(), self.max) } else { (self.phone.id.keys.sign.clone(), self.phone.device(), self.f[2].me()) };
+            let person = if self.chance(80) { p } else { self.person() };
+            let known = self.f[0].boards.get(chat).map(|b| b.entries.values().map(|e| (e.body.slot, e.body.life, e.body.step)).collect::<Vec<_>>()).unwrap_or_default();
+            let (n, m) = (self.number(), self.number());
+            let (slot, life, step) = if known.is_empty() || self.chance(30) { (if self.chance(20) { None } else { Some((self.device(), n as u8)) }, n, m as u32) } else { self.pick(&known) };
+            let (life, step) = if self.chance(60) { (life.saturating_add(m % 3), step.saturating_add(1)) } else { (life, step) };
+            let (clock, job) = match self.below(4) {
+                0 => (Some(Watch { length: self.pick(&[n, MINUTE, HOUR]), started: self.pick(&[m, self.now]), paused: Some(n).filter(|n| *n < 40), by: self.person() }), None),
+                1 | 2 => (None, Some(Job { text: "Unfug \u{202E}
+".repeat(1 + self.below(30)), who: Some(self.person()), done: Some(self.person()), place: m })),
+                _ => (None, None),
+            };
+            let more = if self.chance(20) { vec![More { what: n as u16, data: vec![1; self.below(700)] }] } else { vec![] };
+            v.push(Entry::make(Line { chat: if self.chance(90) { *chat } else { self.chat() }, person, slot, life, step, at: n, clock, job, more }, dev, &key).signed);
+        }
+        v
+    }
+
     fn data(&mut self, kind: u16, rel_chat: &ChatId) -> Vec<u8> {
         let chat = if self.chance(85) { *rel_chat } else { self.chat() };
         let (n, h) = (self.number(), self.hash());
@@ -448,8 +503,9 @@ impl Storm {
                 for f in &self.f {
                     checks.extend(f.chat(&chat).and_then(|c| c.check(&f.device(), &have)));
                 }
-                enc(&Summary { chat, have, reply: self.chance(50), refused: self.have(), checks, epoch: n })
+                enc(&Summary { chat, have, reply: self.chance(50), refused: self.have(), checks, epoch: n, study: self.chance(50).then_some(h) })
             }
+            STUDY => enc(&StudyNews { chat, off: self.pick(&[0, 0, n as i64, i64::MIN]), entries: self.study(&chat) }),
             GROUP => enc(&self.group()),
             GROUP_OUT => enc(&GroupOut { chat, epoch: n }),
             LEAVE => enc(&Leave { chat, epoch: n }),
@@ -467,7 +523,8 @@ impl Storm {
             OWN => {
                 let mut own = Own::default();
                 for _ in 0..1 + self.below(3) {
-                    match self.below(6) {
+                    match self.below(7) {
+                        6 => own.studies = vec![StudyNews { chat, off: 0, entries: self.study(&chat) }],
                         0 | 1 => own.cards = Some(self.list()),
                         2 => {
                             let (p, mut f) = self.phone.friends.iter().next().map(|(p, f)| (*p, f.clone())).unwrap();
@@ -576,6 +633,16 @@ impl Storm {
             }
             let g = &f.groups[&self.g];
             assert!(g.active() && g.state.founder == pa && g.state.name.starts_with('G'), "{i}");
+            // Timers and tasks: nobody signs for someone else, and there is never too much.
+            for (id, g) in f.groups.iter().filter(|(_, g)| g.active()) {
+                let s = f.study(id, self.now).unwrap();
+                assert!(s.tasks.len() <= 400 && s.tasks.iter().all(|t| t.text.chars().count() <= 200 && !t.text.contains(['\u{202E}', '\n'])), "{i}");
+                assert!(s.timer.is_none_or(|t| t.left <= t.length && t.length <= DAY), "{i}");
+                for e in f.boards.get(id).into_iter().flat_map(|b| b.valid(&f.writers(g)).cloned().collect::<Vec<_>>()) {
+                    let whose = if alex.contains(&e.signed.device) { pa } else if lea.contains(&e.signed.device) { pl } else { pm };
+                    assert!(e.body.person == whose && *id == e.body.chat && !(whose != pm && e.body.job.is_some_and(|j| j.text.starts_with("Unfug") && j.done.is_none())), "{i}");
+                }
+            }
             // "Angekommen" only if it is really there.
             for c in [self.own, self.g] {
                 for m in f.chat(&c).unwrap().messages(None, 100) {
@@ -661,6 +728,14 @@ impl Storm {
                 }
                 assert!(x == y, "{i}: {} and {}, pushed {pushed}", x.len(), y.len());
             }
+        }
+        // The tasks too, and none of them is his: who is out has no say in them any more.
+        let of = |f: &Friends| f.boards.get(&self.g).map(|b| b.valid(&f.writers(&f.groups[&self.g])).map(|e| (e.signed.clone(), e.body.person)).collect::<Vec<_>>()).unwrap_or_default();
+        let first = of(&self.f[0]);
+        assert!(first.iter().all(|e| e.1 != self.max));
+        for (i, f) in self.f.iter().enumerate() {
+            assert!(of(f) == first && f.study(&self.g, self.now).unwrap().tasks == self.f[0].study(&self.g, self.now).unwrap().tasks, "{i}: tasks {} and {}", first.len(), of(f).len());
+            assert!(f.boards_due.is_empty() && f.boards.values().all(|b| !b.unsent), "{i}");
         }
         self.f.push(max);
     }
@@ -873,7 +948,7 @@ fn a_changed_client_gets_nowhere() {
     }
     // The test means something: letters of every kind that he may send were taken in. (Nobody
     // offers a file here, so he can't ask for one.)
-    for k in [RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_READY, LIES_AT, FILE_GOT, DOUBT, SIGNAL] {
+    for k in [RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_READY, LIES_AT, FILE_GOT, DOUBT, STUDY, SIGNAL] {
         assert!(taken.get(&k).is_some_and(|n| *n > 5), "{k}: {taken:?}");
     }
 }
