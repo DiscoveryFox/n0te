@@ -945,8 +945,8 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
         ),
         "brought" => words(
             english,
-            ("Welche hast du noch?", "Diese Geräte kamen über {} dazu. Was du nicht auswählst, wird mit entfernt."),
-            ("Which ones do you still have?", "These devices were added by way of {}. The ones you don't choose are removed too."),
+            ("Welche hast du noch?", "Diese Geräte kamen über {} dazu. Was du nicht auswählst, wird für immer entfernt."),
+            ("Which ones do you still have?", "These devices were added by way of {}. The ones you don't choose are removed for good."),
         ),
         "remove" => words(
             english,
