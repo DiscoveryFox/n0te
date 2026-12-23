@@ -624,3 +624,45 @@ fn who_is_not_believed_says_no_place_to_deliver() {
     assert_eq!(max.in_doubt(), [(lea, None)]);
     assert!(max.friend(&lea).unwrap().hints.is_empty());
 }
+
+/// The engine gives a parcel to the first device it is connected to, always the same one. What the
+/// other device sent is confirmed to that one all the same, or it would send it for a month.
+#[test]
+fn a_receipt_goes_to_the_device_that_sent_the_letter() {
+    let r = Root::new("receipt-device");
+    let mut now = T;
+    let (mut alex, mut lea) = (r.person(1, "Alex"), r.person(2, "Lea"));
+    befriend(&mut alex, &mut lea, &mut now);
+    let phone = r.device(&mut lea, 3, now);
+    let mut f = [alex, lea, phone];
+    // Everybody with everybody, but for the two of Lea: they don't meet.
+    let go = |f: &mut [Friends; 3], now: &mut Millis, rounds: usize| {
+        for _ in 0..rounds {
+            for i in 0..3 {
+                let from = f[i].id.endpoint;
+                let there: Vec<usize> = if i == 0 { vec![1, 2] } else { vec![0] };
+                let way = Open(there.iter().map(|o| f[*o].id.endpoint).collect());
+                for d in f[i].pump(*now, &[&way]) {
+                    let to = d.to.endpoints.iter().find_map(|e| there.iter().find(|o| f[**o].id.endpoint == *e)).unwrap();
+                    d.wires.iter().for_each(|w| _ = f[*to].receive(w, Some(&from), *now));
+                    f[i].sent(d.ticket, Outcome::Handed, *now).unwrap();
+                }
+            }
+            *now += MINUTE;
+        }
+    };
+    let (pa, pl) = (f[0].me(), f[1].me());
+    for (i, o) in [(1, 2), (2, 1)] {
+        let (a, l) = (f[0].id.endpoint, f[i].id.endpoint);
+        f[0].met(&l, now).unwrap();
+        f[i].met(&a, now).unwrap();
+        go(&mut f, &mut now, 30);
+        let chat = f[i].chat_with(&pa);
+        let m = say(&mut f[i], &chat, "Hallo", now);
+        go(&mut f, &mut now, 30);
+        assert_eq!(f[i].states(&chat, &m), [(pa, State::Arrived)], "{i}, not {o}");
+        let left: Vec<_> = f[i].out.values().filter(|x| x.rel != Rel::Own).map(|x| (x.kind, x.replace.clone())).collect();
+        assert!(left.is_empty(), "{i}: {left:?}");
+    }
+    assert!(f[0].out.values().all(|x| x.rel != Rel::Friend(pl)), "nor does a receipt stay behind");
+}
