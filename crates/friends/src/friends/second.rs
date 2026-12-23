@@ -538,3 +538,87 @@ fn a_device_that_only_went_with_the_lost_one_can_come_back() {
     }
     assert!(!unclear(&mut tablet) && tablet.devices_in_question().is_empty());
 }
+
+/// Lea with a tablet, a phone and a laptop, and Max, who knows all three.
+fn three_and_max(name: &str) -> (Root, Millis, [Friends; 3], Friends) {
+    let r = Root::new(name);
+    let mut now = T;
+    let (mut tablet, mut max) = (r.person(1, "Lea"), r.person(5, "Max"));
+    befriend(&mut tablet, &mut max, &mut now);
+    let (mut phone, laptop) = (r.device(&mut tablet, 2, now), r.device(&mut tablet, 3, now));
+    talk(&mut tablet, &mut phone, &mut now, 2);
+    talk(&mut tablet, &mut max, &mut now, 2);
+    assert_eq!(max.friend(&tablet.me()).unwrap().devices.len(), 3);
+    (r, now, [tablet, phone, laptop], max)
+}
+
+/// Rule 3: the lost phone took the laptop off. The owner is asked about that one too, and it is back;
+/// it doesn't just stay away for Max.
+#[test]
+fn whom_the_lost_one_took_off_is_asked_about() {
+    let (_r, mut now, [mut tablet, mut lost, laptop], mut max) = three_and_max("took-off");
+    lost.remove_device(&laptop.device(), &[], now).unwrap();
+    talk(&mut lost, &mut tablet, &mut now, 2);
+    assert!(tablet.my_card().device(&laptop.device()).is_none());
+    assert!(tablet.brought_by(&lost.device()).iter().any(|d| d.id == laptop.device()));
+    tablet.remove_device(&lost.device(), &[laptop.device()], now).unwrap();
+    talk(&mut tablet, &mut max, &mut now, 2);
+    let right = BTreeSet::from([tablet.device(), laptop.device()]);
+    let on = |c: &Card| c.devices.iter().map(|d| d.id).collect::<BTreeSet<_>>();
+    assert_eq!(on(tablet.my_card()), right);
+    // Max may have heard of both removals (the tablet passes on what the phone gave it for him).
+    let lea = tablet.me();
+    assert!(on(max.friend(&lea).unwrap()) == right || max.in_doubt() == [(lea, None)]);
+}
+
+/// Rule 6: only Max heard from the lost phone that the laptop is off, and then the phone goes too.
+/// Nobody who is on the list says that about the laptop, so Max is told that it isn't clear.
+#[test]
+fn a_friend_is_told_if_only_the_lost_one_took_somebody_off() {
+    let (_r, mut now, [mut tablet, mut lost, laptop], mut max) = three_and_max("silent");
+    lost.remove_device(&laptop.device(), &[], now).unwrap();
+    talk(&mut lost, &mut max, &mut now, 2);
+    let lea = tablet.me();
+    assert!(max.friend(&lea).unwrap().device(&laptop.device()).is_none() && max.in_doubt().is_empty());
+    tablet.remove_device(&lost.device(), &[laptop.device()], now).unwrap();
+    talk(&mut tablet, &mut max, &mut now, 2);
+    assert!(max.friend(&lea).unwrap().device(&laptop.device()).is_some() || max.in_doubt() == [(lea, None)]);
+}
+
+/// After a removal the name begins anew, however often it had been changed before.
+#[test]
+fn a_new_name_after_a_removal_counts() {
+    let (_r, mut now, [mut tablet, mut lost, mut laptop], mut max) = three_and_max("name-anew");
+    for i in 0..6 {
+        laptop.set_name(&format!("Lea {i}"), 0, now).unwrap();
+    }
+    talk(&mut laptop, &mut max, &mut now, 2);
+    let lea = tablet.me();
+    assert_eq!(max.friend(&lea).unwrap().name, "Lea 5");
+    lost.set_name("Lea!", 0, now).unwrap();
+    // The tablet heard of none of that.
+    tablet.remove_device(&lost.device(), &[laptop.device()], now).unwrap();
+    tablet.set_name("Lea Neu", 0, now).unwrap();
+    talk(&mut tablet, &mut max, &mut now, 2);
+    assert_eq!(max.friend(&lea).unwrap().name, "Lea Neu");
+}
+
+/// Two devices take each other off, and Max believes neither: then neither says where to deliver.
+#[test]
+fn who_is_not_believed_says_no_place_to_deliver() {
+    let r = Root::new("no-place");
+    let mut now = T;
+    let (mut lost, mut max) = (r.person(1, "Lea"), r.person(5, "Max"));
+    befriend(&mut lost, &mut max, &mut now);
+    let mut tablet = r.device(&mut lost, 2, now);
+    let lea = lost.me();
+    lost.set_hints(vec!["wss://boese.example".into()], now).unwrap();
+    talk(&mut lost, &mut max, &mut now, 2);
+    assert_eq!(max.friend(&lea).unwrap().hints.len(), 1);
+    tablet.remove_device(&lost.device(), &[], now).unwrap();
+    lost.remove_device(&tablet.device(), &[], now).unwrap();
+    talk(&mut lost, &mut max, &mut now, 2);
+    talk(&mut tablet, &mut max, &mut now, 2);
+    assert_eq!(max.in_doubt(), [(lea, None)]);
+    assert!(max.friend(&lea).unwrap().hints.is_empty());
+}

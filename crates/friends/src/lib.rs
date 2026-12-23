@@ -11,6 +11,7 @@
 //! * [`parcel`]: what travels. Sealed to devices, signed inside, no sender outside.
 //! * [`chat`], [`content`]: conversations and what a message holds. [`files`]: files on demand.
 //! * [`group`]: groups up to eight.
+//! * [`study`]: the timer and the tasks of a group.
 //! * [`outbox`]: on its way, by which way, and the five honest states.
 //! * [`friends`]: [`Friends`], which puts it together.
 //!
@@ -38,7 +39,9 @@
 //!   is written there, and they see that one is still in it. In a group everybody learns who else
 //!   is in it. They can give two members different texts under the same number: then each of the
 //!   two keeps the one that came first. And they can say goodbye to some only: who does stays on
-//!   the list, marked, until the founder's next one ([`GroupInfo::leaving`]).
+//!   the list, marked, until the founder's next one ([`GroupInfo::leaving`]). A group's timer and
+//!   tasks belong to everybody in it: each may change and take off all of them. Who changed one
+//!   last is signed; who ticked it off or started the timer *before that* is only what they say.
 //! * **The founder of a group** says who is in it, and which devices they have. For members who
 //!   are friends of each other their own word counts, for the others the founder's.
 //! * **A lost device** holds the person key and the friendships' secrets until it is removed. After
@@ -81,6 +84,7 @@ pub mod outbox;
 pub mod parcel;
 pub mod person;
 mod store;
+pub mod study;
 #[doc(hidden)]
 pub mod testing;
 pub mod words;
@@ -92,6 +96,7 @@ pub use content::{FileKind, FileOffer, Part, Place, Stroke};
 pub use crypto::{OsRandom, Random};
 pub use friends::{ChatRow, Event, Friends, GroupInfo, LIES, Mailbox, NewDevice, PendingInfo, Received, Rules, Settings, Signal};
 pub use outbox::{Dispatch, Outcome, State, Target, Way, WayKind};
+pub use study::{Study, Task, TaskChange, TaskId, Timer, TimerStep};
 pub use person::{Card, Device, DeviceId, Endpoint, PersonId};
 
 /// Milliseconds since 1970, as the engine's clock says.
