@@ -532,13 +532,13 @@ impl SyncEngine {
         Ok(self.apart()?.friends_use_other(&device)?)
     }
     /// `FriendsDevice.id`. `keep`: those of its `brings` the user still has; the others go too.
-    pub fn friends_remove_device(&self, device: String, keep: Vec<String>) -> R<()> {
-        Ok(self.apart()?.friends_remove_device(&device, &keep)?)
+    pub fn friends_remove_device(&self, device: String, keep: Vec<String>, gone: Vec<String>) -> R<()> {
+        Ok(self.apart()?.friends_remove_device(&device, &keep, &gone)?)
     }
     /// Which of `FriendsOverview.unclear` belong to the user (this device always does). The
     /// others go, for good.
-    pub fn friends_settle_devices(&self, mine: Vec<String>) -> R<()> {
-        Ok(self.apart()?.friends_settle_devices(&mine)?)
+    pub fn friends_settle_devices(&self, mine: Vec<String>, others: Vec<String>) -> R<()> {
+        Ok(self.apart()?.friends_settle_devices(&mine, &others)?)
     }
     /// Deletes a conversation kept after its friend was removed (`FriendsChat.former`).
     pub fn friends_chat_delete(&self, chat: String) -> R<()> {

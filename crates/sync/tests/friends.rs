@@ -407,7 +407,7 @@ fn unpairing_brings_nobody_back_and_takes_nobody_silently() {
         if off_already {
             // The tablet says that the phone is lost. The laptop is still paired with it.
             pair(&laptop, &phone);
-            tablet.friends_remove_device(&p, &[]).unwrap();
+            tablet.friends_remove_device(&p, &[], &[]).unwrap();
             until_all("the phone is off", &all, || phone.o().removed_here && mine(&laptop).len() == 2);
             let (brings, off) = brought();
             assert_eq!((brings, off.iter().map(|d| (d.id.as_str(), d.name.as_str())).collect::<Vec<_>>()), (vec![p.clone()], vec![(p.as_str(), "Handy")]));
@@ -441,12 +441,12 @@ fn own_devices_that_disagree_ask_whose_they_are() {
     let id = |name: &str| mine(&tablet).into_iter().find(|x| x.name == name).unwrap().id;
     let (l, t, p) = (id("Laptop"), id("Tablet"), id("Handy"));
     assert!(tablet.o().unclear.is_empty());
-    assert!(laptop.friends_settle_devices(&[]).is_err(), "nothing to settle");
-    assert!(laptop.friends_remove_device(&l, &[]).is_err() && laptop.friends_remove_device("x", &[]).is_err());
+    assert!(laptop.friends_settle_devices(&[], &[]).is_err(), "nothing to settle");
+    assert!(laptop.friends_remove_device(&l, &[], &[]).is_err() && laptop.friends_remove_device("x", &[], &[]).is_err());
 
     // The tablet is lost. What it let in goes with it: the phone hears so, also after a restart.
     assert_eq!(mine(&laptop).len(), 2);
-    laptop.friends_remove_device(&t, &[]).unwrap();
+    laptop.friends_remove_device(&t, &[], &[]).unwrap();
     laptop.friends_set("on", true).unwrap();
     until_all("Jonas knows", &[&laptop, &tablet, &phone], || jonas.o().friends[0].devices.len() == 1);
     phone.friends_start("Mia!", 0xff00_8080).unwrap(); // (something the laptop is told)
@@ -458,10 +458,10 @@ fn own_devices_that_disagree_ask_whose_they_are() {
     assert!(phone.o().unclear.iter().any(|d| d.id == l) && phone.o().unclear.iter().any(|d| d.id == p && d.this));
 
     // "The laptop and this one are mine": it goes on, and the laptop is asked too.
-    phone.friends_settle_devices(&[l.clone()]).unwrap();
+    phone.friends_settle_devices(&[l.clone()], &[]).unwrap();
     assert!(!phone.o().removed_here);
     until_all("the laptop asks", &[&laptop, &tablet, &phone], || laptop.o().unclear.iter().any(|d| d.id == p) && laptop.news(|n| matches!(n, News::DevicesUnclear)) >= 1);
-    laptop.friends_settle_devices(&[p]).unwrap();
+    laptop.friends_settle_devices(&[p], &[]).unwrap();
     until_all("they agree again", &[&laptop, &tablet, &phone], || [&laptop, &phone].iter().all(|d| d.o().unclear.is_empty() && !d.o().removed_here && mine(d).len() == 2));
     assert!([&laptop, &phone].iter().all(|d| mine(d).iter().all(|x| x.id != t)), "the lost one stays off");
     for d in [laptop, tablet, phone, jonas] {
@@ -482,7 +482,7 @@ fn what_a_lost_device_let_in_stays_if_the_user_has_it() {
     let of = |name: &str| mine(&laptop).into_iter().find(|x| x.name == name).unwrap();
     let (t, p) = (of("Tablet"), of("Handy"));
     assert_eq!((t.brings, p.brings), (vec![p.id.clone()], vec![]));
-    laptop.friends_remove_device(&t.id, std::slice::from_ref(&p.id)).unwrap();
+    laptop.friends_remove_device(&t.id, std::slice::from_ref(&p.id), &[]).unwrap();
     until_all("the tablet is off", &[&laptop, &tablet, &phone], || tablet.o().removed_here);
     until_all("the phone knows", &[&laptop, &tablet, &phone], || mine(&phone).len() == 2);
     until_all("Jonas too", &[&laptop, &tablet, &phone], || jonas.o().friends[0].devices.len() == 2);
@@ -884,7 +884,7 @@ fn sync_rests_with_a_device_another_one_took_off_until_the_user_says() {
     sync_time(&laptop, &tablet, "Vorher");
 
     // The phone is lost, and its finder takes the laptop off.
-    phone.friends_remove_device(&l, &[]).unwrap();
+    phone.friends_remove_device(&l, &[], &[]).unwrap();
     until_all("the tablet asks", &[&tablet, &laptop, &phone], || tablet.o().paused.iter().any(|q| q.id == l && q.name == "Laptop" && q.by == "Handy"));
     until("and says so, once", || tablet.news(|n| matches!(n, News::Paused { name, .. } if name == "Laptop")) == 1);
     until("the laptop knows", || laptop.o().removed_here);
@@ -906,8 +906,8 @@ fn sync_rests_with_a_device_another_one_took_off_until_the_user_says() {
     assert!(tablet.friends_paused_answer(&l, false).is_err(), "no needs the whole list");
 
     // "The laptop and this one are mine", on both: the notes come, and the finder is out.
-    tablet.friends_settle_devices(&[l.clone()]).unwrap();
-    laptop.friends_settle_devices(&[t.clone()]).unwrap();
+    tablet.friends_settle_devices(&[l.clone()], &[p.clone()]).unwrap();
+    laptop.friends_settle_devices(&[t.clone()], &[]).unwrap();
     until_all("they agree", &[&tablet, &laptop, &phone], || [&tablet, &laptop].iter().all(|d| d.o().unclear.is_empty() && !d.o().removed_here && mine(d).len() == 2 && d.o().paused.is_empty()));
     until("nothing is lost", || has(&tablet, &nb1) && has(&laptop, &nb2));
     until("the phone is unpaired", || !paired(&tablet, &n_phone));
@@ -930,7 +930,7 @@ fn a_device_taken_off_here_is_unpaired_and_yes_ends_it_elsewhere() {
     until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3));
     let p = mine(&tablet).into_iter().find(|x| x.name == "Handy").unwrap().id;
     let n = phone.node_id();
-    tablet.friends_remove_device(&p, &[]).unwrap();
+    tablet.friends_remove_device(&p, &[], &[]).unwrap();
     until("it is unpaired", || !tablet.devices().iter().any(|d| d.id == n));
     until("told", || tablet.o().removed.iter().any(|r| r.id == p && r.unpaired && r.others.is_empty()));
     assert!(tablet.o().paused.is_empty());
@@ -945,5 +945,77 @@ fn a_device_taken_off_here_is_unpaired_and_yes_ends_it_elsewhere() {
     sync_time(&laptop, &tablet, "Zu zweit");
     for d in [tablet, laptop, phone, jonas] {
         d.clean();
+    }
+}
+
+/// Changes a stopped device's profile, as if it had been offline meanwhile.
+fn offline(town: &Town, d: Dev, name: &str, f: impl FnOnce(&mut n0te_friends::Friends, u64)) -> Dev {
+    let root = d.root.clone();
+    drop(d);
+    {
+        let mut p = n0te_friends::Friends::open(&root.join("sync/friends/person"), Box::new(n0te_friends::OsRandom)).unwrap();
+        f(&mut p, common::real_now());
+    }
+    dev_with(&root, name, |o| o.friends = options(town))
+}
+
+/// The user takes the lost phone off on the tablet, and its finder the tablet, whoever is first:
+/// while the laptop asks, the phone gets no more notes. (The reviewer's s1 and s2.)
+#[test]
+fn a_finder_who_is_quicker_gets_no_more_notes_either() {
+    for finder_first in [true, false] {
+        let town = Town::new("quicker", 4);
+        let (tablet, laptop, phone, jonas) = (dev(&town, "Tablet"), dev(&town, "Laptop"), dev(&town, "Handy"), dev(&town, "Jonas"));
+        befriend(&tablet, &jonas);
+        pair(&tablet, &laptop);
+        pair(&tablet, &phone);
+        pair(&laptop, &phone);
+        let mine = |d: &Dev| d.o().me.devices;
+        until_all("all know each other", &[&tablet, &laptop, &phone], || [&tablet, &laptop, &phone].iter().all(|d| mine(d).len() == 3));
+        let id = |name: &str| mine(&laptop).into_iter().find(|x| x.name == name).unwrap().id;
+        let (l, t, p) = (id("Laptop"), id("Tablet"), id("Handy"));
+        let rests = |x: &str| laptop.o().paused.iter().any(|q| q.id == x);
+        let of = |f: &n0te_friends::Friends, x: &str| f.my_card().devices.iter().find(|d| d.id.to_string() == x).unwrap().id;
+        let (tablet, phone) = if finder_first {
+            let tablet = offline(&town, tablet, "Tablet", |f, now| {
+                f.remove_device(&of(f, &p), &[], now).unwrap();
+                phone.friends_remove_device(&t, std::slice::from_ref(&l), &[]).unwrap();
+                until("the laptop heard the finder", || rests(&t));
+            });
+            (tablet, phone)
+        } else {
+            let phone = offline(&town, phone, "Handy", |f, now| {
+                f.remove_device(&of(f, &t), &[of(f, &l)], now).unwrap();
+                tablet.friends_remove_device(&p, &[], &[]).unwrap();
+                until("the laptop heard the user", || rests(&p));
+            });
+            (tablet, phone)
+        };
+        until_all("the laptop rests with the phone", &[&tablet, &laptop, &phone], || rests(&p));
+        common::a_while();
+        let (nb, _) = notebook(&laptop.root, "Nach dem Verlust");
+        laptop.notify_local_change(&nb);
+        let has = |d: &Dev| Library::open(&d.root).unwrap().load_notebook(&nb).is_ok();
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(rests(&p) && !has(&phone));
+        if finder_first {
+            // The user answers, on both. Of the phone the laptop wasn't told: it asks once more.
+            assert!(!laptop.o().unclear.is_empty());
+            laptop.friends_settle_devices(std::slice::from_ref(&t), &[]).unwrap();
+            until("one question is left", || laptop.o().paused.iter().map(|q| q.id.clone()).eq([p.clone()]));
+            let n = phone.node_id();
+            assert!(laptop.devices().iter().any(|d| d.id == n));
+            if tablet.o().removed_here || !tablet.o().unclear.is_empty() || !tablet.o().paused.is_empty() {
+                tablet.friends_settle_devices(std::slice::from_ref(&l), std::slice::from_ref(&p)).unwrap();
+            }
+            until_all("both are back", &[&tablet, &laptop, &phone], || [&tablet, &laptop].iter().all(|d| mine(d).len() == 2 && !d.o().removed_here && d.o().unclear.is_empty()));
+            until("the notes go on", || has(&tablet));
+            laptop.friends_paused_answer(&p, true).unwrap();
+            until("and the phone is unpaired", || !laptop.devices().iter().any(|d| d.id == n) && laptop.o().paused.is_empty());
+            assert!(!has(&phone));
+        }
+        for d in [tablet, laptop, phone, jonas] {
+            d.clean();
+        }
     }
 }
