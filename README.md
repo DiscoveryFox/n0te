@@ -426,6 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [1.0.0-alpha.1](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.1) | 2026-12-23 | A preview of 1.0 (pre-release): your own bars, designs for the whole app, new settings, your devices working together, friends |
 | [0.53.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.53.0) | 2026-12-17 | A "Daneben öffnen" window for the split screen; every menu small and calm (one width, short rows, smaller menus in place, switches); Präsentieren has its own button |
 | [0.50.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.50.1) | 2026-12-15 | Typing an address, the field grows over the whole browser bar |
 | [0.52.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.52.0) | 2026-12-16 | Video downloads in the background (small menu, download ring, notifications), sound in the mini player, a choice of the videos on pages with several |

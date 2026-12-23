@@ -5003,7 +5003,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-cloud"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -5022,7 +5022,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-core"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "adblock",
  "blake3",
@@ -5036,7 +5036,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-desktop"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -5101,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-ffi"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "jni-sys 0.3.1",
  "n0te-core",
@@ -5116,7 +5116,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-formula"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "image",
  "reqwest",
@@ -5130,7 +5130,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-friends"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -5148,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-friends-net"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "blake3",
  "data-encoding",
@@ -5171,7 +5171,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-pdf"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "flate2",
  "n0te-core",
@@ -5181,7 +5181,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-platform"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "libc",
  "png 0.18.1",
@@ -5190,7 +5190,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-sync"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -9686,7 +9686,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.53.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "uniffi",
 ]
