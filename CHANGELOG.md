@@ -26,8 +26,12 @@ n0te offers pre-releases only to people who turn on "Vorabversionen anbieten" (E
 - Limits: on an iPad messages arrive only while n0te is open; on the laptop you are notified only
   while its window is open; Android looks about every 15 minutes (less often in deep sleep) unless
   "Sofort" is on. Relays can't read messages but see your internet address and when something
-  comes. There is no copy in the cloud: if all your own devices are lost, you have to add your
-  friends anew.
+  comes. There is no copy in the cloud: if all your own devices are lost, your conversations are
+  gone and you have to add your friends anew.
+- Still a preview: nobody from outside has checked the encryption yet, and messages lie
+  unencrypted on your own devices, so don't send anything that must stay secret. If you lose a
+  device, remove it at once: until then it can read along, write in your name and delete
+  conversations on all your devices. Change your cloud login and recovery code as well.
 
 ### Added
 
