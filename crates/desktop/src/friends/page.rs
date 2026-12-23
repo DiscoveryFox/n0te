@@ -201,7 +201,7 @@ pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
         c = c.push(own_row(i, name, line, *this || mine.contains(i), (!this).then(|| F::OwnTick(i.clone()))));
     }
     c = c.push(text(tr("Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.")).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
-    c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))).id(id("own-settle")).into()]));
+    c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, f.held.is_none().then_some(F::OwnSettle))).id(id("own-settle")).into()]));
     Some(container(c).padding(16).width(Length::Fill).style(look::alert_style).into())
 }
 
@@ -738,7 +738,8 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     }
     // (Removing a friend keeps the conversation unless one asks for it to go.)
     let all = !matches!(s, Sure::Remove(_));
-    b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(all)))).id(id("yes")).into());
+    let rests = f.held.is_some() && matches!(s, Sure::Device(_));
+    b.push(container(btn(&yes, Kind::Primary, (!rests).then_some(F::Yes(all)))).id(id("yes")).into());
     let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).font(rows::body_font()).color(alpha(p().text, 0.9))].spacing(16);
     let col = if matches!(s, Sure::Device(_)) && !f.brought.0.is_empty() {
         // (Many of them: they scroll, the buttons stay.)

@@ -567,6 +567,64 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     assert_eq!(heard("remove-device"), ["remove-device", "d2", "d3", "--", "d4"]);
 }
 
+/// A double tap never confirms a list that has just changed: the button rests for a second.
+#[test]
+fn a_question_that_comes_back_changed_cannot_be_confirmed_by_the_same_double_tap() {
+    use n0te_desktop::friends::Sure;
+    let _t = turn();
+    let (mut h, id) = start("double", WIDE);
+    people(&id);
+    with(|w| {
+        w.o.me.devices = devices();
+        w.o.me.devices[1].brings = vec!["d3".into()];
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    let more = |d: &str| MyDevice { id: d.into(), name: format!("PC {d}"), ..MyDevice::default() };
+    // A lost device. (The harness waits for tasks: here the one that wakes the button is held.)
+    h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
+    with(|w| {
+        w.o.me.devices.push(more("d4"));
+        w.o.me.devices[1].brings.push("d4".into());
+    });
+    reload(&mut h);
+    drop(h.app.update(fm(F::Yes(true))));
+    let at = h.app.friends.held.expect("the button rests");
+    tap(&mut h, "yes");
+    h.message(fm(F::Yes(true)));
+    assert_eq!(times("remove-device"), 0, "neither the button nor a key");
+    assert_shows(&mut h, &["PC d4"]);
+    shot(&mut h, "brought-rests");
+    // An older one's time doesn't end it.
+    h.message(fm(F::Free(at - std::time::Duration::from_secs(1))));
+    assert!(h.app.friends.held.is_some());
+    h.message(fm(F::Free(at)));
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove-device"), ["remove-device", "d2", "--", "d3", "d4"]);
+
+    // "Welche davon gehören dir?"
+    with(|w| (w.o.me.devices, w.o.unclear) = (devices(), devices()));
+    reload(&mut h);
+    h.message(fm(F::OwnAsk));
+    with(|w| w.o.unclear.push(more("d5")));
+    reload(&mut h);
+    drop(h.app.update(fm(F::OwnSettle)));
+    let at = h.app.friends.held.expect("the button rests");
+    tap(&mut h, "own-settle");
+    h.message(fm(F::OwnSettle));
+    assert_eq!(times("settle-devices"), 0);
+    h.message(fm(F::Free(at)));
+    // By itself, after its second.
+    with(|w| w.o.unclear.push(more("d6")));
+    reload(&mut h);
+    let before = std::time::Instant::now();
+    tap(&mut h, "own-settle");
+    assert!(before.elapsed().as_millis() >= 1000 && h.app.friends.held.is_none());
+    assert_eq!(times("settle-devices"), 0);
+    tap(&mut h, "own-settle");
+    assert_eq!(heard("settle-devices")[1..3], ["d1", "--"]);
+}
+
 /// A device that is off already may be the very one that was lost: shown apart, and nothing
 /// happens to it unless it was ticked by hand.
 #[test]

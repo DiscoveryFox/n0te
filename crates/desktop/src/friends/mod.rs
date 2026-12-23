@@ -200,7 +200,11 @@ pub struct Friends {
     /// A lost device is taken off: what the question about the devices that came by way of it
     /// shows (as they were when it came), and which of them are ticked.
     pub brought: (Vec<Asked>, HashSet<String>),
+    /// One of these two questions came back with another list: its confirming button rests for
+    /// [`HOLD`] (since when), or the second tap of a double one would say yes to it unread.
+    pub held: Option<Instant>,
 }
+const HOLD: std::time::Duration = std::time::Duration::from_secs(1);
 /// An own device in a question: id, name, since when, and whether it is this one ("Welche davon
 /// gehören dir?") or off the list already (a lost device). What is drawn is what the engine is
 /// told of, never a newer state.
@@ -290,6 +294,8 @@ impl Friends {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Nothing,
+    /// The button that rested since then can be tapped again.
+    Free(Instant),
     Loaded(Box<Overview>),
     LoadFailed,
     Thread(String, Vec<Note>),
@@ -594,6 +600,11 @@ pub fn tick(app: &mut App) -> Task<Message> {
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
     match m {
         Msg::Nothing => {}
+        Msg::Free(at) => {
+            if app.friends.held == Some(at) {
+                app.friends.held = None;
+            }
+        }
         Msg::Loaded(o) => {
             let f = &mut app.friends;
             f.loading = false;
@@ -717,6 +728,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             app.friends.sure = s;
         }
+        Msg::Yes(_) if app.friends.held.is_some() && matches!(app.friends.sure, Some(Sure::Device(_))) => {}
         Msg::Yes(with) => return yes(app, with),
 
         Msg::Name(n) => app.friends.name = Some(n.chars().take(60).collect()),
@@ -870,6 +882,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 mine.insert(d);
             }
         }
+        Msg::OwnSettle if app.friends.held.is_some() => {}
         Msg::OwnSettle => {
             let Some(mine) = &app.friends.own_doubt else { return Task::none() };
             // (This device always is the person's; the engine knows that too.)
@@ -886,7 +899,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 }
                 app.friends.own_shown = now;
                 app.say(tr("Ein Gerät ist dazugekommen. Schau noch einmal nach."));
-                return Task::none();
+                return hold(app);
             }
             return call(app, move || api::settle_devices(&mine, &others), |()| Msg::Say(tr("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()));
         }
@@ -898,6 +911,13 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+/// A question came back with another list: time to look before it can be confirmed.
+fn hold(app: &mut App) -> Task<Message> {
+    let at = Instant::now();
+    app.friends.held = Some(at);
+    Task::perform(crate::search::after(HOLD), move |()| fm(Msg::Free(at)))
 }
 
 /// Yes to what was asked.
@@ -922,7 +942,7 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
                 kept.retain(|k| !new.contains(k));
                 *shown = brings;
                 app.friends.sure = Some(Sure::Device(d));
-                return Task::none();
+                return hold(app);
             }
             let (keep, gone): (Vec<String>, Vec<String>) = shown.iter().map(|b| b.0.clone()).partition(|b| kept.contains(b));
             call(app, move || api::remove_device(&d, &keep, &gone), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()))
