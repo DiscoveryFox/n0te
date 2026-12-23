@@ -416,7 +416,7 @@ pub fn view<'a>(app: &'a App, g: &'a Give) -> Element<'a, Message> {
     let hint = if g.note { tr("Was steht darauf?") } else { tr("Dazu schreiben …") };
     col = col.push(ui::field(hint, &g.text).id(id("give-text")).on_input(|t| gm(Msg::Text(t))).on_submit(gm(Msg::Go)));
     if g.cutting {
-        col = col.push(row![column![text(tr("Als Zettel")).size(look::sz(14.5)).color(p().text), small(tr("Klebt an der Stelle, nie im PDF und nicht im Notizbuch."))].spacing(2).width(Length::Fill), rows::switch(g.note, Some(gm(Msg::AsNote(!g.note))))].spacing(10).align_y(Alignment::Center));
+        col = col.push(row![column![text(tr("Als Zettel")).size(look::sz(14.5)).font(rows::body_font()).color(p().text), small(tr("Klebt an der Stelle, nie im PDF und nicht im Notizbuch."))].spacing(2).width(Length::Fill), rows::switch(g.note, Some(gm(Msg::AsNote(!g.note))))].spacing(10).align_y(Alignment::Center));
     } else if g.note {
         col = col.push(small(tr("Zettel sind nie im PDF und nicht im Notizbuch.")));
     }
@@ -443,7 +443,7 @@ pub fn share_view<'a>(app: &'a App, s: &'a ShareNb) -> Element<'a, Message> {
     }
     let n = s.to.len();
     let go = if n == 0 { tr("Einladen").to_string() } else { trf("{} einladen", &[&n]) };
-    let link = button(row![ui::glyph(Glyph::Link, p().text, 19.0), text(tr("Jemand anderes per Link")).size(look::sz(14.5)).color(p().text).width(Length::Fill), ui::glyph(Glyph::Forward, look::muted(), 14.0)].spacing(12).align_y(Alignment::Center)).padding([11, 12]).width(Length::Fill).on_press(gm(Msg::ShareLink)).style(ui::item_style(false));
+    let link = button(row![ui::glyph(Glyph::Link, p().text, 19.0), text(tr("Jemand anderes per Link")).size(look::sz(14.5)).font(rows::body_font()).color(p().text).width(Length::Fill), ui::glyph(Glyph::Forward, look::muted(), 14.0)].spacing(12).align_y(Alignment::Center)).padding([11, 12]).width(Length::Fill).on_press(gm(Msg::ShareLink)).style(ui::item_style(false));
     let col = column![
         theme::heading(&trf("{} teilen", &[&look::cut(&s.title, 24)]), 22.0),
         container(scrollable(list).style(theme::scroll_dark)).max_height((app.window.height - 340.0).max(120.0)),

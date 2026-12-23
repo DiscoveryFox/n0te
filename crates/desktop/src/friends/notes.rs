@@ -12,6 +12,7 @@ use super::{Msg as F, View, fm, id};
 use crate::app::{App, Message, Open, Screen};
 use crate::friends_api as api;
 use crate::i18n::{tr, trf};
+use crate::rows;
 use crate::theme::{self, alpha};
 use crate::ui::{self, Glyph};
 
@@ -146,7 +147,7 @@ fn says<'a>(app: &'a App, n: &'a Note, lines: usize, h: f32) -> Element<'a, Mess
     let words = super::text_of(&n.parts);
     match (ink, words.is_empty()) {
         (Some(k), true) => picture(k, h),
-        _ => text(look::cut(&words, lines * 24)).size(look::sz(13.5)).color(NOTE_INK).into(),
+        _ => text(look::cut(&words, lines * 24)).size(look::sz(13.5)).font(rows::body_font()).color(NOTE_INK).into(),
     }
 }
 
@@ -182,7 +183,7 @@ fn card<'a>(app: &'a App, n: &'a Note, r: Rectangle) -> Element<'a, Message> {
     let body = iced::widget::scrollable(container(says(app, n, 200, 96.0)).width(Length::Fill)).height(Length::Fill);
     let col = column![
         row![head.width(Length::Fill), close].align_y(Alignment::Center),
-        text(format!("{} · {}", if place.is_empty() { String::new() } else { trf("Klebt auf {}", &[&place]) }, look::when(n.at, super::now_ms()))).size(look::sz(11.5)).color(alpha(NOTE_INK, 0.65)),
+        text(format!("{} · {}", if place.is_empty() { String::new() } else { trf("Klebt auf {}", &[&place]) }, look::when(n.at, super::now_ms()))).size(look::sz(11.5)).font(rows::body_font()).color(alpha(NOTE_INK, 0.65)),
         body,
         row![act(Glyph::Undo, tr("Antworten"), Msg::Reply(c, m)), Space::new().width(Length::Fill), end].spacing(6)
     ]

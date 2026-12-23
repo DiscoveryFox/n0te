@@ -11,6 +11,7 @@ use super::{Msg as F, fm, id};
 use crate::app::{App, Message};
 use crate::friends_api as api;
 use crate::i18n::{tr, trf};
+use crate::rows;
 use crate::theme::{self, alpha, p};
 use crate::ui::{self, Glyph, Kind};
 
@@ -160,7 +161,7 @@ fn timer<'a>(chat: &str, t: &Timer, width: f32) -> Element<'a, Message> {
     let shown = if t.total == 0 { 25 * 60 } else { left };
     let time = crate::widgets::anchored(theme::heading(&clock(shown), 34.0), move |at| sm(Msg::Minutes(c.clone(), at)));
     let mut r = row![ui::glyph(Glyph::Timer, p().text, 24.0), container(time).id(id("timer"))].spacing(12).align_y(Alignment::Center);
-    r = r.push(container(if over { text(tr("Zeit ist um")).size(look::sz(14.0)).color(look::warn()) } else { text("") }).width(Length::Fill));
+    r = r.push(container(if over { text(tr("Zeit ist um")).size(look::sz(14.0)).font(rows::body_font()).color(look::warn()) } else { text("") }).width(Length::Fill));
     // (The engine takes the timer away, for everybody.)
     if t.total > 0 && (!t.running || over) && width > 330.0 {
         r = r.push(ui::btn(tr("Timer beenden"), Kind::Quiet).on_press(go(Do::Reset)));
@@ -177,7 +178,7 @@ fn tasks<'a>(app: &'a App, chat: &str, s: &'a Study) -> Element<'a, Message> {
         if t.done {
             r = r.push(ui::glyph(Glyph::Check, look::green(), 15.0));
         }
-        r = r.push(text(format!("{}{who}", look::cut(&t.text, 44))).size(look::sz(13.5)).color(if t.done { look::muted() } else { p().text }));
+        r = r.push(text(format!("{}{who}", look::cut(&t.text, 44))).size(look::sz(13.5)).font(rows::body_font()).color(if t.done { look::muted() } else { p().text }));
         let (c, i) = (chat.to_string(), t.id.clone());
         let chip = container(r).padding([8, 13]).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().button.min(17.0).into(), ..Default::default() }, ..Default::default() });
         chips.push(crate::widgets::anchored(chip, move |at| sm(Msg::TaskMenu(c.clone(), i.clone(), at))).into());
@@ -192,7 +193,7 @@ fn tasks<'a>(app: &'a App, chat: &str, s: &'a Study) -> Element<'a, Message> {
         }
         None => {
             if s.tasks.len() < TASKS {
-                chips.push(button(text(tr("+ Aufgabe")).size(look::sz(13.5)).color(p().text)).padding([8, 13]).on_press(sm(Msg::New(Some(String::new())))).style(|_, _| button::Style { border: Border { color: alpha(p().text, 0.4), width: 1.0, radius: theme::s().button.min(17.0).into() }, text_color: p().text, ..Default::default() }).into());
+                chips.push(button(text(tr("+ Aufgabe")).size(look::sz(13.5)).font(rows::body_font()).color(p().text)).padding([8, 13]).on_press(sm(Msg::New(Some(String::new())))).style(|_, _| button::Style { border: Border { color: alpha(p().text, 0.4), width: 1.0, radius: theme::s().button.min(17.0).into() }, text_color: p().text, ..Default::default() }).into());
             }
             col = col.push(row(chips).spacing(8).wrap().vertical_spacing(8));
         }

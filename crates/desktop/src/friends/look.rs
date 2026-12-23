@@ -8,6 +8,7 @@ use n0te_core::friends::{Friend, Words};
 use super::fm;
 use crate::app::Message;
 use crate::i18n::{tr, trf};
+use crate::rows;
 use crate::settings_map::en;
 use crate::theme::{self, alpha, p, s};
 use crate::ui::{self, Glyph, Kind};
@@ -116,11 +117,11 @@ pub fn letters(w: f32, size: f32) -> usize {
 }
 
 pub fn small<'a>(t: impl Into<String>) -> text::Text<'a> {
-    text(t.into()).size(sz(12.5)).color(muted())
+    text(t.into()).size(sz(12.5)).font(rows::body_font()).color(muted())
 }
 
 pub fn words<'a>(t: impl Into<String>) -> text::Text<'a> {
-    text(t.into()).size(sz(14.0)).color(p().text)
+    text(t.into()).size(sz(14.0)).font(rows::body_font()).color(p().text)
 }
 
 pub fn strong<'a>(t: impl Into<String>, size: f32) -> text::Text<'a> {
@@ -250,7 +251,7 @@ pub fn alert_style(t: &iced::Theme) -> container::Style {
 pub fn notice<'a>(w: &Words, buttons: Vec<Element<'a, Message>>, alert: bool) -> Element<'a, Message> {
     let mut c = column![strong(w.title.clone(), 15.0)].spacing(6);
     if !w.text.is_empty() {
-        c = c.push(text(w.text.clone()).size(sz(13.5)).color(p().text));
+        c = c.push(text(w.text.clone()).size(sz(13.5)).font(rows::body_font()).color(p().text));
     }
     if !buttons.is_empty() {
         c = c.push(container(buttons_row(buttons)).padding(Padding { top: 6.0, ..Padding::ZERO }));
@@ -281,7 +282,7 @@ pub fn top<'a>(title: &str, back: bool, right: Vec<Element<'a, Message>>) -> Ele
 pub fn person_row<'a>(lead: Element<'a, Message>, name: &str, line: Option<(String, Color)>, end: Element<'a, Message>, on: Option<Message>, picked: bool) -> Element<'a, Message> {
     let mut c = column![container(strong(name.to_string(), 15.0).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(3).width(Length::Fill);
     if let Some((l, colour)) = line.filter(|(l, _)| !l.is_empty()) {
-        c = c.push(container(text(l).size(sz(13.0)).color(colour).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill));
+        c = c.push(container(text(l).size(sz(13.0)).font(rows::body_font()).color(colour).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill));
     }
     button(row![lead, c, end].spacing(12).align_y(Alignment::Center)).padding([9, 12]).width(Length::Fill).on_press_maybe(on).style(move |_, st| {
         let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);
