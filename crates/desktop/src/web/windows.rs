@@ -69,6 +69,12 @@ fn parked(x: i32, y: i32, w: i32) -> (i32, i32) {
 const SHOT_BUSY: Duration = Duration::from_millis(200);
 const SHOT_IDLE: Duration = Duration::from_secs(1);
 const BUSY: Duration = Duration::from_secs(2);
+/// Chromium drops a screencast picture while others are still unanswered and sends the next one
+/// only when the page changes again: the last change of all can stay unseen (half a stroke).
+/// Once the page has been quiet this long, its screencast starts anew and sends what is there.
+const SETTLES: Duration = Duration::from_millis(200);
+/// Between two such starts for changes the page makes by itself (a blinking caret).
+const SETTLE_IDLE: Duration = Duration::from_secs(2);
 /// The page's timer (a photo when due).
 const TICK_MS: u32 = 100;
 /// The browser's switches: draw although the window is hidden from sight; (pkg2 V) videos may
@@ -158,6 +164,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if msg == WM_TIMER {
         pump(wp.0 as u64);
         shot(wp.0 as u64);
+        settle(wp.0 as u64);
         return LRESULT(0);
     }
     // SAFETY: the default handling of a window of ours.
@@ -293,6 +300,12 @@ struct View {
     last_shot: Cell<u64>,
     shot_at: Cell<Option<Instant>>,
     poked: Cell<Instant>,
+    /// When the screencast last started anew to show how things ended, and whether its first
+    /// picture is still to come (that one isn't a change).
+    settled_at: Cell<Option<Instant>>,
+    settling: Cell<bool>,
+    /// When the page last changed by its pictures (those of a new start aside).
+    changed_at: Cell<Option<Instant>>,
     told: Cell<u8>,
     /// The page's zoom (1.0: 100 %): input comes in pane px, DevTools takes it in CSS px.
     zoom: Cell<f32>,
@@ -368,6 +381,9 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         last_shot: Cell::new(0),
         shot_at: Cell::new(None),
         poked: Cell::new(Instant::now()),
+        settled_at: Cell::new(None),
+        settling: Cell::new(false),
+        changed_at: Cell::new(None),
         told: Cell::new(0),
         zoom: Cell::new(1.0),
         folder: folder.clone(),
@@ -651,20 +667,22 @@ fn frame(id: u64, web: &ICoreWebView2, json: &str) {
         && let Some(view) = view(id)
     {
         view.screencast_at.set(Some(Instant::now()));
+        if !view.settling.replace(false) {
+            view.changed_at.set(Some(Instant::now()));
+        }
         tell(&view, 1, "n0te web (WebView2): pictures from the screencast");
     }
 }
 
-/// A picture of the page (base64 JPEG) as its newest frame; `shot`: a photo, only taken when it
-/// differs from the last one; `css_w`: the page's width it shows (page px; None: the view's).
+/// A picture of the page (base64 JPEG) as its newest frame; `shot`: a photo; one that
+/// doesn't differ from the last picture isn't a new one, nor is one of a new start ([`settle`]); `css_w`: the page's width it shows (page px; None: the view's).
 /// False when it wasn't one.
 fn picture(id: u64, data: &str, shot: bool, css_w: Option<f32>) -> bool {
     let Some(view) = view(id) else { return false };
-    if shot {
-        let print = data.bytes().step_by(7).fold(0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        if print == view.last_shot.replace(print) {
-            return true;
-        }
+    let print = data.bytes().step_by(7).fold(0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let same = print == view.last_shot.replace(print) && lock(&view.shared).frame.is_some();
+    if same && (shot || view.settling.get()) {
+        return true;
     }
     let Some(bytes) = super::base64_decode(data) else { return false };
     let Ok(img) = ::image::load_from_memory_with_format(&bytes, ::image::ImageFormat::Jpeg).map(|i| i.to_rgba8()) else { return false };
@@ -707,6 +725,32 @@ fn shot(id: u64) {
     }));
     // SAFETY: WebView2's call on its thread.
     let _ = unsafe { web.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), w!(r#"{"format":"jpeg","quality":80}"#), &done) };
+}
+
+/// The page's timer: when it has come to rest since the last start, the screencast starts anew,
+/// so that the picture shown is the last one ([`SETTLES`]).
+fn settle(id: u64) {
+    let Some(v) = view(id) else { return };
+    let Some(web) = web_of(&v) else { return };
+    let now = Instant::now();
+    if v.screencast_at.get().is_none() || !settle_due(v.poked.get(), v.changed_at.get(), v.settled_at.get(), now) {
+        return;
+    }
+    v.settled_at.set(Some(now));
+    v.settling.set(true);
+    cdp(&web, "Page.stopScreencast", "{}");
+    screencast(&web);
+}
+
+/// Whether the screencast starts anew now: once for each time the page came to rest after a
+/// touch (`poked`) or a change of its own (`changed`), the latter not more often than every
+/// [`SETTLE_IDLE`]; `settled`: the last start.
+fn settle_due(poked: Instant, changed: Option<Instant>, settled: Option<Instant>, now: Instant) -> bool {
+    let last = changed.map_or(poked, |c| c.max(poked));
+    if now.saturating_duration_since(last) < SETTLES {
+        return false;
+    }
+    settled.is_none_or(|s| last >= s && (poked >= s || now.saturating_duration_since(s) >= SETTLE_IDLE))
 }
 
 /// Whether the page is photographed now: never once its screencast gave a picture (a photo now
@@ -1356,6 +1400,21 @@ mod tests {
         assert!(shot_due(None, at(0), Some(at(250)), at(460)));
         assert!(!shot_due(None, at(0), Some(at(5000)), at(5500)), "resting: once a second");
         assert!(shot_due(None, at(0), Some(at(5000)), at(6000)));
+    }
+
+    #[test]
+    fn a_page_at_rest_shows_its_last_picture_once() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // Touched, and still changing: not yet. At rest: once, not again.
+        assert!(!settle_due(at(0), Some(at(500)), None, at(600)));
+        assert!(settle_due(at(0), Some(at(500)), None, at(700)));
+        assert!(!settle_due(at(0), Some(at(500)), Some(at(700)), at(60_000)));
+        // Touched without any new picture: once too.
+        assert!(settle_due(at(1000), Some(at(500)), Some(at(700)), at(1200)));
+        // A caret that blinks: every two seconds at most.
+        assert!(!settle_due(at(0), Some(at(1200)), Some(at(700)), at(1400)));
+        assert!(settle_due(at(0), Some(at(2500)), Some(at(700)), at(2700)));
     }
 
     #[test]

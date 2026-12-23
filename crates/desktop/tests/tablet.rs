@@ -1027,33 +1027,41 @@ fn a_big_turned_picture_is_drawn_in_one_piece() {
     assert!((pic.angle - angle).abs() < 1e-4);
     let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
     let t = pic.turned();
-    h.frame();
-    let (rgba, _) = h.frame_rgba();
     let stride = (h.size.width * h.scale).round() as usize;
     // Points of the picture away from its edges and colour borders: each where it belongs.
-    let (mut checked, mut wrong) = (0, Vec::new());
-    for i in 0..40 {
-        for j in 0..12 {
-            let (u, v) = ((i as f32 + 0.5) / 40.0, (j as f32 + 0.5) / 12.0);
-            let (x, y) = ((u * pw as f32) as u32, (v * ph as f32) as u32);
-            let near = |a: u32, b: u32| a.abs_diff(b) < 60;
-            if near(x, 1300) || near(x, 2048) || (x >= 2048 && near(y, 400)) || near(x, 0) || near(x, pw) || near(y, 0) || near(y, ph) {
-                continue;
-            }
-            let (px, py) = t.to_page(u * iw, v * ih);
-            let at = win(&h, page.x0 + px, page.y0 + py);
-            if at.x < 0.0 || at.y < 0.0 || at.x >= h.size.width || at.y >= h.size.height {
-                continue;
-            }
-            let k = (at.y as usize * stride + at.x as usize) * 4;
-            let got = &rgba[k..k + 3];
-            let want = colour(x, y);
-            checked += 1;
-            if (0..3).any(|c| got[c].abs_diff(want[c]) > 50) {
-                wrong.push(((u, v), got.to_vec(), want));
+    // (The renderer reads a big picture beside the frames: until then its place shows.)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let (checked, wrong) = loop {
+        h.frame();
+        let (rgba, _) = h.frame_rgba();
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for i in 0..40 {
+            for j in 0..12 {
+                let (u, v) = ((i as f32 + 0.5) / 40.0, (j as f32 + 0.5) / 12.0);
+                let (x, y) = ((u * pw as f32) as u32, (v * ph as f32) as u32);
+                let near = |a: u32, b: u32| a.abs_diff(b) < 60;
+                if near(x, 1300) || near(x, 2048) || (x >= 2048 && near(y, 400)) || near(x, 0) || near(x, pw) || near(y, 0) || near(y, ph) {
+                    continue;
+                }
+                let (px, py) = t.to_page(u * iw, v * ih);
+                let at = win(&h, page.x0 + px, page.y0 + py);
+                if at.x < 0.0 || at.y < 0.0 || at.x >= h.size.width || at.y >= h.size.height {
+                    continue;
+                }
+                let k = (at.y as usize * stride + at.x as usize) * 4;
+                let got = &rgba[k..k + 3];
+                let want = colour(x, y);
+                checked += 1;
+                if (0..3).any(|c| got[c].abs_diff(want[c]) > 50) {
+                    wrong.push(((u, v), got.to_vec(), want));
+                }
             }
         }
-    }
+        if wrong.is_empty() || std::time::Instant::now() > until {
+            break (checked, wrong);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
     h.screenshot(shots().join("tablet-13b-big-turned.png"));
     assert!(checked > 200, "the picture is in view: {checked} points looked at");
     assert!(wrong.is_empty(), "{} of {checked} points of the turned picture are off ({}): {:?}", wrong.len(), h.backend(), &wrong[..wrong.len().min(6)]);
