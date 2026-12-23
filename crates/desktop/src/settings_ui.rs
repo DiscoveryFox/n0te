@@ -396,7 +396,14 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             pg.pairing = false;
             pg.typed = if pg.device.as_deref() == Some("") { Some(("display_name", app.me.device_now.clone())) } else { None };
         }
-        Msg::Remove(d) => app.settings_page.removing = d,
+        Msg::Remove(d) => {
+            // One that put others on the friends' list: they would go with it, so the friends'
+            // question asks which of them are still there (it unpairs too).
+            if let Some(x) = d.as_ref().and_then(|d| crate::friends::brought_others(app, d)) {
+                return app.handle(Message::Friends(crate::friends::Msg::Sure(Some(crate::friends::Sure::Device(x)))));
+            }
+            app.settings_page.removing = d;
+        }
         Msg::Removed(id) => {
             app.settings_page.removing = None;
             app.settings_page.device = None;

@@ -195,6 +195,8 @@ pub struct Friends {
     pub new_task: Option<String>,
     /// The own devices disagree: which are ticked as the person's (None: not asked yet).
     pub own_doubt: Option<HashSet<String>>,
+    /// The devices that question showed.
+    pub own_shown: Vec<String>,
     /// A lost device is taken off: what the question about the devices that came by way of it
     /// showed (id, off already), and which of them are ticked.
     pub brought: (Vec<(String, bool)>, HashSet<String>),
@@ -228,6 +230,23 @@ impl Friends {
     /// A conversation kept after its friend was removed: it can only be read, or deleted.
     pub fn former(&self, chat: &str) -> bool {
         self.friend_of(chat).is_none() && self.o.as_ref().is_some_and(|o| o.chats.iter().any(|c| c.chat == chat && !c.former.is_empty()))
+    }
+    /// The own devices to ask "Welche davon gehören dir?" about: (id, name, added, this one). All
+    /// of them, as whoever isn't ticked goes for good. Empty: they agree.
+    pub fn in_question(&self) -> Vec<(String, String, u64, bool)> {
+        let Some(o) = self.o.as_ref().filter(|o| !o.unclear.is_empty() || !o.paused.is_empty()) else { return Vec::new() };
+        let mut out: Vec<(String, String, u64, bool)> = Vec::new();
+        let known = o.unclear.iter().chain(&o.me.devices).map(|d| (d.id.clone(), d.name.clone(), d.added, d.this));
+        for d in known.chain(o.paused.iter().map(|d| (d.id.clone(), d.name.clone(), 0, false))) {
+            if !out.iter().any(|x| x.0 == d.0) {
+                out.push(d);
+            }
+        }
+        out
+    }
+    /// Sync rests with the own device called `name` until the user has answered.
+    pub fn rests(&self, name: &str) -> bool {
+        self.o.as_ref().is_some_and(|o| o.paused.iter().any(|d| d.name == name))
     }
     /// The own devices (id) that came by way of `device`, and whether they are off the list
     /// already: such a one may be the very one that was lost.
@@ -332,6 +351,10 @@ pub enum Msg {
     Study(study::Msg),
     /// The own devices disagree: the question, a tick in it, its answer.
     OwnAsk,
+    /// An own device another one took off: whether that is right.
+    Paused(String, bool),
+    /// The notice about a device that was taken off was read.
+    RemovedRead(String),
     OwnLater,
     OwnTick(String),
     /// A device that came by way of a lost one: still in the person's hands.
@@ -390,6 +413,12 @@ pub(crate) fn load(app: &mut App, chat: &str) -> Task<Message> {
         Some((Err(_), c)) => fm(Msg::Thread(c, Vec::new())),
         None => fm(Msg::Nothing),
     })
+}
+
+/// The paired device `node` as friends know it (its id there), if others came by way of it.
+pub fn brought_others(app: &App, node: &str) -> Option<String> {
+    let d = app.friends.o.as_ref()?.me.devices.iter().find(|d| d.node == node && !d.this)?;
+    (!d.brings.is_empty()).then(|| d.id.clone())
 }
 
 /// The conversation on the screen right now.
@@ -582,13 +611,14 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             f.back.retain(|v| !gone(v));
             // (Ticks only for what is still asked about.)
-            if let Some(mine) = &mut f.own_doubt {
-                mine.retain(|d| o.unclear.iter().any(|x| &x.id == d));
-            }
-            if o.unclear.is_empty() {
+            f.o = Some(*o);
+            let asked = f.in_question();
+            if asked.is_empty() {
                 f.own_doubt = None;
             }
-            f.o = Some(*o);
+            if let Some(mine) = &mut f.own_doubt {
+                mine.retain(|d| asked.iter().any(|x| &x.0 == d));
+            }
             let mut then = vec![read_waiting(app)];
             let f = &mut app.friends;
             if first {
@@ -705,7 +735,19 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::TakeTwin(d) => return call(app, move || api::use_other(&d), |()| Msg::Done),
         Msg::TwinLater => app.friends.twin_later = true,
         // (One of the own devices took this one off: which of them are really the person's?)
-        Msg::NotMe | Msg::OwnAsk => app.friends.own_doubt = Some(HashSet::new()),
+        Msg::NotMe | Msg::OwnAsk => {
+            app.friends.own_shown = app.friends.in_question().into_iter().map(|d| d.0).collect();
+            app.friends.own_doubt = Some(HashSet::new());
+        }
+        // Another own device took this one off. No: which are theirs? (Without a profile here
+        // there is no list to ask about: sync just goes on.)
+        Msg::Paused(d, right) => {
+            if !right && app.friends.ready() {
+                return update(app, Msg::OwnAsk);
+            }
+            return call(app, move || api::paused_answer(&d, right), |()| Msg::Done);
+        }
+        Msg::RemovedRead(d) => return call(app, move || api::removed_read(&d), |()| Msg::Done),
         Msg::SeenRemoved => return call(app, api::forget, |()| Msg::Done),
 
         Msg::Code(c) => {
@@ -828,7 +870,15 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::OwnSettle => {
             let Some(mine) = &app.friends.own_doubt else { return Task::none() };
             // (This device always is the person's; the engine knows that too.)
-            let mine: Vec<String> = app.friends.o.iter().flat_map(|o| &o.unclear).filter(|d| d.this || mine.contains(&d.id)).map(|d| d.id.clone()).collect();
+            let asked = app.friends.in_question();
+            let all = asked.iter().map(|d| d.0.clone()).collect::<Vec<_>>();
+            let mine: Vec<String> = asked.into_iter().filter(|d| d.3 || mine.contains(&d.0)).map(|d| d.0).collect();
+            // One that wasn't there when the question came would go unseen.
+            if all.iter().any(|d| !app.friends.own_shown.contains(d)) {
+                app.friends.own_shown = all;
+                app.say(tr("Ein Gerät ist dazugekommen. Schau noch einmal nach."));
+                return Task::none();
+            }
             return call(app, move || api::settle_devices(&mine), |()| Msg::Say(tr("Erledigt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into()));
         }
         Msg::Keep(d) => {

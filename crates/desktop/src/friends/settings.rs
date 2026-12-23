@@ -107,7 +107,7 @@ pub fn light(app: &App) -> (String, Option<bool>) {
     if !o.settings.on {
         return (tr("Aus").into(), None);
     }
-    let doubt = o.friends.iter().any(|f| super::chat::doubt_of(f).is_some()) || !o.trouble.is_empty() || o.removed_here || !o.unclear.is_empty();
+    let doubt = o.friends.iter().any(|f| super::chat::doubt_of(f).is_some()) || !o.trouble.is_empty() || o.removed_here || !o.unclear.is_empty() || !o.paused.is_empty() || !o.removed.is_empty();
     let n = o.friends.iter().filter(|f| f.online).count();
     let words = if n == 0 { tr("Niemand").to_string() } else { trf("{} von {}", &[&n, &o.friends.len()]) };
     (words, if doubt { Some(false) } else { (n > 0).then_some(true) })
@@ -131,6 +131,12 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
         if let Some(t) = f.o.as_ref().and_then(|o| page::trouble(app, o)) {
             v.push(t);
         }
+        if let Some(o) = &f.o {
+            // (Above: until it is answered, sync rests.)
+            let mut own = page::own(app, o);
+            own.append(&mut v);
+            v = own;
+        }
         return v;
     };
     match f.sub {
@@ -141,7 +147,7 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     }
     let mut v = Vec::new();
     v.extend(page::trouble(app, o));
-    v.extend(page::own_doubt(app));
+    v.extend(page::own(app, o));
     v.extend(page::twin(app, o));
     let n = o.friends.len();
     let mut l = vec![container(go(&friends, None, &if n == 0 { tr("Noch keine").to_string() } else { n.to_string() }, fm(F::Page))).id(id("settings-row")).into()];

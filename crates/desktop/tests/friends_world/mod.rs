@@ -258,7 +258,16 @@ impl World {
             ["settle-devices", mine @ ..] => {
                 self.o.me.devices.retain(|x| x.this || mine.contains(&x.id.as_str()));
                 self.o.unclear.clear();
+                self.o.paused.clear();
                 self.o.removed_here = false;
+                j!(serde_json::json!({}))
+            }
+            ["paused-answer", d, _] => {
+                self.o.paused.retain(|x| x.id != *d);
+                j!(serde_json::json!({}))
+            }
+            ["removed-read", d] => {
+                self.o.removed.retain(|x| x.id != *d);
                 j!(serde_json::json!({}))
             }
             ["chat-delete", c] => {

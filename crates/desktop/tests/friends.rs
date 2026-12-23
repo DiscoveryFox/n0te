@@ -9,7 +9,7 @@ mod harness;
 use friends_world::*;
 use harness::Harness;
 use iced::Size;
-use n0te_core::friends::{File, FileState, Group, Member, MyDevice, News, OffDevice, Part, RelayRow, Request, Sent, Stage, Study, StudyTask, StudyTimer, Twin};
+use n0te_core::friends::{File, FileState, Group, Member, MyDevice, News, OffDevice, Part, PausedDevice, RelayRow, Removed, Request, Sent, Stage, Study, StudyTask, StudyTimer, Twin};
 use n0te_desktop::app::{Message, Screen};
 use n0te_desktop::friends::{Menu, Msg as F, View, chat, give, study};
 use n0te_desktop::shelf::{self, Pick};
@@ -310,7 +310,7 @@ fn a_lost_device_is_taken_off_and_who_does_not_know_yet_is_said() {
     settle(&mut h);
     h.message(fm(F::Sure(Some(n0te_desktop::friends::Sure::Device("d2".into())))));
     settle(&mut h);
-    assert_shows(&mut h, &["Gerät entfernen?"]);
+    assert_shows(&mut h, &["Tablet entfernen?"]);
     shot(&mut h, "lost-sure");
     tap(&mut h, "yes");
     assert_eq!(heard("remove-device")[1], "d2");
@@ -536,7 +536,7 @@ fn a_lost_device_asks_about_those_that_came_by_way_of_it() {
     reload(&mut h);
     open_page(&mut h);
     h.message(fm(F::Sure(Some(Sure::Device("d2".into())))));
-    assert_shows(&mut h, &["Gerät entfernen?", "Welche hast du noch?", "Altes Tablet"]);
+    assert_shows(&mut h, &["Tablet entfernen?", "Welche hast du noch?", "Altes Tablet"]);
     assert!(h.app.friends.brought.1.is_empty(), "nothing is ticked");
     shot(&mut h, "brought");
     // Another one turns up meanwhile: asked again.
@@ -616,6 +616,98 @@ fn a_device_that_is_off_already_stays_off_unless_it_is_ticked_by_hand() {
     assert_shows(&mut h, &["Schon entfernt", "Altes Tablet"]);
     tap(&mut h, "yes");
     assert_eq!(heard("remove-device"), ["remove-device", "d2"]);
+}
+
+/// Another own device took one off: sync rests until it is answered. "Nein" asks about every own
+/// device, or those not named would go for good.
+#[test]
+fn sync_rests_until_it_is_said_whether_a_removed_device_was_right() {
+    let _t = turn();
+    let (mut h, id) = start("paused", WIDE);
+    people(&id);
+    let phone = PausedDevice { id: "d7".into(), name: "Handy".into(), by: "Altes Tablet".into() };
+    with(|w| (w.o.me.devices, w.o.paused) = (devices(), vec![phone.clone()]));
+    reload(&mut h);
+    open_page(&mut h);
+    assert_shows(&mut h, &["Handy wurde von Altes Tablet entfernt. Stimmt das?"]);
+    shot(&mut h, "paused");
+    tap(&mut h, "paused-no-d7");
+    assert_eq!(times("paused-answer"), 0);
+    assert_shows(&mut h, &["Welche davon gehören dir?", "Handy", "Tablet", "Altes Tablet"]);
+    assert!(h.app.friends.own_doubt.as_ref().unwrap().is_empty(), "nothing is ticked");
+    shot(&mut h, "paused-no");
+    tap(&mut h, "own-d7");
+    // One that turned up since the question came isn't decided about unseen.
+    with(|w| w.o.paused.push(PausedDevice { id: "d6".into(), name: "Windows-PC".into(), by: String::new() }));
+    reload(&mut h);
+    tap(&mut h, "own-settle");
+    assert_eq!(times("settle-devices"), 0);
+    tap(&mut h, "own-settle");
+    let mut said = heard("settle-devices");
+    said[1..].sort();
+    assert_eq!(said, ["settle-devices", "d1", "d7"], "all others go");
+    // Yes: unpaired.
+    with(|w| w.o.paused = vec![phone.clone()]);
+    reload(&mut h);
+    tap(&mut h, "paused-yes-d7");
+    assert_eq!(heard("paused-answer"), ["paused-answer", "d7", "yes"]);
+    // In the list of devices, and without a profile here too, where "no" just goes on.
+    with(|w| {
+        w.o = Default::default();
+        w.o.paused = vec![PausedDevice { name: "Tablet".into(), ..phone.clone() }];
+    });
+    reload(&mut h);
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Devices)));
+    settle(&mut h);
+    assert_shows(&mut h, &["Abgleich ruht", "Tablet wurde von Altes Tablet entfernt. Stimmt das?"]);
+    shot(&mut h, "paused-settings");
+    h.message(fm(F::Paused("d7".into(), false)));
+    settle(&mut h);
+    assert_eq!(heard("paused-answer"), ["paused-answer", "d7", "no"]);
+}
+
+/// What removing a device did stays to be read until it is confirmed.
+#[test]
+fn a_removed_device_is_told_about_until_it_was_read() {
+    let _t = turn();
+    let (mut h, id) = start("removed-notice", WIDE);
+    people(&id);
+    let r = Removed { id: "d2".into(), name: "Tablet".into(), others: vec!["Handy".into()], unpaired: true, cloud: true };
+    with(|w| (w.o.removed, w.o.newer_own) = (vec![r.clone()], true));
+    reload(&mut h);
+    open_page(&mut h);
+    let title = n0te_core::friends::removed(&r, false).title;
+    assert_shows(&mut h, &[title.as_str(), "Ein anderes Gerät ist neuer"]);
+    shot(&mut h, "removed-notice");
+    tap(&mut h, "read-d2");
+    assert_eq!(heard("removed-read"), ["removed-read", "d2"]);
+    reload(&mut h);
+    assert_not(&mut h, &[title.as_str()]);
+}
+
+/// The settings' list of devices takes the others along too: so it asks the same.
+#[test]
+fn removing_a_paired_device_asks_about_those_it_let_in() {
+    use n0te_desktop::friends::Sure;
+    use n0te_desktop::settings_ui::Msg as S;
+    let _t = turn();
+    let (mut h, id) = start("unpair", WIDE);
+    people(&id);
+    with(|w| {
+        w.o.me.devices = devices();
+        w.o.me.devices[1].node = "tab".into();
+    });
+    reload(&mut h);
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(S::Remove(Some("tab".into()))));
+    assert_eq!(h.app.friends.sure, None, "it let nobody in: as ever");
+    h.message(Message::SettingsUi(S::Remove(None)));
+    with(|w| w.o.me.devices[1].brings = vec!["d3".into()]);
+    reload(&mut h);
+    h.message(Message::SettingsUi(S::Remove(Some("tab".into()))));
+    assert_eq!(h.app.friends.sure, Some(Sure::Device("d2".into())));
+    assert_shows(&mut h, &["Welche hast du noch?", "Altes Tablet"]);
 }
 
 /// "Hier neu anfangen" only where what is there can't be used any more.

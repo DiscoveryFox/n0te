@@ -121,6 +121,7 @@ fn intro<'a>(app: &'a App) -> Element<'a, Message> {
         let line = if app.sync.is_none() { tr("Dafür läuft gerade kein Abgleich auf diesem Gerät. n0te versucht es weiter.") } else { tr("Einen Moment …") };
         return col.push(small(line)).into();
     };
+    col = col.extend(own(app, o));
     if let Some(t) = trouble(app, o) {
         return col.push(t).into();
     }
@@ -185,20 +186,47 @@ pub fn twin<'a>(app: &'a App, o: &Overview) -> Option<Element<'a, Message>> {
 /// ticked beforehand; this device always is theirs.
 pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
     let f = &app.friends;
-    let o = f.o.as_ref().filter(|o| !o.unclear.is_empty())?;
+    let o = f.o.as_ref()?;
     let Some(mine) = &f.own_doubt else {
+        if o.unclear.is_empty() {
+            return None;
+        }
         // (Taken off by another one: that is said above, and asks the same.)
         let w = words::doubt("own", "", "", en()).filter(|_| !o.removed_here)?;
         return Some(notice(&w, vec![btn(tr("Geräte auswählen"), Kind::Primary, Some(F::OwnAsk))], true));
     };
     let mut c = column![strong(tr("Welche davon gehören dir?"), 15.0)].spacing(6);
-    for d in &o.unclear {
-        let line = if d.this { tr("Dieses Gerät").to_string() } else { added(d.added) };
-        c = c.push(own_row(&d.id, &d.name, line, d.this || mine.contains(&d.id), (!d.this).then(|| F::OwnTick(d.id.clone()))));
+    for (i, name, at, this) in f.in_question() {
+        let line = if this { tr("Dieses Gerät").to_string() } else { added(at) };
+        c = c.push(own_row(&i, &name, line, this || mine.contains(&i), (!this).then(|| F::OwnTick(i.clone()))));
     }
     c = c.push(text(tr("Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.")).size(look::sz(13.5)).font(rows::body_font()).color(p().text));
     c = c.push(look::buttons_row(vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::OwnLater)), container(btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))).id(id("own-settle")).into()]));
     Some(container(c).padding(16).width(Length::Fill).style(look::alert_style).into())
+}
+
+/// What there is to say and to ask about the own devices, on top of the friends' page and of
+/// their settings; also while nobody uses friends here (sync rests all the same).
+pub fn own<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
+    let f = &app.friends;
+    let mut out: Vec<Element<'a, Message>> = Vec::new();
+    for r in &o.removed {
+        let b = container(btn(tr("Verstanden"), Kind::Primary, Some(F::RemovedRead(r.id.clone())))).id(id(&format!("read-{}", r.id))).into();
+        out.push(notice(&words::removed(r, en()), vec![b], true));
+    }
+    // (While it is asked which are theirs, all of them are in that question.)
+    if f.own_doubt.is_none() {
+        for d in &o.paused {
+            let name = if d.name.trim().is_empty() { tr("Unbekanntes Gerät") } else { d.name.as_str() };
+            let b = |label: &str, kind: Kind, right: bool| -> Element<'a, Message> { container(btn(label, kind, Some(F::Paused(d.id.clone(), right)))).id(id(&format!("paused-{}-{}", if right { "yes" } else { "no" }, d.id))).into() };
+            out.push(notice(&words::paused(name, &d.by, en()), vec![b(tr("Nein"), Kind::Secondary, false), b(tr("Ja, entkoppeln"), Kind::Primary, true)], true));
+        }
+    }
+    out.extend(own_doubt(app));
+    if o.newer_own {
+        out.push(notice(&words::trouble("newer_own", en()), vec![], true));
+    }
+    out
 }
 
 fn added(at: u64) -> String {
@@ -230,9 +258,7 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     if let Some(t) = trouble(app, o) {
         col = col.push(t);
     }
-    if let Some(t) = own_doubt(app) {
-        col = col.push(t);
-    }
+    col = col.extend(own(app, o));
     if let Some(t) = twin(app, o) {
         col = col.push(t);
     }
@@ -680,11 +706,10 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
         Sure::Leave(c) => (trf("„{}“ verlassen?", &[&f.title(c)]), tr("Bis es alle wissen, kann noch etwas an dich gehen. Lesen kannst du das Gespräch weiter.").into(), tr("Verlassen").into()),
         Sure::DeleteChat(_) => (tr("Gespräch löschen?").into(), tr("Es verschwindet auf allen deinen Geräten.").into(), theme::word("delete")),
         Sure::RemoveMember(c, p) => (trf("{} aus der Gruppe nehmen?", &[&of(c, p)]), tr("Was schon angekommen ist, bleibt dort.").into(), tr("Aus der Gruppe nehmen").into()),
-        Sure::Device(_) => (
-            tr("Gerät entfernen?").into(),
-            format!("{}\n\n{}", tr("Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte."), tr("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben.")),
-            tr("Entfernen").into(),
-        ),
+        Sure::Device(d) => {
+            let w = words::doubt("remove", f.o.iter().flat_map(|o| &o.me.devices).find(|x| &x.id == d).map(|x| x.name.as_str()).unwrap_or_default(), "", en()).unwrap_or(Words { title: tr("Entfernen").into(), text: String::new() });
+            (w.title, format!("{}\n\n{}", w.text, tr("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben.")), tr("Entfernen").into())
+        }
         Sure::Anew => (tr("Wirklich neu anfangen?").into(), tr("Freunde und Gespräche auf diesem Gerät werden beiseite gelegt. Sie kommen zurück, wenn du dieses Gerät danach neu mit einem anderen deiner Geräte koppelst, sonst nicht.").into(), tr("Neu anfangen").into()),
     };
     // A lost device may have put others on the list: which of those are really there?

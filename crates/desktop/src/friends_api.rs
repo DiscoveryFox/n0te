@@ -190,10 +190,20 @@ pub fn remove_device(id: &str, keep: &[String]) -> R<()> {
     let args: Vec<&str> = ["remove-device", id].into_iter().chain(keep.iter().map(String::as_str)).collect();
     go(&args)
 }
-/// Which of `Overview::unclear` belong to the user (this device always does); the others go.
+/// Which own devices belong to the user, of `Overview::unclear`, `paused` and `me.devices` (this
+/// device always does); the others go, for good.
 pub fn settle_devices(mine: &[String]) -> R<()> {
     let args: Vec<&str> = std::iter::once("settle-devices").chain(mine.iter().map(String::as_str)).collect();
     go(&args)
+}
+/// The notice about a device that was taken off (`Overview::removed`) was read.
+pub fn removed_read(id: &str) -> R<()> {
+    go(&["removed-read", id])
+}
+/// `Overview::paused`: another own device took it off, and that is right (it is unpaired here
+/// too). "No" only while there is no friends profile: else [`settle_devices`] says it.
+pub fn paused_answer(id: &str, right: bool) -> R<()> {
+    go(&["paused-answer", id, if right { "yes" } else { "no" }])
 }
 /// Deletes a conversation kept after its friend was removed (`ChatRow::former`).
 pub fn chat_delete(chat: &str) -> R<()> {

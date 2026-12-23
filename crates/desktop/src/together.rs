@@ -1064,7 +1064,9 @@ pub fn tile_lines(app: &App, d: &crate::live::Device) -> (&'static str, String, 
     } else {
         tg::away_line(app.together.last_seen.get(&d.id).copied().unwrap_or(0) * 1000, now_ms(), crate::settings_ui::utc_offset_min(), en())
     };
-    (kind, line1, tg::sync_line(d.online, waiting, en()))
+    // (Another own device took it off: nothing goes there or comes until that is answered.)
+    let line2 = if app.friends.rests(&d.name) { crate::i18n::tr("Abgleich ruht").to_string() } else { tg::sync_line(d.online, waiting, en()) };
+    (kind, line1, line2)
 }
 
 /// This device's second line: its battery, else what it is.
