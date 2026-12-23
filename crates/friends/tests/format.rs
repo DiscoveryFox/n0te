@@ -73,6 +73,60 @@ fn write_the_files_of_this_version() {
     std::fs::write(data().join("letters/time"), w.now.to_string()).unwrap();
 }
 
+/// The Lernraum came later than the other files: Alex has a timer running and tasks in the group.
+#[test]
+#[ignore = "only to write tests/data/alpha1/study, once"]
+fn write_the_study_file_of_this_version() {
+    let dir = std::env::temp_dir().join(format!("n0te-friends-alpha1-study-{}", std::process::id()));
+    copy(&data(), &dir);
+    let _ = std::fs::remove_dir_all(dir.join("study"));
+    let mut f = Friends::open_fast(&dir, Box::new(testing::SeededRandom::new(2))).unwrap();
+    let (g, now) = (f.groups().into_iter().find(|g| g.name == "Lerngruppe").unwrap(), letters_time());
+    let me = f.my_card().person;
+    let other = g.members.iter().map(|m| m.0).find(|p| *p != me).unwrap();
+    let text = |t: &str| TaskChange { text: Some(t.into()), ..Default::default() };
+    f.put_task(&g.chat, None, text("offen"), now).unwrap();
+    let done = f.put_task(&g.chat, None, text("erledigt"), now).unwrap();
+    f.put_task(&g.chat, Some(&done), TaskChange { done: Some(true), who: Some(Some(me)), ..Default::default() }, now).unwrap();
+    f.put_task(&g.chat, None, TaskChange { who: Some(Some(other)), place: Some(0), ..text("vergeben, zuerst") }, now).unwrap();
+    let gone = f.put_task(&g.chat, None, text("weg"), now).unwrap();
+    f.remove_task(&g.chat, &gone, now).unwrap();
+    f.set_timer(&g.chat, TimerStep::Start(3_600_000), now).unwrap();
+    drop(f);
+    std::fs::create_dir_all(data().join("study")).unwrap();
+    let file = format!("study/{}.bin", g.chat);
+    std::fs::copy(dir.join(&file), data().join(&file)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn letters_time() -> Millis {
+    std::fs::read_to_string(data().join("letters/time")).unwrap().parse().unwrap()
+}
+
+#[test]
+fn the_study_file_of_the_first_version_stays_readable() {
+    let dir = std::env::temp_dir().join(format!("n0te-friends-alpha1-study-read-{}", std::process::id()));
+    copy(&data(), &dir);
+    let mut f = Friends::open_fast(&dir, Box::new(testing::SeededRandom::new(3))).unwrap();
+    assert!(!f.events().iter().any(|e| matches!(e, Event::Damaged { .. })));
+    let (g, me) = (f.groups().into_iter().find(|g| g.name == "Lerngruppe").unwrap(), f.my_card().person);
+    let other = g.members.iter().map(|m| m.0).find(|p| *p != me).unwrap();
+    let ten = 600_000;
+    let s = f.study(&g.chat, letters_time() + ten).unwrap();
+    let t = s.timer.unwrap();
+    assert_eq!((t.length, t.left, t.running, t.ends, t.by), (3_600_000, 3_600_000 - ten, true, Some(letters_time() + 3_600_000), me));
+    let tasks: Vec<_> = s.tasks.iter().map(|t| (t.text.as_str(), t.who, t.done)).collect();
+    assert_eq!(tasks, [("vergeben, zuerst", Some(other), None), ("offen", None, None), ("erledigt", Some(me), Some(me))]);
+    assert_eq!(s.tasks.iter().map(|t| (t.id.slot, t.id.life)).collect::<Vec<_>>(), [(2, 1), (0, 1), (1, 1)]);
+    // And it goes on from there.
+    f.set_timer(&g.chat, TimerStep::Pause, letters_time() + ten).unwrap();
+    f.put_task(&g.chat, Some(&s.tasks[1].id), TaskChange { done: Some(true), ..Default::default() }, letters_time() + ten).unwrap();
+    let s = f.study(&g.chat, letters_time() + 2 * ten).unwrap();
+    assert_eq!((s.timer.map(|t| (t.left, t.running)), s.tasks[1].done), (Some((3_600_000 - ten, false)), Some(me)));
+    drop(f);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn what_the_first_version_wrote_stays_readable() {
     let dir = std::env::temp_dir().join(format!("n0te-friends-alpha1-{}", std::process::id()));
@@ -91,7 +145,7 @@ fn what_the_first_version_wrote_stays_readable() {
     let g = f.groups().into_iter().find(|g| g.name == "Lerngruppe").unwrap().chat;
     assert_eq!(texts(&f, &g), ["Morgen um 6"]);
     // And the letters that were on their way.
-    let now: Millis = std::fs::read_to_string(data().join("letters/time")).unwrap().parse().unwrap();
+    let now = letters_time();
     let mut n = 0;
     while let Ok(x) = std::fs::read(data().join(format!("letters/{n}"))) {
         let _ = f.receive(&x, None, now);
