@@ -486,7 +486,7 @@ pub struct Friends {
     codes: BTreeMap<[u8; 16], OwnCode>,
     pending: BTreeMap<PersonId, Pending>,
     out: BTreeMap<ItemId, Item>,
-    receipts: BTreeMap<(Rel, Who), Vec<ItemId>>,
+    receipts: BTreeMap<(Rel, Who, DeviceId), Vec<ItemId>>,
     signals: Vec<(PersonId, Signal)>,
     tickets: HashMap<u64, Ticket>,
     next_ticket: u64,
@@ -1674,10 +1674,10 @@ impl Friends {
     fn purge(&mut self, p: &PersonId) {
         self.drop_items(|i| i.rel == Rel::Friend(*p) || i.rel == Rel::Root(*p) || i.rel == Rel::Code(*p) || i.carried == Some(*p));
         self.signals.retain(|(x, _)| x != p);
-        self.receipts.retain(|(r, _), _| *r != Rel::Friend(*p));
+        self.receipts.retain(|(r, ..), _| *r != Rel::Friend(*p));
         if self.blocked(p) {
             self.drop_to(p, |r| matches!(r, Rel::Group(_) | Rel::GroupAt(..)));
-            self.receipts.retain(|(_, w), _| *w != Who::Person(*p));
+            self.receipts.retain(|(_, w, _), _| *w != Who::Person(*p));
         }
     }
 
@@ -3260,7 +3260,7 @@ impl Friends {
                 }
                 if l.kind == REQUEST && self.codes.contains_key(&id) {
                     if self.on_request(&l, device, now)? {
-                        self.confirm_to(Rel::Code(l.from), Who::Device(device), l.item);
+                        self.confirm_to(Rel::Code(l.from), Who::Device(device), device, l.item);
                     }
                     return Ok(());
                 }
@@ -3298,7 +3298,7 @@ impl Friends {
         }
         // Once more (the receipt got lost, or a relay repeats itself): costs nobody anything.
         if !transient && self.seen.contains_key(&key) {
-            self.confirm_to(back, who, l.item);
+            self.confirm_to(back, who, device, l.item);
             return Ok(());
         }
         if payer.is_some_and(|p| !self.allow(p, size, now)) {
@@ -3321,7 +3321,7 @@ impl Friends {
                 _ => true,
             };
             if known {
-                self.confirm_to(back, who, item);
+                self.confirm_to(back, who, device, item);
             }
         }
         Ok(())
@@ -3425,8 +3425,9 @@ impl Friends {
         if self.my_card().device(&device).is_some() || self.removed_here { Ok(()) } else { Err(Error::NotAllowed) }
     }
 
-    fn confirm_to(&mut self, rel: Rel, who: Who, item: ItemId) {
-        let r = self.receipts.entry((rel, who)).or_default();
+    /// `device`: which one sent it. The others don't know the item, and it would come again.
+    fn confirm_to(&mut self, rel: Rel, who: Who, device: DeviceId, item: ItemId) {
+        let r = self.receipts.entry((rel, who, device)).or_default();
         if !r.contains(&item) {
             r.push(item);
         }
@@ -3819,10 +3820,12 @@ impl Friends {
         for (p, s) in std::mem::take(&mut self.signals) {
             let _ = self.pump_signal(&p, &s, &ways, &mut out, now);
         }
-        for ((rel, who), items) in std::mem::take(&mut self.receipts) {
+        for ((rel, who, device), items) in std::mem::take(&mut self.receipts) {
+            let devices: Vec<Device> = self.devices_of(&rel, &who).into_iter().filter(|d| d.id == device).collect();
             for some in items.chunks(2000) {
                 let mut i = Item::new(self.new_id(), rel, vec![who], RECEIPT, enc(&some), now);
                 (i.receipt, i.life, i.born) = (false, DAY, self.age.age);
+                i.devices = devices.clone();
                 self.out.insert(i.id, i);
             }
         }
