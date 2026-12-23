@@ -38,7 +38,7 @@ fun TogetherLayer(modifier: Modifier, open: List<String>?) {
     val offer = Together.offer.takeIf { open != null && Together.state.continueOffer }
     val pair = Together.pair?.takeIf { open != null && it.notebook in open }
     if (note == null && offer == null && pair == null) return
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         note?.let { n ->
             Chip(Glyph.SWAP) {
                 Text(n.text, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1)
@@ -48,7 +48,10 @@ fun TogetherLayer(modifier: Modifier, open: List<String>?) {
         }
         offer?.let { o ->
             Chip(TogetherText.glyph(o.kind)) {
-                Text(TogetherText.offer(o, o.notebook in open.orEmpty()), color = Ui.Chalk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // (A long title is shortened, its page stays.)
+                val (title, page) = placeParts(TogetherText.offer(o, o.notebook in open.orEmpty()))
+                Text(title, color = Ui.Chalk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (page.isNotEmpty()) Text(page, color = Ui.Chalk, fontSize = 15.sp, maxLines = 1, softWrap = false)
                 Act("Öffnen") { Together.takeOffer() }
                 Shut("Nicht weitermachen") { Together.dismissOffer() }
             }

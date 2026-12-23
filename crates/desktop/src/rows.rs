@@ -333,7 +333,7 @@ pub fn tile<'a, M: Clone + 'a>(g: Option<Glyph>, label: &str, on: bool, m: Optio
     if let Some(g) = g {
         col = col.push(ui::glyph(g, p().text, 21.0));
     }
-    col = col.push(text(label.to_string()).size(11.5).font(body_font()).color(if on { p().text } else { alpha(p().text, 0.8) }).wrapping(Wrapping::None));
+    col = col.push(words(label, 11.5).color(if on { p().text } else { alpha(p().text, 0.8) }).wrapping(Wrapping::None));
     button(container(col).center(Length::Fill))
         .padding(4)
         .width(Length::Fill)

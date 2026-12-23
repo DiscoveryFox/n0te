@@ -331,12 +331,13 @@ object Ui {
     var theme: Theme by androidx.compose.runtime.mutableStateOf(Themes.fallback)
     /** "Lesbarkeit zuerst" (Einstellungen › Design): n0te's words and readable faces in every design. */
     var plainFirst = false
+    private const val NO_COUNT = 987_654
     /** The current design's look (its plain form with "Lesbarkeit zuerst"). */
     val look: Look get() = if (plainFirst) theme.plainLook else theme.look
     /** What the current design calls [key] (a key of core look::WORDS), else [plain] (n0te's word). */
     fun word(key: String, plain: String): String = look.word(key, false) ?: plain // the tablet app speaks German
-    /** The library's title as the design says it ("Meine Hefte", "LEVEL 26", "Guten Morgen"). */
-    fun libraryTitle(notebooks: Int): String = look.title(notebooks, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
+    /** The library's title as the design says it ("Meine Hefte", "LEVEL 26", "Guten Morgen"); null: not read yet, a title that counts them leaves the number out (never "LEVEL 0" for a moment). */
+    fun libraryTitle(notebooks: Int?): String = if (notebooks == null) look.title(NO_COUNT, 12).let { if (NO_COUNT.toString() in it) it.replace(NO_COUNT.toString(), "").trim() else libraryTitle(0) } else look.title(notebooks, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
     /** Background. */
     val Black: Color get() = Color(theme.bg)
     val Surface: Color get() = Color(theme.surface)

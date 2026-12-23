@@ -170,10 +170,10 @@ fun BookSwatch(rgb: UInt, on: Boolean, w: Dp, h: Dp, onClick: () -> Unit) {
 /** The library's toast (as the laptop's): what was done, "Rückgängig" when it can be taken back, ✕. */
 @Composable
 fun LibraryToast(text: String, onUndo: (() -> Unit)?, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.bar(20f).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 520.dp))
+    Row(modifier.padding(horizontal = 12.dp).bar(20f).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).widthIn(max = 520.dp))
         if (onUndo != null) Box(Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Rückgängig", onClick = onUndo).padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Text(Voice.cased("Rückgängig"), color = Ui.Red, fontSize = 13.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold, letterSpacing = Voice.labelSpacing)
+            Text(Voice.cased("Rückgängig"), color = Ui.Red, fontSize = 13.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold, letterSpacing = Voice.labelSpacing, maxLines = 1, softWrap = false)
         }
         Box(Modifier.padding(start = 2.dp).size(30.dp).clip(CircleShape).clickable(onClickLabel = "Schließen", onClick = onClose), contentAlignment = Alignment.Center) {
             GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp)
@@ -209,7 +209,7 @@ fun LiftedCovers(es: List<LibraryActivity.Entry>, modifier: Modifier = Modifier)
 @Composable
 fun DropHint(text: String, modifier: Modifier = Modifier) {
     Text(text, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.bar(20f).padding(horizontal = 18.dp, vertical = 10.dp))
+        modifier = modifier.padding(horizontal = 12.dp).bar(20f).padding(horizontal = 18.dp, vertical = 10.dp))
 }
 
 /** A small menu above [r] (a button of the "Auswählen" bar, in the window), below it when there is no room. */

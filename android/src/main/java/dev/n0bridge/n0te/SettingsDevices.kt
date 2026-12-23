@@ -85,7 +85,8 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
                 }
             }
         }
-        if (engine == null || devices.isEmpty()) Text(
+        // (Not before the engine has told its devices: "none paired" flashed at every start.)
+        if (engine == null || devices.isEmpty() && SyncHub.devicesKnown) Text(
             when {
                 engine == null -> SyncHub.startError?.let { "Der Sync startet nicht: $it" } ?: "Der Sync startet …"
                 else -> "Noch kein anderes Gerät gekoppelt. „Gerät dazu“, dann den QR-Code des anderen Geräts scannen."
@@ -100,6 +101,12 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
     }
 }
 
+/** "Analysis, Seite 4" ("Analysis · Seite 4") in its title and its page (", Seite 4"; "" when the line names none). */
+fun placeParts(line: String): Pair<String, String> {
+    val m = Regex("(, | · )Seite \\d+$").find(line) ?: return line to ""
+    return line.substring(0, m.range.first) to m.value
+}
+
 @Composable
 private fun DeviceTile(name: String, kind: String, here: Boolean, online: Boolean, line: String, line2: String, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val shape = Rows.shape(minOf(Ui.theme.style.card, 20f))
@@ -111,7 +118,12 @@ private fun DeviceTile(name: String, kind: String, here: Boolean, online: Boolea
             Text(name, color = Ui.Chalk, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Box(Modifier.size(9.dp).clip(CircleShape).background(if (online) Color(0xFF3DDC84) else Ui.Muted.copy(alpha = 0.6f)))
         }
-        Text(line, color = Ui.Chalk.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 17.dp))
+        // A long title is shortened, its page stays ("Mathematische Met…, Seite 12").
+        val (title, page) = remember(line) { placeParts(line) }
+        Row(Modifier.padding(horizontal = 17.dp)) {
+            Text(title, color = Ui.Chalk.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (page.isNotEmpty()) Text(page, color = Ui.Chalk.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, softWrap = false)
+        }
         Text(line2, color = Ui.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 17.dp, vertical = 1.dp))
     }
 }
