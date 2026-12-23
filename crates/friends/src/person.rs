@@ -83,6 +83,8 @@ const LOOKS: usize = 16;
 /// What a device remembers of those that are off, for their old messages.
 const MAX_PAST: usize = 256;
 
+/// The format of a list of steps.
+const CARDS: u8 = 1;
 const STEP: &str = "n0te friends step v1";
 const ENTRY: &str = "n0te friends device v1";
 
@@ -171,7 +173,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         verify(&self.device.id.0, ENTRY, &enc(&self.device), &self.sig)
     }
 }
@@ -578,6 +580,9 @@ fn whole(steps: &[Step], net: &Net) -> bool {
 pub(crate) struct Cards {
     person: PersonId,
     steps: Vec<Step>,
+    /// Which format has to be known to read these. (A later n0te says more here if there are words
+    /// in it that mean nothing to this one, and only then.)
+    needs: u8,
     #[serde(skip)]
     now: Option<View>,
 }
@@ -586,6 +591,9 @@ impl Cards {
     /// Reads and checks steps from anywhere: each signed, by someone who is on the list through
     /// others in here.
     pub(crate) fn meet(cards: Cards) -> Result<Cards> {
+        if cards.needs > CARDS {
+            return Err(Error::Newer);
+        }
         if cards.steps.len() > MAX_STEPS {
             return Err(Error::TooMany);
         }
@@ -595,7 +603,7 @@ impl Cards {
         if !whole(&steps, &net) {
             return Err(Error::Forged);
         }
-        Cards { person, steps, now: None }.looked(&[])
+        Cards { person, steps, needs: CARDS, now: None }.looked(&[])
     }
 
     fn looked(mut self, out: &[Barred]) -> Result<Cards> {
@@ -626,6 +634,18 @@ impl Cards {
     /// The entry of a device, on the list or not.
     pub(crate) fn entry(&self, d: &DeviceId) -> Option<Device> {
         self.steps.iter().find_map(|s| if let Word::Device(e) = s.word() { (e.device.id == *d).then(|| e.device.clone()) } else { None })
+    }
+
+    /// Whether a device that is known in here, but not on the list any more, was reached there.
+    pub(crate) fn had_endpoint(&self, at: &Endpoint) -> bool {
+        self.steps.iter().any(|s| matches!(s.word(), Word::Device(e) if e.device.endpoint == *at && self.card().device(&e.device.id).is_none()))
+    }
+
+    /// Which device signed a removal that counts and names `d`.
+    pub(crate) fn removed_by(&self, d: &DeviceId) -> Option<Device> {
+        let v = self.view();
+        let who = self.steps.iter().filter(|s| v.gone.contains(d) && v.off.contains_key(&s.id()) && s.offs().contains(d));
+        who.filter_map(|s| self.entry(&s.by())).min_by_key(|x| (v.gone.contains(&x.id), x.id))
     }
 
     /// Only what others need to follow (for a code: small).
@@ -1007,7 +1027,7 @@ impl Me {
         let person = PersonId(sign_public(&secret));
         let face = Word::Face { name: clean_name(name, MAX_NAME), colour, counter: 1, hints: vec![], seen: vec![] };
         let steps = vec![Step::make(&person, Word::Device(device), &keys.sign, Some(&secret)), Step::make(&person, face, &keys.sign, None)];
-        let cards = Cards { person, steps, now: None }.looked(&[]).expect("complete");
+        let cards = Cards { person, steps, needs: CARDS, now: None }.looked(&[]).expect("complete");
         Me { secret, list: Trust::new(cards) }
     }
     pub(crate) fn from(secret: Secret, cards: Cards) -> Me {
@@ -1205,8 +1225,27 @@ impl Me {
         let mut wrong: Vec<&Step> = m.cards().steps.iter().filter(|s| net.removal(s, false).is_some_and(|r| against(&r)) || !net.removed(s).is_disjoint(&stay)).collect();
         // (If not all can be named: those by devices that are theirs. Nobody counts the others.)
         wrong.sort_by_key(|s| !stay.contains(&s.by()));
-        let wrong: Vec<StepId> = wrong.into_iter().map(Step::id).collect();
+        let mut wrong: Vec<StepId> = wrong.into_iter().map(Step::id).collect();
         m.list.cards.steps.retain(|s| !wrong.contains(&s.id()));
+        // If one of them is off all the same (by several together, or because a vault key ends that
+        // brought it), more goes, until none is: this answer must never fail because of what
+        // somebody signed. First what each alone does with vault keys, then all by devices that are
+        // not theirs, then all. (Everybody else is named again below.)
+        for more in 0..3 {
+            let net = Net::new(&m.cards().steps);
+            let gone = look(m.cards().person, &m.cards().steps, &[])?.gone;
+            if stay.is_disjoint(&gone) {
+                break;
+            }
+            let bad = |s: &&Step| s.is_off() && match more {
+                0 => net.removal(s, true).is_some_and(|r| !net.gone(&[r]).is_disjoint(&stay)),
+                1 => !stay.contains(&s.by()),
+                _ => true,
+            };
+            let ids: Vec<StepId> = m.cards().steps.iter().filter(bad).map(Step::id).collect();
+            m.list.cards.steps.retain(|s| !ids.contains(&s.id()));
+            wrong.extend(ids);
+        }
         m.list.refused.extend(&wrong);
         m.list.late.retain(|r| !wrong.contains(r));
         m.list.out.clear();
@@ -1254,6 +1293,14 @@ impl Trust {
 }
 
 #[cfg(test)]
+impl Entry {
+    /// Somebody else's device, called one's own.
+    pub(crate) fn claimed(device: Device) -> Entry {
+        Entry { device, sig: vec![0; 64] }
+    }
+}
+
+#[cfg(test)]
 impl Me {
     /// What a changed client does: signs anything, whoever is off.
     pub(crate) fn forge(&mut self, by: &Secret, word: Word) {
@@ -1277,7 +1324,7 @@ impl Me {
         if !steps.iter().any(|s| s.adds() == Some(e.device.id)) {
             steps.push(Step::make(&p, Word::Device(e.clone()), k, None));
         }
-        self.list = Trust::new(Cards::meet(dec(&enc(&Cards { person: p, steps, now: None })).unwrap()).unwrap());
+        self.list = Trust::new(Cards::meet(dec(&enc(&Cards { person: p, steps, needs: CARDS, now: None })).unwrap()).unwrap());
     }
     /// the first device with a second entry in place of the first.
     pub(crate) fn second_root(&mut self, by: &Secret, e: &Entry) {
@@ -1285,7 +1332,11 @@ impl Me {
         let mut steps = self.cards().steps.clone();
         steps.retain(|s| s.root.is_empty());
         steps.push(Step::make(&p, Word::Device(e.clone()), by, Some(&self.secret)));
-        self.list = Trust::new(Cards { person: p, steps, now: None }.looked(&[]).unwrap());
+        self.list = Trust::new(Cards { person: p, steps, needs: CARDS, now: None }.looked(&[]).unwrap());
+    }
+    /// As a later n0te would write it that says something new.
+    pub(crate) fn make_newer(&mut self) {
+        self.list.cards.needs = CARDS + 1;
     }
     /// Both the right first step and this one: never read again.
     pub(crate) fn two_roots(&mut self, by: &Secret, e: &Entry) {
@@ -1598,7 +1649,7 @@ mod tests {
         // Another first device with the same person key: not the one that is known.
         let mut twin = other.me.clone();
         let steps = vec![Step::make(&good.person, Word::Device(other.keys.entry([3; 32], "x", 1)), &other.keys.sign, Some(&tablet.me.secret)), Step::make(&good.person, Word::Face { name: "x".into(), colour: 0, counter: 9, hints: vec![], seen: vec![] }, &other.keys.sign, None)];
-        twin.list.cards = Cards::meet(Cards { person: good.person, steps, now: None }).unwrap();
+        twin.list.cards = Cards::meet(Cards { person: good.person, steps, needs: CARDS, now: None }).unwrap();
         assert!(friend.clone().learn(twin.cards(), T).is_err());
         // The phone's list has the same devices as the real one: that is no objection.
         let mut f = friend.clone();
@@ -1859,7 +1910,10 @@ mod tests {
                 own[o].hear(&c, now);
             }
         }
-        // After the two weeks nothing the finder says matters.
+        // After the two weeks nothing the finder says matters, unless it could still read a vault
+        // that was made later (it made a key and took itself off with that, so nobody took it off).
+        // That key is as good as a device: then they agree or say that they don't, no more.
+        let holds = own.iter().any(|o| o.me.card().recovery.iter().any(|k| f.keys.iter().any(|x| sign_public(x) == *k)));
         now += 15 * DAY;
         for n in 0..40 {
             let heard: Vec<Cards> = own.iter().map(Dev::cards).collect();
@@ -1875,6 +1929,13 @@ mod tests {
                 let c = own[i].cards();
                 own[o].hear(&c, now);
             }
+        }
+        if holds {
+            for i in 0..3 {
+                assert!((0..3).all(|o| own[i].ids() == own[o].ids() || (says(&own, i) && says(&own, o))), "{seed}: {i}");
+                assert!(own[i].ids() == honest || says(&own, i), "{seed}: {i}");
+            }
+            return;
         }
         for o in &own {
             assert_eq!((o.ids(), o.me.clash().len()), (honest.clone(), 0), "{seed}");

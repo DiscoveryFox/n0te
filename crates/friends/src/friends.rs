@@ -21,7 +21,7 @@ use crate::group::{Group, GroupNews, MAX_GROUP_NAME, MAX_JUMP, MAX_MEMBERS, MAX_
 use crate::news::*;
 use crate::outbox::{CARRY_DAYS, Dispatch, Item, ItemId, Outcome, Rel, State, Target, To, Way, WayKind, Who, due, pause};
 use crate::parcel::{self, Address, Letter, Outer, Pieces};
-use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Entry, Heard, MAX_HINT, MAX_HINTS, Me, PersonId, StepId, Trust, pair};
+use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Heard, MAX_HINT, MAX_HINTS, Me, PersonId, StepId, Trust, pair};
 use crate::store::{Store, Whole};
 use crate::{DAY, Error, HOUR, MINUTE, Millis, Result, hex};
 
@@ -512,7 +512,7 @@ impl NewDevice {
         NewDevice { keys: DeviceKeys::new(rng), endpoint, name: name.into() }
     }
     pub fn entry(&self, now: Millis) -> Vec<u8> {
-        enc(&self.keys.entry(self.endpoint, &self.name, now))
+        write_entry(&self.keys.entry(self.endpoint, &self.name, now))
     }
 }
 
@@ -565,6 +565,7 @@ impl Friends {
             // A file system without locks: go on without.
             Err(fs::TryLockError::Error(_)) | Ok(()) => {}
         }
+        store.ask_version()?;
         // Never a new person in place of a damaged one: that has to be said.
         let id: Identity = store.kept("me.bin")?.ok_or(Error::KeyDamaged)?;
         let settings = match store.get::<Settings>("settings.bin")? {
@@ -1014,16 +1015,38 @@ impl Friends {
         Own { cards: Some(self.id.me.cards().clone()), refused: self.id.me.list.refused().clone(), ..Own::default() }
     }
 
-    /// Puts a new device on the list. The answer holds the person's secret key and all of this
-    /// device's friends and conversations: only over the encrypted pairing connection.
-    pub fn add_device(&mut self, entry: &[u8], now: Millis) -> Result<Vec<u8>> {
-        let new: Entry = dec(entry)?;
+    /// Whether an own device that was reached there is off the list. It may be the lost one that asks
+    /// to come back with a new key: only the person can say whether it is, on the device that would
+    /// put it on the list. (Somebody who changed their n0te comes from another endpoint. And not
+    /// every device that was off long ago is still known.)
+    pub fn had_endpoint(&self, e: &Endpoint) -> bool {
+        self.id.me.cards().had_endpoint(e)
+    }
+
+    /// Which own device took this one off, only for a sentence like "Handy hat Laptop entfernt". Nobody
+    /// if it went with another one, or by a vault's key, or if that isn't known any more. If several
+    /// did, one that is still on the list.
+    pub fn removed_by(&self, d: &DeviceId) -> Option<Device> {
+        self.id.me.cards().removed_by(d)
+    }
+
+    /// Puts a new device on the list, by the person's word on this device: never only because some
+    /// other device asks, for whoever hasn't heard yet that one is lost would sign for it. The answer
+    /// holds the person's secret key and all of this device's friends and conversations: only over
+    /// the encrypted pairing connection, and only to `from`, the one that is at its other end.
+    pub fn add_device(&mut self, entry: &[u8], from: &Endpoint, now: Millis) -> Result<Vec<u8>> {
+        let new = read_entry(entry)?;
+        new.check()?;
         let d = &new.device;
+        // (Every friend knows the entries of the devices on the list: they prove nothing.)
+        if d.endpoint != *from || self.my_card().device(&d.id).is_some_and(|x| x.endpoint != *from) {
+            return Err(Error::NotAllowed);
+        }
         if d.endpoint == self.id.endpoint {
             return Err(Error::Yourself);
         }
         if self.my_card().devices.iter().any(|x| x.id == d.id) {
-            return Ok(enc(&self.bundle(None, true)));
+            return Ok(self.bundle(None, true).write());
         }
         // The same device again (n0te installed anew there): its old entry goes. (It wasn't lost:
         // nothing else goes with it but the vault keys, as always.)
@@ -1034,12 +1057,12 @@ impl Friends {
             }
             me.add(key, new)
         })?;
-        Ok(enc(&self.bundle(None, true)))
+        Ok(self.bundle(None, true).write())
     }
 
     /// The other side of [`Friends::add_device`].
     pub fn join(dir: &Path, new: NewDevice, bundle: &[u8], rng: Box<dyn Random>) -> Result<Friends> {
-        let b: Bundle = dec(bundle)?;
+        let b = Bundle::read(bundle)?;
         let cards = Cards::meet(b.own.cards.clone().ok_or(Error::Unreadable)?)?;
         if cards.card().person.0 != sign_public(&b.secret) || cards.card().device(&new.keys.id()).is_none() {
             return Err(Error::Forged);
@@ -1199,6 +1222,11 @@ impl Friends {
 
     /// Items for own devices that are gone.
     fn drop_done_devices(&mut self) -> Result<()> {
+        // One that is theirs after all must not hear later that it is off.
+        let told = |i: &Item| i.replace.as_ref().is_some_and(|r| r.starts_with("off ")) && i.devices.iter().any(|d| self.my_card().device(&d.id).is_some());
+        for id in self.out.values().filter(|i| told(i)).map(|i| i.id).collect::<Vec<_>>() {
+            self.drop_item(&id);
+        }
         let own: Vec<Who> = self.others();
         for id in self.out.values().filter(|i| i.rel == Rel::Own && i.devices.is_empty()).map(|i| i.id).collect::<Vec<_>>() {
             let i = self.out.get_mut(&id).expect("listed");
@@ -1215,6 +1243,11 @@ impl Friends {
     /// vault, later ones hold the same key, so it does no harm if one never reaches the cloud.
     /// Say so with [`Friends::vault_stored`] when one did.
     ///
+    /// **Nobody who is off the list may be able to read what lies there**: whoever can is this
+    /// person, whatever the list says ([`Friends::restore`]). A lost device often still knows the
+    /// cloud's key and is signed in there, so both have to be new after a removal, or the vault stays
+    /// away from the cloud.
+    ///
     /// The key is worth as much as a device on the list, no more: this device knows it too, so
     /// whoever has the device has the key. [`Friends::remove_device`] makes it worthless; then a
     /// new vault is due ([`Friends::vault_due`]).
@@ -1226,7 +1259,13 @@ impl Friends {
             self.id.recovery = Some(key);
             self.save_me()?;
         }
-        Ok(enc(&self.bundle(self.id.recovery.clone(), chats)))
+        Ok(self.bundle(self.id.recovery.clone(), chats).write())
+    }
+
+    /// What lies in the cloud, before it is opened or replaced: [`Error::Newer`] if another own
+    /// device has a newer n0te and wrote what this one doesn't know. Then this one leaves it alone.
+    pub fn check_vault(vault: &[u8]) -> Result<()> {
+        Cards::meet(Bundle::read(vault)?.own.cards.ok_or(Error::Unreadable)?).map(drop)
     }
 
     /// Whether the vault in the cloud is worth nothing (there is none yet, or a device was taken
@@ -1251,9 +1290,10 @@ impl Friends {
 
     /// The person back from the vault, on a new device, after **all** devices were lost: they are
     /// off the list (one that turns up again says [`Event::RemovedHere`]). With one of them still
-    /// at hand, pair it instead ([`Friends::add_device`]).
+    /// at hand, pair it instead ([`Friends::add_device`]). No rule stops somebody else who has a
+    /// valid vault from doing this: see [`Friends::vault`].
     pub fn restore(dir: &Path, vault: &[u8], endpoint: Endpoint, device: &str, now: Millis, mut rng: Box<dyn Random>) -> Result<Friends> {
-        let b: Bundle = dec(vault)?;
+        let b = Bundle::read(vault)?;
         let mut me = Me::from(b.secret.clone(), Cards::meet(b.own.cards.clone().ok_or(Error::Unreadable)?)?);
         if me.card().person.0 != sign_public(&me.secret) {
             return Err(Error::Forged);
@@ -3114,7 +3154,7 @@ impl Friends {
                     return Err(Error::NotAllowed);
                 }
                 if self.my_card().device(&device).is_none() {
-                    return self.on_new_own(device, &l, now);
+                    return self.on_new_own(device, &l, now).inspect_err(|e| self.newer(e, me));
                 }
                 (Rel::Own, None)
             }
@@ -3194,7 +3234,8 @@ impl Friends {
             return Err(Error::TooMany);
         }
         let (item, name) = (l.item, l.from);
-        if self.take_kind(rel, device, l, direct, carried, now)? && !transient {
+        let taken = self.take_kind(rel, device, l, direct, carried, now).inspect_err(|e| self.newer(e, name))?;
+        if taken && !transient {
             if self.seen.len() > 20_000 {
                 self.seen.retain(|_, t| now.abs_diff(*t) < DAY);
                 if self.seen.len() > 20_000 {
@@ -3213,6 +3254,13 @@ impl Friends {
             }
         }
         Ok(())
+    }
+
+    /// Something of theirs that only a newer n0te can read: said once.
+    fn newer(&mut self, e: &Error, person: PersonId) {
+        if matches!(e, Error::Newer) {
+            self.say_once(Event::Newer { person });
+        }
     }
 
     /// What another own device says about who the own devices are.
