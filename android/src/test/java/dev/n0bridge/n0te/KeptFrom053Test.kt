@@ -87,7 +87,8 @@ class KeptFrom053Test {
     @Test fun offNeverLooksOn() {
         val was = Ui.theme
         try {
-            assertEquals(androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, 0.18f).rgb(), offTrack.rgb())
+            // The quiet tint, mixed as n0te Laptop does (18 % of the text on the surface).
+            assertEquals(Ui.Surface.rgb().zip(Ui.Chalk.rgb()) { a, b -> Math.round(a + (b - a) * 0.18f) }, offTrack.rgb())
             Ui.theme = was.copy(bg = 0xFFEAF2FA, surface = 0xFFFAFCFF, fg = 0xFF101820, muted = 0xFF5A6470, accent = 0xFF11D5A2, dark = false)
             val a = Ui.Red.luminance(); val b = offTrack.luminance()
             assertTrue("$a $b", (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) > 1.4f)
