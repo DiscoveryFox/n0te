@@ -54,7 +54,7 @@ object PersonName {
     }
 
     /** What is true about where the name goes (no server; into the person's own cloud with the settings, see AppConfig). */
-    const val PRIVACY = "Dein Name geht nur an deine eigenen Geräte und an Leute, mit denen du teilst (auch in Einladungslinks), und mit deinen Einstellungen in deine eigene Cloud, wenn du eine verbindest. n0te hat keinen Server."
+    const val PRIVACY = "Dein Name geht nur an deine eigenen Geräte und an Leute, mit denen du teilst (auch in Einladungslinks), und mit deinen Einstellungen und Freunden in deine eigene Cloud, wenn du eine verbindest. n0te hat keinen Server."
 }
 
 /** "Wie heißt du?": asked once; "Später" doesn't ask again (Settings › Laptop & Geräte has the field). */

@@ -1,9 +1,9 @@
 //! pkg F3: the user's Drive as a place to leave things for friends ([`Cloud::drive`]). Nothing here
 //! runs by itself.
 //!
-//! No copy of the friends profile lies in the cloud: every own device can open the vault, a lost
-//! one too, and whoever has the profile can pose as its person. Test versions put one there;
-//! [`Side::clear`] takes it out.
+//! The friends profile lies in the cloud only as part of a device's state (`crate::repo::whole`,
+//! which the user can switch off): whoever can open the vault can pose as the person. Test versions
+//! put copies here; [`Side::clear`] takes those out.
 
 use super::*;
 use crate::backend::gdrive::GDrive;

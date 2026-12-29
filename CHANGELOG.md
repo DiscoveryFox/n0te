@@ -14,15 +14,20 @@ install this version on it first and let it save: older versions keep no setting
 ### Backup and first start (Android)
 
 - Cloud backups now hold the app's settings too: pens and favourites, bars, your own designs,
-  bookmarks and everything in the settings. Sign-in tokens, the browser's history and downloads
-  stay on the device.
+  bookmarks and everything in the settings.
+- And everything else of the device: paired devices, invitations, notebooks others share with you,
+  friends and messages, the trash, videos, marks on web pages, the browser's history and downloads.
+  It is saved about once an hour and with "Jetzt sichern".
 - A freshly installed n0te asks first whether to sign in to Google Drive or OneDrive, and loads
-  your notebooks, your settings or both. Interrupted, it goes on at the next start.
-- Einstellungen › Cloud & Backup shows whether the settings are saved, and a backup's settings can
+  your notebooks, your settings and the rest. The tablet then goes on as the old one: nothing has to
+  be paired or shared again. Use that only for a device you reset or no longer use. Interrupted,
+  it goes on at the next start.
+- Einstellungen › Cloud & Backup shows whether settings and everything else are saved, and a backup's settings can
   be taken over there.
-- Friends and their messages are not in the cloud; they come back from another device of yours.
-  Notebooks others share with you need a new invitation. Video files are included only as far as
-  "Videos abgleichen und sichern" says.
+- Whoever can open your cloud could now pose as you to your devices and friends. Switch on the
+  recovery code (Einstellungen › Cloud & Backup) so that the account alone is not enough, or switch
+  "Geräte, Freunde und alles andere mitsichern" off.
+- Never in the cloud: sign-in tokens (the cloud itself, GitHub for updates). Sign in again for those.
 
 ## [1.0.0-alpha.2] - 2026-12-23
 

@@ -157,7 +157,7 @@ object SyncHub : SyncListener {
         // Something hanging shows instead of a silent "starting".
         N0te.main.postDelayed({ if (starting && engine == null) startError = "Der Start dauert ungewöhnlich lange …" }, 20_000)
         Thread({
-            val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
+            val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this).also { AppConfig.whole(it) } }
             N0te.main.post {
                 starting = false
                 r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started(); AppConfig.soon(); Friends.started(); FriendsWake.started() }

@@ -136,6 +136,12 @@ pub struct Account {
     /// PDFs and pictures go up too (for backups that are complete on their own).
     #[serde(default = "yes")]
     pub blobs: bool,
+    /// Everything else of this device goes up too ([`crate::repo::whole`]), if the app set it up.
+    #[serde(default = "yes")]
+    pub whole: bool,
+    /// When that was last up to date in the cloud (unix seconds).
+    #[serde(default)]
+    pub last_whole: u64,
     /// A backup when n0te was updated, before the new version saves anything.
     #[serde(default = "yes")]
     pub backup_on_update: bool,
@@ -235,6 +241,8 @@ impl Account {
             rekey: None,
             offer: None,
             setup: false,
+            whole: true,
+            last_whole: 0,
         }
     }
 }

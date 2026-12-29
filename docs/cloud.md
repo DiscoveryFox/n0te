@@ -81,6 +81,7 @@ objects/<id>               sealed: a document (Loro snapshot), a blob (PDF, pict
                            kept by a backup; id = BLAKE3 keyed with the vault key, of the contents
 devices/<device>.head      sealed: one device's library as object ids and Loro versions
 backups/<unix>-<device>.bak  sealed: a backup = the heads of all devices at that moment
+state/<device>.<id>, .all  sealed: everything else of a device, in pieces, and their list
 ```
 
 - Every file has one writer (a device writes only its own head and backups) or never changes
@@ -97,14 +98,26 @@ backups/<unix>-<device>.bak  sealed: a backup = the heads of all devices at that
   everything comes back), or set back in place (Loro's `revert_to`: new operations, so every
   device follows; the backup after it still has what was undone).
 - **Configuration**: the Android app hands its settings over as JSON (`AppConfig.kt`, command
-  `config`; never tokens, the browser's history or downloads, see `HERE` there). It is kept in
+  `config`; never tokens, see `HERE` there). It is kept in
   `cloud/config.json` and goes up inside the device's head (`Head::config`), so every backup has
   it. Not an object of its own: the clean-up of an n0te before 1.0.0-alpha.3 deletes objects it
   doesn't know. A backup taken by such a version leaves the configurations out; the devices'
   heads still have them. Laptop, Windows and iPad don't hand theirs over yet.
+- **Everything else of a device** (`repo/whole.rs`; Android only so far): `device.key`, `sync/`
+  (pairings, invitations, shared notebooks, friends), `trash/`, `changes/`, blobs no notebook in the
+  cloud names, and the folders the app adds with the command `whole` (web marks, covers, downloads,
+  the browser's history as `device/prefs.json`). Once an hour and with "Jetzt sichern"; only the
+  newest state. Switched off (`set <id> whole off`) it is deleted from the cloud. **Never the
+  writers' ids** (`device`, `device.sync`, `device.cloud`): used again on an older state they would
+  give operation numbers out twice and break documents.
+- **Taking a device's place** (`setup <id> on <device>`): all notebooks first, then the state is
+  fetched to `cloud/incoming/`; status `restart` asks the app to start again, and
+  `put_in_place` moves everything to its place before anything opens the library. The key makes it
+  the same device to its peers, so the old one must not be in use any more. A notebook in the old
+  device's trash that another device still has goes to the trash again.
 - **A fresh app** (Android `Welcome.kt`): `connect <kind> setup` signs in and the account waits
   (`Account::setup`: nothing goes up or down). `overview` tells the notebooks and
-  configurations there are, `config-get <id> <device> [backup]` fetches one, `setup <id> on|off`
+  configurations there are, `config-get <id> <device> [backup]` fetches one, `setup <id> on|off [device]`
   brings the notebooks (or not) and lets the account work; interrupted, it asks again and goes on
   with what is missing (`setup <id> rest`: on without it).
 - **Garbage**: once a day objects that no head and no backup needs and that are older than three

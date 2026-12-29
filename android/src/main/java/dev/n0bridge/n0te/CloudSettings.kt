@@ -108,6 +108,8 @@ class CloudDoneActivity : Activity() {
     }
 }
 
+internal fun sizeText(b: Long) = size(b)
+
 private fun size(b: Long): String = when {
     b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9)
     b >= 1_000_000 -> "%.1f MB".format(b / 1e6)
@@ -193,9 +195,12 @@ private fun Account(activity: Activity, a: JSONObject) {
             if (a.optBoolean("sync")) add("abgeglichen: ${whenText(a.optLong("last_pull"))}")
             if (a.optBoolean("backup")) add("letztes Backup: ${whenText(a.optLong("last_backup"))}")
             if (a.optLong("config_at") > 0) add(if (a.optLong("last_push") >= a.optLong("config_at")) "Einstellungen gesichert" else "Einstellungen: noch nicht hochgeladen")
+            if (a.optBoolean("whole") && (a.optBoolean("sync") || a.optBoolean("backup"))) add(if (a.optLong("last_whole") > 0) "Geräte, Freunde und alles andere gesichert: ${whenText(a.optLong("last_whole"))}" else "Geräte, Freunde und alles andere: noch nicht gesichert")
             a.optString("shared_from").takeIf { it.isNotEmpty() }?.let { add("übernommen von $it") }
         }
         if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+
+        a.optString("whole_error").takeIf { it.isNotEmpty() }?.let { Note("Geräte, Freunde und alles andere konnte n0te nicht sichern: $it", red = true) }
 
         if (state == "locked") {
             Note("Diese Cloud hat schon n0te-Daten, verschlüsselt mit einem Wiederherstellungscode. Gib ihn ein (oder koppele ein Gerät, das schon verbunden ist: es gibt den Schlüssel weiter).")
@@ -269,6 +274,8 @@ private fun Account(activity: Activity, a: JSONObject) {
         }
         val blobs = a.optBoolean("blobs", true)
         Toggle("PDFs und Bilder mit hochladen", "Für vollständige Backups; aus: nur deine Schrift und Seiten", blobs) { set("blobs", !blobs) }
+        val whole = a.optBoolean("whole", true)
+        Toggle("Geräte, Freunde und alles andere mitsichern", "Kopplungen, mit dir geteilte Notizbücher, Freunde und Nachrichten, Papierkorb, Videos, Verlauf und Downloads. Wer deine Cloud öffnen kann, könnte sich damit als du ausgeben: am besten den Wiederherstellungscode einschalten. Aus: wird aus der Cloud gelöscht", whole) { set("whole", !whole) }
         // Protection only with consent: on asks first (and shows the code), off asks too.
         val prot = a.optBoolean("protected", false)
         Toggle("Mit Wiederherstellungscode schützen",

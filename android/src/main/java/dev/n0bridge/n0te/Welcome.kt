@@ -36,16 +36,25 @@ import org.json.JSONObject
  */
 object Welcome {
     /** Where it stands, from the cloud's status. */
-    enum class Step { STARTING, OFFER, SIGNING_IN, CONNECTING, SIGN_IN_AGAIN, LOCKED, FAILED, CHOOSE, LOADING, DONE }
+    enum class Step { STARTING, OFFER, SIGNING_IN, CONNECTING, SIGN_IN_AGAIN, LOCKED, FAILED, CHOOSE, LOADING, RESTART, DONE }
 
     /** A device's configuration in the cloud. */
     data class Config(val device: String, val name: String, val at: Long)
 
+    /** Everything else of a device in the cloud: its key, pairings, friends, trash … */
+    data class Old(val device: String, val name: String, val model: String, val at: Long, val bytes: Long)
+
+    data class Held(val notebooks: Int, val configs: List<Config>, val devices: List<Old>)
+
+    /** The device this one was before it was reset: the newest of the same [model]. */
+    fun same(devices: List<Old>, model: String) = devices.filter { it.model == model }.maxByOrNull { it.at }
+
     /** [state] and [setup] of the account being set up (null: none), [login]: a sign-in is open, [asked]: "Laden" was tapped. */
-    fun step(known: Boolean, state: String?, setup: Boolean, login: Boolean, asked: Boolean): Step = when {
+    fun step(known: Boolean, state: String?, setup: Boolean, login: Boolean, asked: Boolean, restart: Boolean = false): Step = when {
         !known -> Step.STARTING
         state == null -> if (login) Step.SIGNING_IN else Step.OFFER
         !setup -> Step.DONE
+        restart -> Step.RESTART
         state == "connecting" -> Step.CONNECTING
         state == "login" -> if (login) Step.SIGNING_IN else Step.SIGN_IN_AGAIN
         state == "locked" -> Step.LOCKED
@@ -73,14 +82,19 @@ object Welcome {
     var config by mutableStateOf(true)
     /** The configuration picked (null: the newest). */
     var picked by mutableStateOf<String?>(null)
-    var overview by mutableStateOf<Pair<Int, List<Config>>?>(null)
+    /** This device takes the place of that one ([Old.device]); null: it stays a new one. */
+    var whole by mutableStateOf<String?>(null)
+    var overview by mutableStateOf<Held?>(null)
         private set
     var asked by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
     private var looking = false
     /** How the cloud was set on the device before: set again once the notebooks are here. */
-    private var after: List<List<String>> = emptyList()
+    private var after: List<List<String>>
+        get() = runCatching { org.json.JSONArray(Settings.str(AFTER, "[]")).let { l -> (0 until l.length()).map { i -> l.getJSONArray(i).let { c -> (0 until c.length()).map(c::getString) } } } }.getOrDefault(emptyList())
+        set(v) { if (v.isEmpty()) Settings.remove(AFTER) else Settings.set(AFTER, org.json.JSONArray(v.map { org.json.JSONArray(it) }).toString()) }
+    private const val AFTER = "welcome_after"
 
     /** What the account holds (once it is open). */
     fun look(id: String) {
@@ -89,9 +103,11 @@ object Welcome {
         CloudUi.ask(listOf("overview", id)) { r ->
             looking = false
             r.onSuccess { o ->
-                val list = o.optJSONArray("configs")
-                overview = (o.optJSONObject("notebooks")?.length() ?: 0) to (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
-                    .filter { it.optString("kind") == AppConfig.KIND }.map { Config(it.optString("device"), it.optString("name"), it.optLong("at")) }
+                fun list(key: String) = o.optJSONArray(key).let { l -> (0 until (l?.length() ?: 0)).map { l!!.getJSONObject(it) } }
+                val devices = list("wholes").map { Old(it.optString("device"), it.optString("name"), it.optString("model"), it.optLong("at"), it.optLong("bytes")) }.sortedByDescending { it.at }
+                whole = same(devices, android.os.Build.MODEL)?.device
+                overview = Held(o.optJSONObject("notebooks")?.length() ?: 0,
+                    list("configs").filter { it.optString("kind") == AppConfig.KIND }.map { Config(it.optString("device"), it.optString("name"), it.optLong("at")) }, devices)
             }.onFailure { error = CloudUi.words(it) }
         }
     }
@@ -100,7 +116,7 @@ object Welcome {
     fun load(activity: Activity, id: String, device: String?) {
         asked = true
         error = null
-        fun notebooks() = CloudUi.ask(listOf("setup", id, if (files) "on" else "off")) { r -> r.onFailure { error = CloudUi.words(it); asked = false }; CloudUi.refresh() }
+        fun notebooks() = CloudUi.ask(setup(id)) { r -> r.onFailure { error = CloudUi.words(it); asked = false }; CloudUi.refresh() }
         if (device == null) return notebooks()
         CloudUi.ask(listOf("config-get", id, device)) { r ->
             r.mapCatching { after = AppConfig.apply(activity.applicationContext, it.optString("data"), CloudUi.status); Themes.applyWindow(activity) }
@@ -108,15 +124,24 @@ object Welcome {
         }
     }
 
+    private fun setup(id: String) = listOf("setup", id, if (files) "on" else "off") + listOfNotNull(whole.takeIf { files })
+
+    /** Everything is here: the app starts again, and the device's key and the rest take their places (AppConfig.deviceInPlace). */
+    fun restart(activity: Activity) {
+        val i = activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.component ?: return
+        activity.startActivity(Intent.makeRestartActivityTask(i))
+        Runtime.getRuntime().exit(0)
+    }
+
     /** After an error: opens the account again, or goes on where it stopped. */
     fun again(id: String) {
         error = null
         if (overview == null) CloudUi.ask(listOf("retry", id)) { r -> r.onFailure { error = CloudUi.words(it) }; CloudUi.refresh() }
-        else CloudUi.ask(listOf("setup", id, if (files) "on" else "off")) { r -> r.onFailure { error = CloudUi.words(it) }; CloudUi.refresh() }
+        else CloudUi.ask(setup(id)) { r -> r.onFailure { error = CloudUi.words(it) }; CloudUi.refresh() }
     }
 
     /** Another account: what was seen of the first one is forgotten. */
-    fun reset() { overview = null; asked = false; error = null; picked = null }
+    fun reset() { overview = null; asked = false; error = null; picked = null; whole = null }
 
     /** Done, or "Neu anfangen": never asked again. */
     fun finish(ctx: android.content.Context) {
@@ -139,12 +164,13 @@ fun WelcomeScreen(activity: Activity, onDone: () -> Unit) {
     val accounts = s?.optJSONArray("accounts")
     val a: JSONObject? = (0 until (accounts?.length() ?: 0)).map { accounts!!.getJSONObject(it) }.let { l -> l.firstOrNull { it.optBoolean("setup") } ?: l.firstOrNull() }
     val login = s?.optJSONObject("login")
-    val step = Welcome.step(s != null && SyncHub.engine != null, a?.optString("state"), a?.optBoolean("setup") == true, login != null, Welcome.asked)
+    val step = Welcome.step(s != null && SyncHub.engine != null, a?.optString("state"), a?.optBoolean("setup") == true, login != null, Welcome.asked, a?.optBoolean("restart") == true)
     val id = a?.optString("id").orEmpty()
     // The engine tells when something changed; asked now and then as well (its start, a missed word).
     LaunchedEffect(Unit) { while (true) { CloudUi.refresh(); kotlinx.coroutines.delay(2_000) } }
     LaunchedEffect(step, id) {
         if (step == Welcome.Step.CHOOSE) Welcome.look(id)
+        if (step == Welcome.Step.RESTART) { kotlinx.coroutines.delay(800); Welcome.restart(activity) }
         if (step == Welcome.Step.DONE) { Welcome.finish(activity); onDone() }
     }
     fun open(url: String) = runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { Welcome.error = "Kein Browser gefunden" }
@@ -166,7 +192,7 @@ fun WelcomeScreen(activity: Activity, onDone: () -> Unit) {
                     Welcome.Step.STARTING -> { Heading("Willkommen", 26.sp); body(SyncHub.startError ?: "n0te startet …"); buttons { Btn("Ohne Cloud anfangen", BtnKind.QUIET) { Welcome.finish(activity); onDone() } } }
                     Welcome.Step.OFFER -> {
                         Heading("Willkommen", 26.sp)
-                        body("Hast du n0te schon benutzt? Melde dich bei deiner Cloud an und hol deine Notizbücher und Einstellungen zurück.")
+                        body("Hast du n0te schon benutzt? Melde dich bei deiner Cloud an und hol alles zurück: Notizbücher, Einstellungen, gekoppelte Geräte, Freunde.")
                         val p = s?.optJSONObject("providers")
                         buttons {
                             Btn("Google Drive", BtnKind.PRIMARY, enabled = p?.optBoolean("google") == true, keepCase = true) { signIn("google") }
@@ -215,6 +241,11 @@ fun WelcomeScreen(activity: Activity, onDone: () -> Unit) {
                         }
                     }
                     Welcome.Step.CHOOSE -> Choose(activity, id, a?.optString("label").orEmpty(), s?.optBoolean("metered") == true, body, buttons, skip)
+                    Welcome.Step.RESTART -> {
+                        Heading("Alles da", 26.sp)
+                        body("n0te startet neu und macht als das alte Gerät weiter.")
+                        buttons { Btn("Neu starten", BtnKind.PRIMARY) { Welcome.restart(activity) } }
+                    }
                     Welcome.Step.LOADING, Welcome.Step.DONE -> {
                         Heading("Lädt …", 26.sp)
                         body(a?.optString("busy")?.takeIf { it.isNotEmpty() } ?: "Bereitet vor …")
@@ -236,12 +267,12 @@ private fun Choose(activity: Activity, id: String, label: String, metered: Boole
         if (Welcome.error != null) buttons { Btn("Nochmal", BtnKind.PRIMARY) { Welcome.error = null; Welcome.look(id) }; Btn("Neu anfangen", BtnKind.QUIET) { skip() } }
         return
     }
-    val (n, configs) = o
-    if (n == 0 && configs.isEmpty()) {
+    val (n, configs, devices) = o
+    if (n == 0 && configs.isEmpty() && devices.isEmpty()) {
         Heading("Noch nichts gesichert", 26.sp)
         body("In $label liegen keine n0te-Daten. Hast du ein anderes Konto benutzt, trenne dieses und melde dich dort an. Sonst sichert n0te ab jetzt hierhin.")
         buttons {
-            Btn("Los geht's", BtnKind.PRIMARY) { Welcome.files = true; Welcome.load(activity, id, null) }
+            Btn("Los geht's", BtnKind.PRIMARY) { Welcome.files = true; Welcome.whole = null; Welcome.load(activity, id, null) }
             Btn("Anderes Konto", BtnKind.QUIET) { CloudUi.run(listOf("disconnect", id)); Welcome.reset() }
         }
         return
@@ -249,16 +280,27 @@ private fun Choose(activity: Activity, id: String, label: String, metered: Boole
     Heading("Was soll n0te laden?", 26.sp)
     body(label)
     Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 4.dp)) {
-        if (n > 0) SettingRow("Notizbücher", sub = if (n == 1) "1 Notizbuch, der neueste Stand" else "$n Notizbücher, der neueste Stand von allen Geräten") { RowSwitch(Welcome.files) { Welcome.files = it } }
+        if (n > 0) SettingRow("Notizbücher", sub = if (n == 1) "1 Notizbuch, der neueste Stand" else "$n Notizbücher, der neueste Stand von allen Geräten") { RowSwitch(Welcome.files) { Welcome.files = it; if (!it) Welcome.whole = null } }
         if (configs.isNotEmpty()) SettingRow("Einstellungen", sub = "Stifte, Leisten, Designs, Lesezeichen und alles aus den Einstellungen") { RowSwitch(Welcome.config) { Welcome.config = it } }
         if (configs.size > 1 && Welcome.config) SettingRow("Von welchem Gerät") {
             RowSelect(configs.map { it.device to "${it.name} · ${whenText(it.at)}" }, Welcome.picked ?: configs[0].device) { Welcome.picked = it }
         }
+        val old = devices.firstOrNull { it.device == Welcome.whole }
+        // (Only with the notebooks: this device goes on as the old one, whose notebooks they are.)
+        if (devices.isNotEmpty()) SettingRow("Geräte, Freunde und alles andere", sub = (old?.let { "${sizeText(it.bytes)}: " } ?: "") + "Kopplungen, mit dir Geteiltes, Freunde und Nachrichten, Papierkorb, Videos, Verlauf") {
+            RowSwitch(old != null) { on -> Welcome.whole = if (on) (Welcome.same(devices, android.os.Build.MODEL) ?: devices[0]).device else null; if (on) Welcome.files = true }
+        }
+        if (devices.size > 1 && old != null) SettingRow("Welches Gerät war das") {
+            RowSelect(devices.map { it.device to "${it.name} · ${whenText(it.at)}" }, old.device) { Welcome.whole = it }
+        }
+    }
+    devices.firstOrNull { it.device == Welcome.whole }?.let {
+        Text("n0te macht hier als „${it.name}“ weiter (Stand ${whenText(it.at)}). Nur einschalten, wenn du das alte Gerät zurückgesetzt hast oder nicht mehr benutzt: Zwei Geräte mit demselben Schlüssel stören sich.", color = Ui.Red, fontSize = 12.sp)
     }
     if (configs.isEmpty()) Text("Einstellungen sind hier noch keine gesichert.", color = Ui.Muted, fontSize = 12.sp)
     else if (configs.size == 1) Text("Einstellungen von ${configs[0].name}, ${whenText(configs[0].at)}", color = Ui.Muted, fontSize = 12.sp)
     if (metered) Text("Du bist gerade über mobile Daten verbunden: Notizbücher mit PDFs und Bildern können viel sein.", color = Ui.Red, fontSize = 12.sp)
-    val files = Welcome.files && n > 0
+    val files = Welcome.files && n > 0 || Welcome.whole != null
     val config = Welcome.config && configs.isNotEmpty()
     buttons {
         Btn("Laden", BtnKind.PRIMARY, enabled = files || config) { Welcome.files = files; Welcome.load(activity, id, if (config) Welcome.picked ?: configs[0].device else null) }

@@ -77,6 +77,7 @@ object N0te {
     val main = Handler(Looper.getMainLooper())
 
     fun init(app: Application) {
+        AppConfig.deviceInPlace(app)
         Settings.load(app)
         Images.init(app)
         Themes.load(app)

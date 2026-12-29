@@ -14,9 +14,10 @@ object Changelog {
         Entry("1.0.0-alpha.3", "29. Dez. 2026", "Alles zurück nach dem Neuinstallieren", listOf(
             "Eine Vorabversion, sie kann Fehler haben",
             "Backups in der Cloud enthalten jetzt auch deine Einstellungen: Stifte und Favoriten, Leisten, eigene Designs, Lesezeichen und alles aus den Einstellungen",
-            "Ein frisch installiertes n0te fragt zuerst, ob du dich bei Google Drive oder OneDrive anmelden willst, und lädt Notizbücher, Einstellungen oder beides",
-            "Vor dem Zurücksetzen: Einstellungen › Cloud & Backup › „Jetzt sichern“ und warten, bis dort „Einstellungen gesichert“ steht",
-            "Nicht in der Cloud: Freunde und Nachrichten (sie kommen von einem anderen deiner Geräte), Notizbücher, die andere mit dir teilen, Verlauf und Downloads des Browsers, Markierungen auf Webseiten. Videodateien nur, wenn „Videos abgleichen und sichern“ sie einschließt",
+            "Und alles andere: gekoppelte Geräte, Einladungen, mit dir geteilte Notizbücher, Freunde und Nachrichten, Papierkorb, Videos, Markierungen auf Webseiten, Verlauf und Downloads des Browsers",
+            "Ein frisch installiertes n0te fragt zuerst, ob du dich bei Google Drive oder OneDrive anmelden willst, und lädt alles. Es macht dann als das alte Gerät weiter: nichts muss neu gekoppelt oder geteilt werden",
+            "Vor dem Zurücksetzen: Einstellungen › Cloud & Backup › „Jetzt sichern“ und warten, bis dort „Einstellungen gesichert“ und „Geräte, Freunde und alles andere gesichert“ steht",
+            "Wer deine Cloud öffnen kann, könnte sich damit als du ausgeben: am besten den Wiederherstellungscode einschalten (Einstellungen › Cloud & Backup). Nie in der Cloud: Anmeldungen, auch die bei GitHub für Updates",
         )),
         Entry("1.0.0-alpha.2", "23. Dez. 2026", "Ordner in Spalten", listOf(
             "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut",

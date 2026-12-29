@@ -1043,7 +1043,10 @@ fn a_setup_that_failed_part_way_goes_on() {
     write_notebook(&old.root, "Zwei");
     cmd(&old.cloud, &["setup", "google-1", "on"]).unwrap();
     old.cloud.work(T0);
-    let gone = mem.paths().into_iter().find(|p| p.starts_with("objects/")).unwrap();
+    // A document's (another object is the head the first backup keeps: nobody misses that here).
+    let memory = std::fs::read_dir(old.root.join("cloud").join("vaults")).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "json")).unwrap().path();
+    let memory: Value = serde_json::from_slice(&std::fs::read(memory).unwrap()).unwrap();
+    let gone = format!("objects/{}", memory["files"].as_object().unwrap().values().next().unwrap()["o"].as_str().unwrap());
     let kept = mem.raw(&gone).unwrap();
     mem.delete(&gone).unwrap();
     let new = new_device("part-new", &mem);

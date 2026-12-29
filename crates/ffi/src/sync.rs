@@ -14,6 +14,14 @@ impl From<n0te_sync::Error> for N0teError {
     }
 }
 
+/// At the app's start, before the library or anything else opens a file in `root`: the state of a
+/// device fetched from the cloud (its key, pairings, friends, trash …) takes its place. False:
+/// there was none.
+#[uniffi::export]
+pub fn device_in_place(root: String) -> R<bool> {
+    n0te_sync::put_in_place(std::path::Path::new(&root)).map_err(|e| N0teError::Failed { msg: e.to_string() })
+}
+
 /// Receives sync events, on a sync thread (post to the UI thread yourself).
 #[uniffi::export(foreign)]
 pub trait SyncListener: Send + Sync {

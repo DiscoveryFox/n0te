@@ -40,6 +40,9 @@ mod state;
 
 pub use engine::{DeviceInfo, Engine, EngineOptions, FriendsOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, MAX_CLIP, NbSync, Status, WebShared, friends_alone};
 pub use state::Banned;
+/// At the app's start, before anything opens the library: a device's state fetched from the cloud
+/// takes its place.
+pub use n0te_cloud::repo::whole::put_in_place;
 
 /// Android: lets iroh read the active network's DNS servers over JNI. Without it iroh falls
 /// back to public nameservers, which restricted networks (libraries, eduroam) often block, so

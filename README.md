@@ -289,7 +289,7 @@ random data. Sign in once on one device; paired devices get the account over the
 connection. Per account: sync through it or not, back up hourly, every 6 hours, daily or weekly,
 keep backups 4 weeks, a year, 3 years or all, upload PDFs and pictures too, a backup before every
 update. *Example:* the tablet is lost: on the new one, connect the same cloud (with protection
-on, type the recovery code shown when you switched it on), and "Alles wiederherstellen" brings every notebook back. Or an
+on, type the recovery code shown when you switched it on), and "Alles wiederherstellen" brings every notebook back. A freshly installed Android app offers it at its first start and also brings back settings, paired devices, shares, friends, trash and videos. Or an
 update broke a notebook: open Backups, pick yesterday and "Auf diesen Stand setzen": the notebook
 goes back on every device. Google Drive and OneDrive need n0te's app registration in the build
 (maintainers: [docs/cloud.md](docs/cloud.md)); folders and iCloud Drive work without.
@@ -426,7 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
-| [1.0.0-alpha.3](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.3) | 2026-12-29 | Third preview of 1.0 (pre-release): cloud backups hold the Android app's settings, a fresh install offers to load everything |
+| [1.0.0-alpha.3](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.3) | 2026-12-29 | Third preview of 1.0 (pre-release): cloud backups hold everything of the Android app (settings, paired devices, shares, friends, trash, videos), a fresh install offers to load it all |
 | [1.0.0-alpha.2](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.2) | 2026-12-23 | Second preview of 1.0 (pre-release): a new notebook's folder is chosen in columns |
 | [1.0.0-alpha.1](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.1) | 2026-12-23 | A preview of 1.0 (pre-release): your own bars, designs for the whole app, new settings, your devices working together, friends |
 | [0.53.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.53.0) | 2026-12-17 | A "Daneben öffnen" window for the split screen; every menu small and calm (one width, short rows, smaller menus in place, switches); Präsentieren has its own button |

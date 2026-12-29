@@ -30,10 +30,21 @@ class WelcomeTest {
         assertEquals(Welcome.Step.FAILED, step("error", asked = true))
         assertEquals(Welcome.Step.DONE, step("ok", setup = false, asked = true))
         assertEquals(Welcome.Step.DONE, step("busy", setup = false))
+        // The whole device is here: the app starts again, and only then it is done.
+        assertEquals(Welcome.Step.RESTART, Welcome.step(true, "ok", true, false, true, restart = true))
+        assertEquals(Welcome.Step.DONE, Welcome.step(true, "ok", false, false, false, restart = false))
+    }
+
+    @Test fun aResetDeviceIsKnownByItsModel() {
+        fun old(id: String, model: String, at: Long) = Welcome.Old(id, id, model, at, 0)
+        val l = listOf(old("phone", "P", 9), old("a", "Tab", 3), old("b", "Tab", 5))
+        assertEquals("b", Welcome.same(l, "Tab")?.device)
+        assertNull(Welcome.same(l, "Other"))
+        assertNull(Welcome.same(emptyList(), "Tab"))
     }
 
     @Test fun keysAndHistoryStayOnTheDevice() {
-        for (k in listOf("update_token", "other_token", "client_secret", "web_history", "web_tabs", "settings_log", "welcome_done")) assertFalse(k, AppConfig.goes(k))
+        for (k in listOf("update_token", "other_token", "client_secret", "web_history", "web_tabs", "settings_log", "welcome_done", "welcome_after")) assertFalse(k, AppConfig.goes(k))
         for (k in listOf("theme", "bars", "fav", "web_bookmarks", "person_name", "palm_mm", "p0ink3")) assertTrue(k, AppConfig.goes(k))
     }
 

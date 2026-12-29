@@ -24,8 +24,11 @@ object AppConfig {
      */
     private val HERE = setOf(
         "update_token", "update_found", "update_last", "changelog_seen", "welcome_done", "welcome_begun", "settings_log", "pdf_used", "diag_minutes",
-        "friends_looked", "friends_refused", "friends_notify_asked", "web_history", "web_recent", "web_tabs", "web_downloads",
+        "friends_looked", "friends_refused", "friends_notify_asked", "web_history", "web_recent", "web_tabs", "web_downloads", "welcome_after",
     )
+    /** Of these, what comes back with the whole device ([DEVICE]), not with the configuration. */
+    private val WHOLE = setOf("friends_looked", "friends_refused", "friends_notify_asked", "pdf_used", "web_history", "web_recent", "web_tabs", "web_downloads")
+    private const val DEVICE = "device"
     private val SECRET = Regex("token|secret|passw|credential|api_?key", RegexOption.IGNORE_CASE)
 
     /** Whether preference [key] belongs to the configuration. */
@@ -68,6 +71,50 @@ object AppConfig {
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> soon() }
     private val later = Runnable { val e = SyncHub.engine; if (e != null) N0te.aside("n0te-config", { send(e) }) { } }
 
+    /** What n0te-cloud saves of this app beside the library (`repo::whole`): folders below filesDir. */
+    fun folders(files: java.io.File) = mapOf(DEVICE to DEVICE, "webmarks" to "webmarks", "thumbs" to "thumbs", "web-pdfs" to "web-pdfs", "videos" to "videos/incoming").mapValues { java.io.File(files, it.value).path }
+
+    /** Tells the engine of them; from then on everything of this device can go to the cloud, or come from there. */
+    fun whole(e: SyncEngine) {
+        val ctx = app ?: return
+        runCatching { e.cloudCommand(listOf("whole", JSONObject().put("model", android.os.Build.MODEL).put("dirs", JSONObject(folders(ctx.filesDir))).toString())) }
+            .onFailure { Log.w(N0te.TAG, "whole: ${it.message}") }
+    }
+
+    private fun wholeFile(ctx: Context) = java.io.File(ctx.filesDir, "$DEVICE/prefs.json")
+
+    private fun writeWhole(ctx: Context) {
+        val text = sorted(prefs(ctx, FILES[0]).all.filterKeys { it in WHOLE }.mapNotNull { (k, v) -> pack(v)?.let { k to it } }.toMap()).toString()
+        val f = wholeFile(ctx)
+        if (f.isFile && f.readText() == text) return
+        f.parentFile?.mkdirs()
+        val half = java.io.File(f.path + ".tmp")
+        half.writeText(text)
+        half.renameTo(f)
+    }
+
+    /** First thing at the app's start: a device fetched from the cloud takes its place, before anything reads a file of it. */
+    fun deviceInPlace(ctx: Context) {
+        val came = runCatching { uniffi.n0te_ffi.deviceInPlace(java.io.File(ctx.filesDir, "library").path) }.onFailure { Log.e(N0te.TAG, "device: ${it.message}") }.getOrDefault(false)
+        if (!came) return
+        runCatching {
+            val e = prefs(ctx, FILES[0]).edit()
+            for ((k, s) in strings(JSONObject(wholeFile(ctx).readText()))) if (k in WHOLE) put(e, k, unpack(s) ?: continue)
+            e.commit()
+        }.onFailure { Log.w(N0te.TAG, "device prefs: ${it.message}") }
+    }
+
+    private fun put(e: SharedPreferences.Editor, k: String, v: Any?) {
+        when (v) {
+            null -> e.remove(k)
+            is Boolean -> e.putBoolean(k, v)
+            is Float -> e.putFloat(k, v)
+            is Int -> e.putInt(k, v)
+            is Long -> e.putLong(k, v)
+            is String -> e.putString(k, v)
+        }
+    }
+
     /** At the app's start: follows the preferences from here on. */
     fun init(ctx: Context) {
         app = ctx.applicationContext
@@ -94,6 +141,7 @@ object AppConfig {
             val accounts = cloud.optJSONArray("accounts")
             for (i in 0 until (accounts?.length() ?: 0)) accounts!!.getJSONObject(i).let { if (it.optBoolean("setup")) e.cloudCommand(listOf("setup", it.optString("id"), "off")) }
             e.cloudCommand(listOf("config", KIND, build(ctx, cloud)))
+            writeWhole(ctx)
         }
             .onFailure { Log.w(N0te.TAG, "config: ${it.message}"); Diag.log("cloud", "Einstellungen nicht gesichert: ${it.message}") }
     }
@@ -134,14 +182,7 @@ object AppConfig {
             val then = o.optJSONObject(f) ?: continue
             val p = prefs(ctx, f)
             val e = p.edit()
-            for ((k, v) in changes(p.all, strings(then))) when (v) {
-                null -> e.remove(k)
-                is Boolean -> e.putBoolean(k, v)
-                is Float -> e.putFloat(k, v)
-                is Int -> e.putInt(k, v)
-                is Long -> e.putLong(k, v)
-                is String -> e.putString(k, v)
-            }
+            for ((k, v) in changes(p.all, strings(then))) put(e, k, v)
             e.commit()
         }
         for ((id, file) in strings(o.optJSONObject("designs"))) if (file.isNotEmpty()) uniffi.n0te_ffi.togetherDesign(Themes.folder, id, file)

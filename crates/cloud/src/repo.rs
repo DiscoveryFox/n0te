@@ -7,6 +7,7 @@
 //!                            device head kept by a backup; id = keyed hash of the contents
 //! devices/<device>.head      sealed: a device's head, its library as object ids + versions
 //! backups/<unix>-<device>.bak  sealed: a backup, the heads of all devices at that moment
+//! state/<device>.*           sealed: everything else of a device ([`whole`])
 //! ```
 //!
 //! Every device writes only its own head and backups; objects never change once written. So no
@@ -34,6 +35,9 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{Backend, Entry};
 use crate::crypto::{self, Key};
 use crate::{Error, Result};
+
+/// Everything else of a device: its key, pairings, friends, trash, videos.
+pub mod whole;
 
 pub const FORMAT: u32 = 1;
 /// Objects no head or backup refers to are deleted only when older than this (seconds).
@@ -465,6 +469,7 @@ impl Rekey {
     pub fn finish(&mut self, progress: &mut dyn FnMut(usize, usize), go: &dyn Fn() -> bool) -> Result<HashMap<String, String>> {
         self.copy(progress, go)?;
         finish_staged(&*self.backend, &self.new, &self.vault)?;
+        whole::reseal(&*self.backend, &self.old, &self.new, go)?;
         // Every new head and backup is in place: the old objects can go.
         let old: Vec<String> = self.p.objects.keys().cloned().collect();
         for o in old {
@@ -588,6 +593,8 @@ pub struct Overview {
     pub notebooks: BTreeMap<String, String>,
     /// The devices' configurations, newest first.
     pub configs: Vec<ConfigInfo>,
+    /// Everything else of a device ([`whole`]).
+    pub wholes: Vec<whole::WholeInfo>,
     /// Devices whose state can't be read.
     pub errors: Vec<String>,
 }
@@ -1262,6 +1269,7 @@ impl Repo {
             }
         }
         o.configs.sort_by(|a, b| b.at.cmp(&a.at));
+        o.wholes = self.wholes()?;
         Ok(o)
     }
 
@@ -1533,7 +1541,7 @@ impl Repo {
     /// Bytes the vault takes (all files).
     pub fn usage(&self) -> Result<u64> {
         let mut n = 0;
-        for d in ["", "objects", "devices", "backups"] {
+        for d in ["", "objects", "devices", "backups", whole::DIR] {
             n += self.backend.list(d)?.iter().map(|e| e.size).sum::<u64>();
         }
         Ok(n)

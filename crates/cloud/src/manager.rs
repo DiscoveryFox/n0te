@@ -89,6 +89,10 @@ struct Live {
     /// read yet). What the settings show, not this device's own idea of it.
     #[serde(skip)]
     protected: Option<bool>,
+    /// Saving everything of this device: when it was tried, what went wrong.
+    #[serde(skip)]
+    whole_try: u64,
+    whole_error: String,
     /// The last progress shown while sealing everything again (per cent).
     #[serde(skip)]
     rekey_pct: Option<usize>,
@@ -102,7 +106,9 @@ enum Job {
     Restore { id: String, file: String, notebook: Option<String>, mode: RestoreMode },
     Gc(String),
     /// The first start: the notebooks of all devices come (or not), then the account works as usual.
-    Setup { id: String, files: bool },
+    /// `whole`: this device takes the place of that one (its key, pairings, friends …), at the
+    /// app's next start; the account waits until then.
+    Setup { id: String, files: bool, whole: Option<String> },
     /// Protection on: everything sealed again with a new key (see `repo::Rekey`).
     Rekey(String),
 }
@@ -638,6 +644,7 @@ impl Cloud {
                         a.last_push = now;
                     });
                     let _ = repo.thin(&acc.retention, now);
+                    self.save_whole(&acc, &repo, now, manual)?;
                     Ok(format!("Gesichert: {} Notizbücher", b.notebooks.len()))
                 }
                 Job::Restore { id, file, notebook, mode } => {
@@ -657,7 +664,10 @@ impl Cloud {
                         RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt{partly}"),
                     })
                 }
-                Job::Setup { id, files } => {
+                Job::Setup { id, files, whole } => {
+                    if whole.is_none() {
+                        repo::whole::forget(&self.root);
+                    }
                     let acc = self.account(&id)?;
                     let mut msg = String::new();
                     if files {
@@ -677,6 +687,19 @@ impl Cloud {
                             return Err(Error::Net(format!("Nicht alles kam an: {}", rep.errors.join("; "))));
                         }
                         msg = format!("{n} Notizbücher geladen");
+                        // Only with every notebook here: from then on this device writes the
+                        // other one's head, and what is missing in it would be gone.
+                        if let Some(device) = whole {
+                            let mut shown = u64::MAX;
+                            repo.fetch_whole(&self.root, &device, &mut |done, all| {
+                                let pct = (done * 100).checked_div(all).unwrap_or(100);
+                                if shown != pct {
+                                    shown = pct;
+                                    self.set_live(&id, |l| l.busy = format!("Holt alles andere vom Gerät: {pct} %"));
+                                }
+                            })?;
+                            return Ok(msg);
+                        }
                     }
                     self.update(&id, |a| {
                         a.setup = false;
@@ -818,7 +841,8 @@ impl Cloud {
                 let writes = !acc.pending_backup.is_empty()
                     || ((acc.sync || acc.backup) && due_push)
                     || (acc.backup && now.saturating_sub(acc.last_backup) >= acc.every_h.max(1) as u64 * 3600)
-                    || (now.saturating_sub(acc.last_gc) >= 86_400 && acc.last_backup > 0);
+                    || (now.saturating_sub(acc.last_gc) >= 86_400 && acc.last_backup > 0)
+                    || self.whole_due(acc, &live, now);
                 // Before writing anything (and every half hour): is the vault still the one this
                 // device writes to? (Protection switched on elsewhere, a wipe, a new vault: never
                 // go on writing with the old key.)
@@ -846,6 +870,7 @@ impl Cloud {
                     self.update(&acc.id, |a| a.last_push = now);
                     did = true;
                 }
+                let whole = self.whole_due(acc, &live, now);
                 if acc.sync && now.saturating_sub(acc.last_pull) >= s.pull_every_s {
                     self.set_live(&acc.id, |l| l.busy = "Holt Änderungen …".into());
                     let rep = repo.pull(&self.lib, acc.blobs)?;
@@ -876,6 +901,11 @@ impl Cloud {
                     }
                     did = true;
                 }
+                // Last: the first time it may take long. (An error here holds nothing else up.)
+                if whole {
+                    let _ = self.save_whole(acc, &repo, now, false);
+                    did = true;
+                }
                 Ok(did)
             })();
             match r {
@@ -887,6 +917,42 @@ impl Cloud {
                 }),
                 Ok(false) => {}
                 Err(e) => self.fail(&acc.id, &e, now),
+            }
+        }
+    }
+
+    // --- everything else of this device ----------------------------------------------------
+
+    /// Once an hour, and soon again while the first upload isn't through.
+    fn whole_due(&self, acc: &Account, live: &Live, now: u64) -> bool {
+        acc.whole && (acc.sync || acc.backup) && now.saturating_sub(acc.last_whole) >= 3600 && (live.whole_error.is_empty() || now.saturating_sub(live.whole_try) >= 900) && repo::whole::read_setup(&self.root).is_some()
+    }
+
+    /// `all`: to the end (the user asked for it); else it makes room for notebooks now and then.
+    fn save_whole(&self, acc: &Account, repo: &Repo, now: u64, all: bool) -> Result<()> {
+        let Some(setup) = repo::whole::read_setup(&self.root).filter(|_| acc.whole) else { return Ok(()) };
+        self.set_live(&acc.id, |l| {
+            l.busy = "Sichert Geräte, Freunde und alles andere …".into();
+            l.whole_try = now;
+        });
+        let began = std::time::Instant::now();
+        let go = || {
+            let s = self.settings.lock().unwrap();
+            let held = s.paused || (s.wifi_only && self.metered.load(Ordering::Relaxed)) || !s.accounts.iter().any(|a| a.id == acc.id && a.whole);
+            !held && (all || began.elapsed().as_secs() < 60)
+        };
+        match repo.push_whole(&self.lib, &setup, acc.blobs, now, &go) {
+            Ok(_) => {
+                self.set_live(&acc.id, |l| l.whole_error.clear());
+                self.update(&acc.id, |a| a.last_whole = now);
+                Ok(())
+            }
+            // It goes on where it stopped.
+            Err(Error::Cancelled) => Ok(()),
+            Err(e) => {
+                n0te_platform::diag::error("cloud", format!("Gerät sichern: {e}"));
+                self.set_live(&acc.id, |l| l.whole_error = e.to_string());
+                Err(e)
             }
         }
     }
@@ -1209,6 +1275,12 @@ impl Cloud {
                     },
                     "shared_from": a.shared_from,
                     "setup": a.setup,
+                    "whole": a.whole,
+                    // Zero: not all of it is there yet.
+                    "last_whole": a.last_whole,
+                    "whole_error": l.whole_error,
+                    // Everything is fetched: the app starts again and it takes its place.
+                    "restart": a.setup && repo::whole::waiting(&self.root),
                     // Up to date in the cloud once `last_push` is no older.
                     "config_at": config_at,
                 })
@@ -1269,6 +1341,16 @@ impl Cloud {
                 }
                 Ok(json!({"changed": changed}))
             }
+            // What the app has beside the library ([`repo::whole::Setup`]): with it everything of
+            // this device goes up.
+            "whole" => {
+                let s: repo::whole::Setup = serde_json::from_str(a(1)).map_err(|e| Error::Invalid(format!("whole: {e}")))?;
+                if repo::whole::read_setup(&self.root).as_ref() != Some(&s) {
+                    repo::whole::write_setup(&self.root, &s)?;
+                    self.wake.notify_all();
+                }
+                done()
+            }
             // What a new device could load; a device's configuration (now, or from a backup).
             "overview" => {
                 let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
@@ -1294,6 +1376,7 @@ impl Cloud {
             "setup" => {
                 self.account(a(1))?;
                 if a(2) == "rest" {
+                    repo::whole::forget(&self.root);
                     self.update(a(1), |x| {
                         x.setup = false;
                         x.sync = true;
@@ -1311,7 +1394,11 @@ impl Cloud {
                         l.message.clear();
                     }
                 });
-                self.queue(Job::Setup { id: a(1).to_string(), files });
+                let whole = Some(a(3)).filter(|d| !d.is_empty()).map(String::from);
+                if whole.is_some() && !files {
+                    return Err(Error::Invalid("Ein Gerät lässt sich nur zusammen mit den Notizbüchern ersetzen".into()));
+                }
+                self.queue(Job::Setup { id: a(1).to_string(), files, whole });
                 Ok(json!({"queued": true}))
             }
             "cancel-login" => {
@@ -1336,6 +1423,10 @@ impl Cloud {
                             "backup" => acc.backup = on(v)?,
                             "blobs" => acc.blobs = on(v)?,
                             "backup_on_update" => acc.backup_on_update = on(v)?,
+                            "whole" => {
+                                acc.whole = on(v)?;
+                                acc.last_whole = 0;
+                            }
                             "every_h" => acc.every_h = v.parse::<u32>().ok().filter(|h| (1..=24 * 31).contains(h)).ok_or_else(|| Error::Invalid(format!("Stunden: {v}")))?,
                             "retention" => acc.retention = Retention::preset(v).ok_or_else(|| Error::Invalid(format!("Aufbewahrung: {v}")))?,
                             _ => return Err(Error::Invalid(format!("unbekannte Einstellung {key}"))),
@@ -1346,6 +1437,12 @@ impl Cloud {
                 });
                 if let Some(e) = err {
                     return Err(e);
+                }
+                // Not wanted there any more: what is there goes.
+                if key == "whole" && v == "off"
+                    && let Some(repo) = self.repo(id)
+                {
+                    repo.drop_whole()?;
                 }
                 self.emit(CloudEvent::Status);
                 self.wake.notify_all();
@@ -1537,7 +1634,7 @@ impl Cloud {
                 // A re-key running stops (it is no longer wanted once the account is gone).
                 self.update(a(1), |x| x.rekey = None);
                 let backend = self.backend(&acc)?;
-                for dir in ["objects", "devices", "backups", side::DIR, repo::REKEY_DIR] {
+                for dir in ["objects", "devices", "backups", repo::whole::DIR, side::DIR, repo::REKEY_DIR] {
                     for e in backend.list(dir)? {
                         backend.delete(&format!("{dir}/{}", e.name))?;
                     }
