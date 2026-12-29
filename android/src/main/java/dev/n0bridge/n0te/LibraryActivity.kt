@@ -143,6 +143,8 @@ class LibraryActivity : ComponentActivity() {
     private var news by mutableStateOf<Changelog.Entry?>(null)
     /** The report of a crash since the last start (CrashLog), shown once. */
     private var crash by mutableStateOf<String?>(null)
+    /** The first start of a fresh n0te: load from the cloud, or start anew (Welcome.kt). */
+    private var welcome by mutableStateOf(false)
     /** "Wie heißt du?" once, while no name is set (PersonName). */
     private var askName by mutableStateOf(false)
     private val syncListener: (uniffi.n0te_ffi.FfiSyncEvent) -> Unit = { e ->
@@ -311,7 +313,8 @@ class LibraryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Themes.applyWindow(this)
-        news = Changelog.unseen(this)
+        welcome = Welcome.needed()
+        news = if (welcome) null else Changelog.unseen(this)
         crash = CrashLog.unseen(CrashLog.dir(this))
         askName = PersonName.shouldAsk
         savedInstanceState?.getStringArray("export_for")?.takeIf { it.size == 2 }?.let { exportFor = it[0] to it[1] }
@@ -540,7 +543,7 @@ class LibraryActivity : ComponentActivity() {
 
     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     @Composable
-    private fun Screen() = N0teType {
+    private fun Screen() = if (welcome) N0teType { WelcomeScreen(this) { welcome = false; recreate() } } else N0teType {
         var creating by remember { mutableStateOf(false) }
         // A folder's own design while it is shown, and day and night (looks follow).
         val shownFolder = (place as? LibraryOrg.Place.Folder)?.path

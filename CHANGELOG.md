@@ -6,6 +6,24 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [1.0.0-alpha.3] - 2026-12-29
+
+The third preview of n0te 1.0. It is a pre-release and may have faults. Before you reset a tablet,
+install this version on it first and let it save: older versions keep no settings in the cloud.
+
+### Backup and first start (Android)
+
+- Cloud backups now hold the app's settings too: pens and favourites, bars, your own designs,
+  bookmarks and everything in the settings. Sign-in tokens, the browser's history and downloads
+  stay on the device.
+- A freshly installed n0te asks first whether to sign in to Google Drive or OneDrive, and loads
+  your notebooks, your settings or both. Interrupted, it goes on at the next start.
+- Einstellungen › Cloud & Backup shows whether the settings are saved, and a backup's settings can
+  be taken over there.
+- Friends and their messages are not in the cloud; they come back from another device of yours.
+  Notebooks others share with you need a new invitation. Video files are included only as far as
+  "Videos abgleichen und sichern" says.
+
 ## [1.0.0-alpha.2] - 2026-12-23
 
 The second preview of n0te 1.0. It is a pre-release and may have faults, so make a backup before

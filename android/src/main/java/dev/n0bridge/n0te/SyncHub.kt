@@ -160,7 +160,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started(); Friends.started(); FriendsWake.started() }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started(); AppConfig.soon(); Friends.started(); FriendsWake.started() }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()

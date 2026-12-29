@@ -164,6 +164,10 @@ pub struct Account {
     /// switched on there, or a new code): taken once vault.json names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<Offer>,
+    /// Connected at the first start of the app: nothing goes up or down until the user chose
+    /// what to load (`setup`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup: bool,
 }
 
 /// Protection on its way: the new key, its recovery code and vault id, and the old ones.
@@ -230,6 +234,7 @@ impl Account {
             pending_backup: String::new(),
             rekey: None,
             offer: None,
+            setup: false,
         }
     }
 }

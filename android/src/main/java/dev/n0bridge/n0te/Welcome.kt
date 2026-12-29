@@ -1,0 +1,268 @@
+package dev.n0bridge.n0te
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
+
+/**
+ * The first start of a fresh n0te: sign in to Google Drive or OneDrive and load the notebooks
+ * and / or the configuration of a device used before, or start anew. Until the choice is made
+ * the account waits (n0te-cloud `Account::setup`): nothing goes up or down. Interrupted (the app
+ * closed, no network), it asks again at the next start and goes on with what is missing.
+ */
+object Welcome {
+    /** Where it stands, from the cloud's status. */
+    enum class Step { STARTING, OFFER, SIGNING_IN, CONNECTING, SIGN_IN_AGAIN, LOCKED, FAILED, CHOOSE, LOADING, DONE }
+
+    /** A device's configuration in the cloud. */
+    data class Config(val device: String, val name: String, val at: Long)
+
+    /** [state] and [setup] of the account being set up (null: none), [login]: a sign-in is open, [asked]: "Laden" was tapped. */
+    fun step(known: Boolean, state: String?, setup: Boolean, login: Boolean, asked: Boolean): Step = when {
+        !known -> Step.STARTING
+        state == null -> if (login) Step.SIGNING_IN else Step.OFFER
+        !setup -> Step.DONE
+        state == "connecting" -> Step.CONNECTING
+        state == "login" -> if (login) Step.SIGNING_IN else Step.SIGN_IN_AGAIN
+        state == "locked" -> Step.LOCKED
+        state == "error" || state == "replaced" -> Step.FAILED
+        asked || state == "busy" -> Step.LOADING
+        else -> Step.CHOOSE
+    }
+
+    /** Only a fresh app is asked: one that was used (notebooks, a name, news seen) never. */
+    fun fresh(welcomed: Boolean, notebooks: Int, nameAsked: Boolean, newsSeen: Boolean) = !welcomed && notebooks == 0 && !nameAsked && !newsSeen
+
+    /** Whether to show it; settles it for good for an app that was used before. */
+    fun needed(): Boolean {
+        if (Settings.welcomed) return false
+        // Part way through (the configuration came, the notebooks not yet): asked again.
+        if (Settings.str(BEGUN, "") == "1") return true
+        val n = runCatching { N0te.library.notebookIds().size }.getOrDefault(1)
+        if (fresh(false, n, Settings.nameAsked, Settings.has("changelog_seen"))) { Settings.set(BEGUN, "1"); return true }
+        Settings.set("welcome_done", true)
+        return false
+    }
+    private const val BEGUN = "welcome_begun"
+
+    var files by mutableStateOf(true)
+    var config by mutableStateOf(true)
+    /** The configuration picked (null: the newest). */
+    var picked by mutableStateOf<String?>(null)
+    var overview by mutableStateOf<Pair<Int, List<Config>>?>(null)
+        private set
+    var asked by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+    private var looking = false
+    /** How the cloud was set on the device before: set again once the notebooks are here. */
+    private var after: List<List<String>> = emptyList()
+
+    /** What the account holds (once it is open). */
+    fun look(id: String) {
+        if (looking || overview != null || error != null) return
+        looking = true
+        CloudUi.ask(listOf("overview", id)) { r ->
+            looking = false
+            r.onSuccess { o ->
+                val list = o.optJSONArray("configs")
+                overview = (o.optJSONObject("notebooks")?.length() ?: 0) to (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
+                    .filter { it.optString("kind") == AppConfig.KIND }.map { Config(it.optString("device"), it.optString("name"), it.optLong("at")) }
+            }.onFailure { error = CloudUi.words(it) }
+        }
+    }
+
+    /** "Laden": the configuration first (it is small, and the app looks as it did at once), then the notebooks. */
+    fun load(activity: Activity, id: String, device: String?) {
+        asked = true
+        error = null
+        fun notebooks() = CloudUi.ask(listOf("setup", id, if (files) "on" else "off")) { r -> r.onFailure { error = CloudUi.words(it); asked = false }; CloudUi.refresh() }
+        if (device == null) return notebooks()
+        CloudUi.ask(listOf("config-get", id, device)) { r ->
+            r.mapCatching { after = AppConfig.apply(activity.applicationContext, it.optString("data"), CloudUi.status); Themes.applyWindow(activity) }
+                .onSuccess { notebooks() }.onFailure { error = CloudUi.words(it); asked = false }
+        }
+    }
+
+    /** After an error: opens the account again, or goes on where it stopped. */
+    fun again(id: String) {
+        error = null
+        if (overview == null) CloudUi.ask(listOf("retry", id)) { r -> r.onFailure { error = CloudUi.words(it) }; CloudUi.refresh() }
+        else CloudUi.ask(listOf("setup", id, if (files) "on" else "off")) { r -> r.onFailure { error = CloudUi.words(it) }; CloudUi.refresh() }
+    }
+
+    /** Another account: what was seen of the first one is forgotten. */
+    fun reset() { overview = null; asked = false; error = null; picked = null }
+
+    /** Done, or "Neu anfangen": never asked again. */
+    fun finish(ctx: android.content.Context) {
+        Settings.set("welcome_done", true)
+        Settings.remove(BEGUN)
+        // A new app has no news to tell.
+        Changelog.markSeen(ctx)
+        // Notebooks left in the cloud: they don't come by syncing either.
+        after.filter { files || it.getOrNull(2) != "sync" }.forEach { CloudUi.run(it) }
+        after = emptyList()
+        reset()
+        AppConfig.soon()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WelcomeScreen(activity: Activity, onDone: () -> Unit) {
+    val s = CloudUi.status
+    val accounts = s?.optJSONArray("accounts")
+    val a: JSONObject? = (0 until (accounts?.length() ?: 0)).map { accounts!!.getJSONObject(it) }.let { l -> l.firstOrNull { it.optBoolean("setup") } ?: l.firstOrNull() }
+    val login = s?.optJSONObject("login")
+    val step = Welcome.step(s != null && SyncHub.engine != null, a?.optString("state"), a?.optBoolean("setup") == true, login != null, Welcome.asked)
+    val id = a?.optString("id").orEmpty()
+    // The engine tells when something changed; asked now and then as well (its start, a missed word).
+    LaunchedEffect(Unit) { while (true) { CloudUi.refresh(); kotlinx.coroutines.delay(2_000) } }
+    LaunchedEffect(step, id) {
+        if (step == Welcome.Step.CHOOSE) Welcome.look(id)
+        if (step == Welcome.Step.DONE) { Welcome.finish(activity); onDone() }
+    }
+    fun open(url: String) = runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { Welcome.error = "Kein Browser gefunden" }
+    fun signIn(kind: String) { Welcome.error = null; CloudUi.ask(listOf("connect", kind, "setup")) { r -> r.onSuccess { open(it.optString("url")) }.onFailure { Welcome.error = CloudUi.words(it) }; CloudUi.refresh() } }
+    val skip = {
+        // Signed in already: the account stays for backups, its notebooks stay in the cloud.
+        if (id.isNotEmpty()) CloudUi.run(listOf("setup", id, "off"))
+        else CloudUi.run(listOf("cancel-login"))
+        Welcome.finish(activity); onDone()
+    }
+    Box(Modifier.fillMaxSize()) {
+        Backdrop(Modifier.matchParentSize())
+        Box(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp), contentAlignment = Alignment.Center) {
+            Column(Modifier.widthIn(max = 600.dp).fillMaxWidth().panel().padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Wordmark(cell = 4.dp)
+                val body: @Composable (String) -> Unit = { Text(it, color = Ui.Muted, fontSize = 15.sp, lineHeight = 21.sp) }
+                val buttons: @Composable (@Composable () -> Unit) -> Unit = { c -> FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { c() } }
+                when (step) {
+                    Welcome.Step.STARTING -> { Heading("Willkommen", 26.sp); body(SyncHub.startError ?: "n0te startet …"); buttons { Btn("Ohne Cloud anfangen", BtnKind.QUIET) { Welcome.finish(activity); onDone() } } }
+                    Welcome.Step.OFFER -> {
+                        Heading("Willkommen", 26.sp)
+                        body("Hast du n0te schon benutzt? Melde dich bei deiner Cloud an und hol deine Notizbücher und Einstellungen zurück.")
+                        val p = s?.optJSONObject("providers")
+                        buttons {
+                            Btn("Google Drive", BtnKind.PRIMARY, enabled = p?.optBoolean("google") == true, keepCase = true) { signIn("google") }
+                            Btn("OneDrive", BtnKind.PRIMARY, enabled = p?.optBoolean("onedrive") == true, keepCase = true) { signIn("onedrive") }
+                            Btn("Neu anfangen", BtnKind.QUIET) { skip() }
+                        }
+                        Text("Eine Cloud kannst du auch später verbinden: Einstellungen › Cloud & Backup.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Welcome.Step.SIGNING_IN -> {
+                        Heading("Anmelden", 26.sp)
+                        body(login?.optString("error")?.takeIf { it.isNotEmpty() } ?: "Melde dich im Browser an und komm danach hierher zurück.")
+                        buttons {
+                            Btn("Seite erneut öffnen", BtnKind.PRIMARY) { open(login?.optString("url").orEmpty()) }
+                            Btn("Abbrechen", BtnKind.QUIET) { CloudUi.run(listOf("cancel-login")) }
+                        }
+                    }
+                    Welcome.Step.CONNECTING -> { Heading("Verbindet …", 26.sp); body(a?.optString("label").orEmpty()) }
+                    Welcome.Step.SIGN_IN_AGAIN -> {
+                        Heading("Bitte neu anmelden", 26.sp)
+                        body(a?.optString("message").orEmpty())
+                        buttons { Btn("Anmelden", BtnKind.PRIMARY) { signIn(a?.optString("kind").orEmpty()) }; Btn("Neu anfangen", BtnKind.QUIET) { skip() } }
+                    }
+                    Welcome.Step.LOCKED -> {
+                        Heading("Wiederherstellungscode", 26.sp)
+                        body("Deine Daten in dieser Cloud sind mit einem Wiederherstellungscode geschützt. Gib ihn ein, um sie zu öffnen.")
+                        Field(CloudUi.code, "Wiederherstellungscode", mono = true) { CloudUi.code = it }
+                        buttons {
+                            Btn("Entsperren", BtnKind.PRIMARY, enabled = CloudUi.code.isNotBlank()) {
+                                Welcome.error = null
+                                CloudUi.ask(listOf("unlock", id, CloudUi.code)) { r -> r.onSuccess { CloudUi.code = "" }.onFailure { Welcome.error = CloudUi.words(it) }; CloudUi.refresh() }
+                            }
+                            Btn("Neu anfangen", BtnKind.QUIET) { skip() }
+                        }
+                    }
+                    Welcome.Step.FAILED -> {
+                        Heading("Das hat nicht geklappt", 26.sp)
+                        body(a?.optString("message").orEmpty())
+                        buttons {
+                            Btn("Nochmal", BtnKind.PRIMARY) { Welcome.again(id) }
+                            // Something came, something can't be read: on with what is here (syncing keeps asking for the rest).
+                            if (Welcome.asked) Btn("Ohne den Rest weiter") { CloudUi.run(listOf("setup", id, "rest")) }
+                            else {
+                                Btn("Anderes Konto", BtnKind.QUIET) { CloudUi.run(listOf("disconnect", id)); Welcome.reset() }
+                                Btn("Neu anfangen", BtnKind.QUIET) { skip() }
+                            }
+                        }
+                    }
+                    Welcome.Step.CHOOSE -> Choose(activity, id, a?.optString("label").orEmpty(), s?.optBoolean("metered") == true, body, buttons, skip)
+                    Welcome.Step.LOADING, Welcome.Step.DONE -> {
+                        Heading("Lädt …", 26.sp)
+                        body(a?.optString("busy")?.takeIf { it.isNotEmpty() } ?: "Bereitet vor …")
+                        Text("Lass n0te offen, bis alles da ist. Bricht es ab, macht n0te beim nächsten Start weiter.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                }
+                Welcome.error?.let { Text(it, color = Ui.Red, fontSize = 13.sp) }
+            }
+        }
+    }
+}
+
+/** What to load: the notebooks, the configuration (of which device). */
+@Composable
+private fun Choose(activity: Activity, id: String, label: String, metered: Boolean, body: @Composable (String) -> Unit, buttons: @Composable (@Composable () -> Unit) -> Unit, skip: () -> Unit) {
+    val o = Welcome.overview
+    if (o == null) {
+        Heading("Sieht nach …", 26.sp); body(label)
+        if (Welcome.error != null) buttons { Btn("Nochmal", BtnKind.PRIMARY) { Welcome.error = null; Welcome.look(id) }; Btn("Neu anfangen", BtnKind.QUIET) { skip() } }
+        return
+    }
+    val (n, configs) = o
+    if (n == 0 && configs.isEmpty()) {
+        Heading("Noch nichts gesichert", 26.sp)
+        body("In $label liegen keine n0te-Daten. Hast du ein anderes Konto benutzt, trenne dieses und melde dich dort an. Sonst sichert n0te ab jetzt hierhin.")
+        buttons {
+            Btn("Los geht's", BtnKind.PRIMARY) { Welcome.files = true; Welcome.load(activity, id, null) }
+            Btn("Anderes Konto", BtnKind.QUIET) { CloudUi.run(listOf("disconnect", id)); Welcome.reset() }
+        }
+        return
+    }
+    Heading("Was soll n0te laden?", 26.sp)
+    body(label)
+    Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 4.dp)) {
+        if (n > 0) SettingRow("Notizbücher", sub = if (n == 1) "1 Notizbuch, der neueste Stand" else "$n Notizbücher, der neueste Stand von allen Geräten") { RowSwitch(Welcome.files) { Welcome.files = it } }
+        if (configs.isNotEmpty()) SettingRow("Einstellungen", sub = "Stifte, Leisten, Designs, Lesezeichen und alles aus den Einstellungen") { RowSwitch(Welcome.config) { Welcome.config = it } }
+        if (configs.size > 1 && Welcome.config) SettingRow("Von welchem Gerät") {
+            RowSelect(configs.map { it.device to "${it.name} · ${whenText(it.at)}" }, Welcome.picked ?: configs[0].device) { Welcome.picked = it }
+        }
+    }
+    if (configs.isEmpty()) Text("Einstellungen sind hier noch keine gesichert.", color = Ui.Muted, fontSize = 12.sp)
+    else if (configs.size == 1) Text("Einstellungen von ${configs[0].name}, ${whenText(configs[0].at)}", color = Ui.Muted, fontSize = 12.sp)
+    if (metered) Text("Du bist gerade über mobile Daten verbunden: Notizbücher mit PDFs und Bildern können viel sein.", color = Ui.Red, fontSize = 12.sp)
+    val files = Welcome.files && n > 0
+    val config = Welcome.config && configs.isNotEmpty()
+    buttons {
+        Btn("Laden", BtnKind.PRIMARY, enabled = files || config) { Welcome.files = files; Welcome.load(activity, id, if (config) Welcome.picked ?: configs[0].device else null) }
+        Btn("Neu anfangen", BtnKind.QUIET) { skip() }
+    }
+    Text("„Neu anfangen“ lässt alles in der Cloud liegen.", color = Ui.Muted, fontSize = 12.sp)
+}

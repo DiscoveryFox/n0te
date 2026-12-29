@@ -51,6 +51,8 @@ object Settings {
     val personName get() = str("person_name", "").trim()
     /** The name question was asked once (answered, or "Später"). */
     val nameAsked get() = b("name_asked", false)
+    /** The first start's question (Welcome) was answered, or this app was used before it came. */
+    val welcomed get() = b("welcome_done", false)
     /** Show where guests are looking (their frames, named). */
     val guestFrames get() = b("guest_frames", true)
     /** Guests see where this tablet is looking. */

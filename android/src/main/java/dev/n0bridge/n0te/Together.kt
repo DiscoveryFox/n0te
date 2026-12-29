@@ -302,6 +302,13 @@ object Together {
     private var again = false
     private val putSoon = Runnable { handOver() }
 
+    /** The configuration came back from the cloud: handed over as at a start, so an older choice isn't taken for a new one of the person's (core `Mine.start`). */
+    fun restored() {
+        greeted = false
+        put = null
+        settingsSoon()
+    }
+
     /** A setting changed (from anywhere): handed over a moment later. */
     fun settingsSoon() {
         if (app == null) return

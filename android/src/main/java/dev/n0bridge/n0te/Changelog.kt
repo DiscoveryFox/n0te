@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("1.0.0-alpha.3", "29. Dez. 2026", "Alles zurück nach dem Neuinstallieren", listOf(
+            "Eine Vorabversion, sie kann Fehler haben",
+            "Backups in der Cloud enthalten jetzt auch deine Einstellungen: Stifte und Favoriten, Leisten, eigene Designs, Lesezeichen und alles aus den Einstellungen",
+            "Ein frisch installiertes n0te fragt zuerst, ob du dich bei Google Drive oder OneDrive anmelden willst, und lädt Notizbücher, Einstellungen oder beides",
+            "Vor dem Zurücksetzen: Einstellungen › Cloud & Backup › „Jetzt sichern“ und warten, bis dort „Einstellungen gesichert“ steht",
+            "Nicht in der Cloud: Freunde und Nachrichten (sie kommen von einem anderen deiner Geräte), Notizbücher, die andere mit dir teilen, Verlauf und Downloads des Browsers, Markierungen auf Webseiten. Videodateien nur, wenn „Videos abgleichen und sichern“ sie einschließt",
+        )),
         Entry("1.0.0-alpha.2", "23. Dez. 2026", "Ordner in Spalten", listOf(
             "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut",
             "Neues Notizbuch: Der Ordner wird in Spalten gewählt, eine je Ebene. Ein Tipp auf einen Ordner zeigt daneben, was darin liegt; auch im aufgeklappten Notizbuch",

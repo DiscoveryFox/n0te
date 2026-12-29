@@ -960,3 +960,113 @@ fn another_device_finishes_a_rekey_whose_starter_is_gone() {
     assert!(cmd(&tablet.cloud, &["status"]).unwrap()["result"].as_str().unwrap().contains("wiederhergestellt"));
     let _ = std::fs::remove_dir_all(laptop_root);
 }
+
+/// A device whose first start connected the vault: nothing moves until the choice is made.
+fn new_device(name: &str, mem: &Arc<Mem>) -> Dev {
+    let root = tmp(name);
+    with_google_account(&root, "", "");
+    let p = root.join("cloud").join("cloud.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    v["accounts"][0]["setup"] = true.into();
+    std::fs::write(&p, v.to_string()).unwrap();
+    let (cloud, events) = open(&root, name, mem);
+    Dev { root, cloud, events }
+}
+
+#[test]
+fn a_reset_device_gets_its_notebooks_and_configuration_back() {
+    let mem = Arc::new(Mem::new());
+    let old_root = tmp("setup-old");
+    with_google_account(&old_root, "", "");
+    let (old, _) = open(&old_root, "tablet-old", &mem);
+    let (nb, _) = write_notebook(&old_root, "Analysis");
+    assert_eq!(cmd(&old, &["config", "android", "{\"theme\":\"night\"}"]).unwrap()["changed"], true);
+    assert_eq!(cmd(&old, &["config", "android", "{\"theme\":\"night\"}"]).unwrap()["changed"], false);
+    old.work(T0);
+    let file = cmd(&old, &["backups", "google-1"]).unwrap()["backups"][0]["file"].as_str().unwrap().to_string();
+    // Changed later: goes up by itself, the backup keeps what it had.
+    cmd(&old, &["config", "android", "{\"theme\":\"chalk\"}"]).unwrap();
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    old.work(clock.max(T0) + 60);
+    old.shutdown();
+    drop(old);
+    let _ = std::fs::remove_dir_all(&old_root);
+
+    let new = new_device("tablet-new", &mem);
+    new.cloud.work(T0 + 100);
+    let a = account(&new.cloud);
+    assert_eq!((a["state"].as_str(), a["setup"].as_bool()), (Some("ok"), Some(true)), "{a}");
+    assert!(Library::open(&new.root).unwrap().notebook_ids().unwrap().is_empty(), "waits for the choice");
+    assert!(!mem.paths().iter().any(|p| p.contains("tablet-new")), "and writes nothing");
+    let o = cmd(&new.cloud, &["overview", "google-1"]).unwrap();
+    assert_eq!(o["notebooks"][&nb], "Analysis");
+    assert_eq!(o["configs"].as_array().unwrap().len(), 1);
+    assert_eq!((o["configs"][0]["kind"].as_str(), o["configs"][0]["name"].as_str()), (Some("android"), Some("tablet-old")));
+    let dev = o["configs"][0]["device"].as_str().unwrap();
+    assert_eq!(cmd(&new.cloud, &["config-get", "google-1", dev]).unwrap()["data"], "{\"theme\":\"chalk\"}");
+    assert_eq!(cmd(&new.cloud, &["config-get", "google-1", dev, &file]).unwrap()["data"], "{\"theme\":\"night\"}");
+    assert!(cmd(&new.cloud, &["config-get", "google-1", "nobody"]).is_err());
+    let b = cmd(&new.cloud, &["backups", "google-1"]).unwrap();
+    assert_eq!(b["backups"][0]["configs"][0]["name"], "tablet-old");
+
+    cmd(&new.cloud, &["setup", "google-1", "on"]).unwrap();
+    new.cloud.work(T0 + 101);
+    let a = account(&new.cloud);
+    assert_eq!((a["setup"].as_bool(), a["sync"].as_bool()), (Some(false), Some(true)), "{a}");
+    assert_eq!(Library::open(&new.root).unwrap().notebook_ids().unwrap(), vec![nb]);
+    assert!(new.events.lock().unwrap().iter().any(|e| matches!(e, CloudEvent::Changed(_))));
+    assert!(mem.paths().iter().any(|p| p.contains("tablet-new")), "from then on it uploads as usual");
+}
+
+#[test]
+fn a_new_device_can_leave_the_notebooks_in_the_cloud() {
+    let mem = Arc::new(Mem::new());
+    let old = new_device("leave-old", &mem);
+    write_notebook(&old.root, "Bleibt oben");
+    cmd(&old.cloud, &["setup", "google-1", "on"]).unwrap();
+    old.cloud.work(T0);
+    let new = new_device("leave-new", &mem);
+    new.cloud.work(T0 + 1);
+    cmd(&new.cloud, &["setup", "google-1", "off"]).unwrap();
+    new.cloud.work(T0 + 2);
+    new.cloud.work(T0 + 4000);
+    let a = account(&new.cloud);
+    assert_eq!((a["setup"].as_bool(), a["sync"].as_bool(), a["backup"].as_bool()), (Some(false), Some(false), Some(true)), "{a}");
+    assert!(Library::open(&new.root).unwrap().notebook_ids().unwrap().is_empty());
+}
+
+#[test]
+fn a_setup_that_failed_part_way_goes_on() {
+    let mem = Arc::new(Mem::new());
+    let old = new_device("part-old", &mem);
+    write_notebook(&old.root, "Eins");
+    write_notebook(&old.root, "Zwei");
+    cmd(&old.cloud, &["setup", "google-1", "on"]).unwrap();
+    old.cloud.work(T0);
+    let gone = mem.paths().into_iter().find(|p| p.starts_with("objects/")).unwrap();
+    let kept = mem.raw(&gone).unwrap();
+    mem.delete(&gone).unwrap();
+    let new = new_device("part-new", &mem);
+    new.cloud.work(T0 + 1);
+    cmd(&new.cloud, &["setup", "google-1", "on"]).unwrap();
+    new.cloud.work(T0 + 2);
+    let a = account(&new.cloud);
+    assert_eq!((a["setup"].as_bool(), a["state"].as_str()), (Some(true), Some("error")), "{a}");
+    // On without it: what came is here, and the account works from then on.
+    let other = new_device("part-other", &mem);
+    other.cloud.work(T0 + 1);
+    cmd(&other.cloud, &["setup", "google-1", "on"]).unwrap();
+    other.cloud.work(T0 + 2);
+    cmd(&other.cloud, &["setup", "google-1", "rest"]).unwrap();
+    other.cloud.work(T0 + 3);
+    let a = account(&other.cloud);
+    assert_eq!((a["setup"].as_bool(), a["sync"].as_bool()), (Some(false), Some(true)), "{a}");
+    assert!(mem.paths().iter().any(|p| p.contains("part-other")));
+
+    mem.put(&gone, &kept).unwrap();
+    cmd(&new.cloud, &["setup", "google-1", "on"]).unwrap();
+    new.cloud.work(T0 + 3);
+    let a = account(&new.cloud);
+    assert_eq!((a["setup"].as_bool(), a["state"].as_str()), (Some(false), Some("ok")), "{a}");
+    assert_eq!(Library::open(&new.root).unwrap().notebook_ids().unwrap().len(), 2);
+}

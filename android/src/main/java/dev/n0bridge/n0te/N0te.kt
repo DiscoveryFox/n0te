@@ -96,6 +96,7 @@ object N0te {
         }.onFailure { Log.e(TAG, "pdfium unavailable", it) }.getOrNull()
         Updater.start(app)
         Friends.init(app)
+        AppConfig.init(app)
     }
 
     /** Runs [work] on the I/O thread and [done] with its result on the main thread. */

@@ -96,6 +96,17 @@ backups/<unix>-<device>.bak  sealed: a backup = the heads of all devices at that
 - **Restore**: as a copy (a new notebook "Titel (Backup …)"), merged (lost or new device:
   everything comes back), or set back in place (Loro's `revert_to`: new operations, so every
   device follows; the backup after it still has what was undone).
+- **Configuration**: the Android app hands its settings over as JSON (`AppConfig.kt`, command
+  `config`; never tokens, the browser's history or downloads, see `HERE` there). It is kept in
+  `cloud/config.json` and goes up inside the device's head (`Head::config`), so every backup has
+  it. Not an object of its own: the clean-up of an n0te before 1.0.0-alpha.3 deletes objects it
+  doesn't know. A backup taken by such a version leaves the configurations out; the devices'
+  heads still have them. Laptop, Windows and iPad don't hand theirs over yet.
+- **A fresh app** (Android `Welcome.kt`): `connect <kind> setup` signs in and the account waits
+  (`Account::setup`: nothing goes up or down). `overview` tells the notebooks and
+  configurations there are, `config-get <id> <device> [backup]` fetches one, `setup <id> on|off`
+  brings the notebooks (or not) and lets the account work; interrupted, it asks again and goes on
+  with what is missing (`setup <id> rest`: on without it).
 - **Garbage**: once a day objects that no head and no backup needs and that are older than three
   days are deleted; nothing is deleted while any head or backup can't be read.
 

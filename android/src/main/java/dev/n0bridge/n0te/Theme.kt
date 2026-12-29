@@ -132,6 +132,7 @@ object Themes {
             .onFailure { Log.e(N0te.TAG, "imported designs unreadable", it) }.getOrDefault(emptyList())
         // pkg G: own designs go to the other devices.
         Together.settingsSoon()
+        AppConfig.soon()
     }
 
     /** Where imported designs live. */

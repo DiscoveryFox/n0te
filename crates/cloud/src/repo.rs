@@ -524,6 +524,72 @@ pub struct Head {
     /// Library blob id → object id (only blobs this device uploaded).
     #[serde(default)]
     pub blobs: BTreeMap<String, String>,
+    /// The device's app configuration (settings, pens, designs …). In the head itself, not an
+    /// object of its own: an older n0te's clean-up would delete an object it doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<AppConfig>,
+}
+
+/// An app's configuration as the app wrote it: n0te-cloud keeps it, only the app reads it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AppConfig {
+    /// Which app it belongs to ("android"): only that one can take it over.
+    pub kind: String,
+    /// When it last changed (unix seconds).
+    pub at: u64,
+    pub data: String,
+}
+
+/// The most an app's configuration may take (own designs are the big part).
+pub const MAX_CONFIG: usize = 8 << 20;
+
+/// Where the app leaves its configuration for the next upload.
+fn config_path(lib_root: &Path) -> PathBuf {
+    lib_root.join("cloud").join("config.json")
+}
+
+pub fn read_config(lib_root: &Path) -> Option<AppConfig> {
+    std::fs::read(config_path(lib_root)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Keeps the app's configuration for the next upload; false if it is what was there already.
+pub fn write_config(lib_root: &Path, kind: &str, data: &str, now: u64) -> Result<bool> {
+    if data.len() > MAX_CONFIG {
+        return Err(Error::Invalid(format!("Einstellungen zu groß für die Cloud: {} KB", data.len() >> 10)));
+    }
+    if read_config(lib_root).is_some_and(|c| c.kind == kind && c.data == data) {
+        return Ok(false);
+    }
+    let path = config_path(lib_root);
+    std::fs::create_dir_all(path.parent().expect("parent"))?;
+    let c = AppConfig { kind: kind.to_string(), at: now, data: data.to_string() };
+    n0te_core::store::write_atomic(&path, &serde_json::to_vec(&c).expect("serializable"))?;
+    let _ = n0te_platform::fs::make_private(&path);
+    Ok(true)
+}
+
+/// A device's configuration as listed (without its contents).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConfigInfo {
+    pub device: String,
+    pub name: String,
+    pub kind: String,
+    pub at: u64,
+}
+
+fn config_info(h: &Head) -> Option<ConfigInfo> {
+    h.config.as_ref().map(|c| ConfigInfo { device: h.device.clone(), name: h.name.clone(), kind: c.kind.clone(), at: c.at })
+}
+
+/// What a device new to the vault could load.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Overview {
+    /// Notebook id → title, over all devices.
+    pub notebooks: BTreeMap<String, String>,
+    /// The devices' configurations, newest first.
+    pub configs: Vec<ConfigInfo>,
+    /// Devices whose state can't be read.
+    pub errors: Vec<String>,
 }
 
 impl Head {
@@ -561,6 +627,9 @@ pub struct BackupManifest {
     /// Thinning leaves it alone until then (unix seconds): the backup taken before an update.
     #[serde(default)]
     pub keep_until: u64,
+    /// The configurations in its heads.
+    #[serde(default)]
+    pub configs: Vec<ConfigInfo>,
 }
 
 /// A backup as listed.
@@ -577,6 +646,7 @@ pub struct BackupInfo {
     pub bytes: u64,
     pub mine: bool,
     pub keep_until: u64,
+    pub configs: Vec<ConfigInfo>,
 }
 
 // --- local memory --------------------------------------------------------------------------
@@ -859,7 +929,7 @@ impl Repo {
     /// `blobs`: PDFs and pictures too.
     pub fn push(&self, lib: &Library, blobs: bool, now: u64) -> Result<PushReport> {
         let mut report = PushReport::default();
-        let mut head = Head { format: FORMAT, device: self.device.clone(), name: self.name.clone(), app: self.app.clone(), at: 0, ..Default::default() };
+        let mut head = Head { format: FORMAT, device: self.device.clone(), name: self.name.clone(), app: self.app.clone(), at: 0, config: read_config(lib.root()), ..Default::default() };
         let result = (|| -> Result<()> {
             for id in lib.notebook_ids()? {
                 if lib.is_trashed(&id) {
@@ -1050,6 +1120,12 @@ impl Repo {
 
     /// Merges what the other devices uploaded into `lib`. Notebooks trashed here stay trashed.
     pub fn pull(&self, lib: &Library, blobs: bool) -> Result<PullReport> {
+        self.pull_telling(lib, blobs, &mut |_, _, _| {})
+    }
+
+    /// [`Repo::pull`], telling before each notebook: which one of this device's it is, how many
+    /// there are, the device's name (setting up a new device can take minutes).
+    pub fn pull_telling(&self, lib: &Library, blobs: bool, tell: &mut dyn FnMut(usize, usize, &str)) -> Result<PullReport> {
         let mut report = PullReport::default();
         let entries = self.backend.list("devices")?;
         for e in entries {
@@ -1065,10 +1141,11 @@ impl Repo {
                 }
             };
             let mut ok = true;
-            for (id, nh) in &head.notebooks {
+            for (i, (id, nh)) in head.notebooks.iter().enumerate() {
                 if lib.is_trashed(id) {
                     continue;
                 }
+                tell(i + 1, head.notebooks.len(), &head.name);
                 match self.merge_nb(lib, &head, id, nh, blobs, true, &mut report) {
                     Ok(ch) => {
                         if ch.index || !ch.sheets.is_empty() {
@@ -1142,6 +1219,7 @@ impl Repo {
             notebooks,
             bytes: sizes.values().sum(),
             keep_until,
+            configs: heads.iter().filter_map(|(_, _, h)| config_info(h)).collect(),
         };
         let existing: HashSet<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).collect();
         let mut at = now;
@@ -1170,7 +1248,30 @@ impl Repo {
             bytes: m.bytes,
             mine: m.device == self.device,
             keep_until: m.keep_until,
+            configs: m.configs.clone(),
         }
+    }
+
+    /// What there is to load for a device new to the vault.
+    pub fn overview(&self) -> Result<Overview> {
+        let mut o = Overview::default();
+        for (_, _, h) in self.heads(&mut o.errors)? {
+            o.configs.extend(config_info(&h));
+            for (id, nh) in h.notebooks {
+                o.notebooks.entry(id).or_insert(nh.title);
+            }
+        }
+        o.configs.sort_by(|a, b| b.at.cmp(&a.at));
+        Ok(o)
+    }
+
+    /// The configuration of `device`, as it is now or (`file`) as it was in that backup.
+    pub fn config_of(&self, device: &str, file: Option<&str>) -> Result<AppConfig> {
+        let heads = match file {
+            Some(f) => self.backup_heads(f)?.1,
+            None => self.heads(&mut Vec::new())?.into_iter().map(|(_, _, h)| h).collect(),
+        };
+        heads.into_iter().find(|h| h.device == device).and_then(|h| h.config).ok_or_else(|| Error::Invalid("Von diesem Gerät sind keine Einstellungen gesichert".into()))
     }
 
     /// Every backup in the vault (all devices'), newest first. Damaged ones are left out.

@@ -101,6 +101,8 @@ enum Job {
     Backup { id: String, label: String, manual: bool },
     Restore { id: String, file: String, notebook: Option<String>, mode: RestoreMode },
     Gc(String),
+    /// The first start: the notebooks of all devices come (or not), then the account works as usual.
+    Setup { id: String, files: bool },
     /// Protection on: everything sealed again with a new key (see `repo::Rekey`).
     Rekey(String),
 }
@@ -590,7 +592,7 @@ impl Cloud {
     fn run_job(&self, job: Job, now: u64) {
         n0te_platform::diag::log("cloud", format!("Auftrag: {job:?}"));
         let id = match &job {
-            Job::Attach { id, .. } | Job::SyncNow(id) | Job::Backup { id, .. } | Job::Restore { id, .. } | Job::Gc(id) | Job::Rekey(id) => id.clone(),
+            Job::Attach { id, .. } | Job::SyncNow(id) | Job::Backup { id, .. } | Job::Restore { id, .. } | Job::Setup { id, .. } | Job::Gc(id) | Job::Rekey(id) => id.clone(),
         };
         let r = (|| -> Result<String> {
             match job {
@@ -654,6 +656,40 @@ impl Cloud {
                         RestoreMode::Merge => format!("{n} Notizbücher wiederhergestellt{partly}"),
                         RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt{partly}"),
                     })
+                }
+                Job::Setup { id, files } => {
+                    let acc = self.account(&id)?;
+                    let mut msg = String::new();
+                    if files {
+                        let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                        self.set_live(&id, |l| l.busy = "Holt deine Notizbücher …".into());
+                        let rep = repo.pull_telling(&self.lib, acc.blobs, &mut |i, n, dev| {
+                            self.set_live(&id, |l| l.busy = format!("Holt Notizbücher von {dev}: {i} von {n}"));
+                        })?;
+                        let n = rep.changed.len();
+                        if n > 0 {
+                            self.note_change();
+                            self.emit(CloudEvent::Changed(rep.changed));
+                        }
+                        // Some didn't come: the account stays in setup, trying again goes on
+                        // with those (what is here already isn't fetched twice).
+                        if !rep.errors.is_empty() {
+                            return Err(Error::Net(format!("Nicht alles kam an: {}", rep.errors.join("; "))));
+                        }
+                        msg = format!("{n} Notizbücher geladen");
+                    }
+                    self.update(&id, |a| {
+                        a.setup = false;
+                        a.sync = files;
+                        if files {
+                            a.last_pull = now;
+                        }
+                    });
+                    // Passed over while it couldn't be opened: tried once more, for the backups.
+                    if self.repo(&id).is_none() {
+                        self.queue(Job::Attach { id: id.clone(), share: true });
+                    }
+                    Ok(msg)
                 }
                 Job::Rekey(id) => self.rekey(&id, now),
                 Job::Gc(id) => {
@@ -760,6 +796,9 @@ impl Cloud {
             return;
         }
         for acc in &s.accounts {
+            if acc.setup {
+                continue;
+            }
             let Some(repo) = self.repo(&acc.id) else { continue };
             let live = self.live.lock().unwrap().get(&acc.id).cloned().unwrap_or_default();
             if now < live.retry_at {
@@ -861,7 +900,8 @@ impl Cloud {
 
     /// Starts signing in to Google or Microsoft; returns the page to open. The sign-in finishes
     /// on its own thread (see the status's `login`).
-    pub fn connect(&self, kind: Kind) -> Result<String> {
+    /// `setup`: at the app's first start (see `Account::setup`).
+    pub fn connect(&self, kind: Kind, setup: bool) -> Result<String> {
         let p = oauth::provider(kind).ok_or_else(|| Error::NotConfigured(format!("{} ist in dieser n0te-Version noch nicht eingerichtet (Client-ID fehlt, siehe docs/cloud.md)", kind.label())))?;
         if let Some(old) = self.login.lock().unwrap().take() {
             old.cancel.store(true, Ordering::Relaxed);
@@ -872,7 +912,7 @@ impl Cloud {
         *self.login.lock().unwrap() = Some(Login { kind, url: url.clone(), cancel: cancel.clone(), error: String::new() });
         let me = self.arc();
         std::thread::Builder::new().name("n0te-cloud-login".into()).spawn(move || {
-            let r = pending.wait(Duration::from_secs(900), &cancel).and_then(|tok| me.add_account(kind, tok));
+            let r = pending.wait(Duration::from_secs(900), &cancel).and_then(|tok| me.add_account(kind, tok, setup));
             // The lock only while the sign-in's state changes (never while telling anyone).
             let attach = {
                 let mut login = me.login.lock().unwrap();
@@ -909,7 +949,7 @@ impl Cloud {
         Ok(url)
     }
 
-    fn add_account(&self, kind: Kind, tok: Token) -> Result<String> {
+    fn add_account(&self, kind: Kind, tok: Token, setup: bool) -> Result<String> {
         let label = if tok.email.is_empty() { kind.label().to_string() } else { tok.email.clone() };
         let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == kind && a.label == label).map(|a| a.id.clone());
         let id = match existing {
@@ -921,6 +961,7 @@ impl Cloud {
                 let id = self.new_id(kind);
                 let mut a = Account::new(id.clone(), kind, label);
                 a.token = Some(tok);
+                a.setup = setup;
                 self.settings.lock().unwrap().accounts.push(a);
                 self.save();
                 id
@@ -1128,6 +1169,7 @@ impl Cloud {
     pub fn status(&self) -> Value {
         let s = self.settings.lock().unwrap().clone();
         let live = self.live.lock().unwrap().clone();
+        let config_at = repo::read_config(&self.root).map_or(0, |c| c.at);
         let accounts: Vec<Value> = s
             .accounts
             .iter()
@@ -1166,6 +1208,9 @@ impl Cloud {
                         None => "",
                     },
                     "shared_from": a.shared_from,
+                    "setup": a.setup,
+                    // Up to date in the cloud once `last_push` is no older.
+                    "config_at": config_at,
                 })
             })
             .collect();
@@ -1196,6 +1241,7 @@ impl Cloud {
         let a = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
         let shown = match a(0) {
             "unlock" => "unlock …".to_string(),
+            "config" => format!("config {} ({} B)", a(1), a(2).len()),
             // A folder's bookmark is a key to it: only the path goes in.
             "connect" => args.iter().take(3).cloned().collect::<Vec<_>>().join(" "),
             _ => args.join(" "),
@@ -1210,7 +1256,63 @@ impl Cloud {
                     let id = self.connect_folder(a(2), a(3), a(4))?;
                     return Ok(json!({"id": id}));
                 }
-                Ok(json!({"url": self.connect(kind)?}))
+                Ok(json!({"url": self.connect(kind, a(2) == "setup")?}))
+            }
+            // The app's configuration, whenever it changed: goes up with the next upload.
+            "config" => {
+                if a(1).is_empty() {
+                    return Err(Error::Invalid("config: welche App?".into()));
+                }
+                let changed = repo::write_config(&self.root, a(1), a(2), now_secs())?;
+                if changed {
+                    self.note_change();
+                }
+                Ok(json!({"changed": changed}))
+            }
+            // What a new device could load; a device's configuration (now, or from a backup).
+            "overview" => {
+                let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                Ok(serde_json::to_value(repo.overview()?).expect("serializable"))
+            }
+            "config-get" => {
+                let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                let c = repo.config_of(a(2), Some(a(3)).filter(|f| !f.is_empty()))?;
+                Ok(serde_json::to_value(c).expect("serializable"))
+            }
+            // Opening the account failed (no network): again.
+            "retry" => {
+                self.account(a(1))?;
+                self.set_live(a(1), |l| {
+                    l.state = "connecting".into();
+                    l.message.clear();
+                });
+                self.queue(Job::Attach { id: a(1).to_string(), share: true });
+                Ok(json!({"queued": true}))
+            }
+            // The first start's choice: the notebooks too (on) or not (off).
+            // "rest": on with what came; syncing goes on asking for what didn't.
+            "setup" => {
+                self.account(a(1))?;
+                if a(2) == "rest" {
+                    self.update(a(1), |x| {
+                        x.setup = false;
+                        x.sync = true;
+                    });
+                    self.set_live(a(1), |l| l.retry_at = 0);
+                    self.wake.notify_all();
+                    return done();
+                }
+                let files = on(a(2))?;
+                self.set_live(a(1), |l| {
+                    l.busy = "Bereitet vor …".into();
+                    // An earlier try's error is over.
+                    if l.state == "error" {
+                        l.state = "ok".into();
+                        l.message.clear();
+                    }
+                });
+                self.queue(Job::Setup { id: a(1).to_string(), files });
+                Ok(json!({"queued": true}))
             }
             "cancel-login" => {
                 if let Some(l) = self.login.lock().unwrap().take() {

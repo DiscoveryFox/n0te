@@ -52,21 +52,29 @@ object CloudUi {
     var consentTicked by mutableStateOf(false)
 
     /** A step that needs a second tap: what is asked, the button, whether it is dangerous, what it does. */
-    class Confirm(val question: String, val yes: String, val danger: Boolean, val args: List<String>)
+    class Confirm(val question: String, val yes: String, val danger: Boolean, val args: List<String>, val done: (JSONObject) -> Unit = { refresh() })
 
     // Providers can take a while (listing backups reads them): never on the main thread, and
     // not on the library's I/O thread either.
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "n0te-cloud-ui") }
 
-    fun run(args: List<String>, done: (JSONObject) -> Unit = { refresh() }) {
-        val e = SyncHub.engine ?: run { error = "Der Sync startet gerade …"; return }
+    fun run(args: List<String>, done: (JSONObject) -> Unit = { refresh() }) = ask(args) { r ->
+        r.onSuccess(done).onFailure { error = words(it); refresh() }
+    }
+
+    /** Sends a command; [done] gets the answer or what went wrong (main thread). */
+    fun ask(args: List<String>, done: (Result<JSONObject>) -> Unit) {
+        val e = SyncHub.engine ?: return done(Result.failure(IllegalStateException("Der Sync startet gerade …")))
         pool.execute {
+            // By hand: with the settings as they are this moment.
+            if (args[0] == "backup-now" || args[0] == "sync-now") AppConfig.send(e)
             val r = runCatching { JSONObject(e.cloudCommand(args)) }
-            N0te.main.post {
-                r.onSuccess(done).onFailure { error = it.message?.substringAfter("msg=")?.trimEnd(')') ?: "Fehlgeschlagen"; refresh() }
-            }
+            if (args[0] == "set" || args[0] == "set-global") AppConfig.soon()
+            N0te.main.post { done(r) }
         }
     }
+
+    fun words(e: Throwable): String = e.message?.substringAfter("msg=")?.trimEnd(')') ?: "Fehlgeschlagen"
 
     fun refresh() {
         val e = SyncHub.engine ?: return
@@ -93,7 +101,8 @@ class CloudDoneActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Diag.log("cloud", "Zurück von der Anmeldung: ${intent?.data}")
-        startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "cloud").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        // Signed in at the first start: back to its question.
+        startActivity((if (Welcome.needed()) Intent(this, LibraryActivity::class.java) else Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "cloud")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         CloudUi.refresh()
         finish()
     }
@@ -105,7 +114,7 @@ private fun size(b: Long): String = when {
     else -> "%.0f KB".format(maxOf(1.0, b / 1e3))
 }
 
-private fun whenText(t: Long): String = if (t == 0L) "noch nie" else java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.GERMANY).format(java.util.Date(t * 1000))
+internal fun whenText(t: Long): String = if (t == 0L) "noch nie" else java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.GERMANY).format(java.util.Date(t * 1000))
 
 @Composable
 private fun CloudCard(title: String, sub: String? = null, content: @Composable () -> Unit) {
@@ -149,14 +158,14 @@ fun CloudSection(activity: Activity) {
         CloudCard("Bitte bestätigen") {
             Text(c.question, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn(c.yes, if (c.danger) BtnKind.DANGER else BtnKind.PRIMARY) { CloudUi.confirm = null; CloudUi.run(c.args) }
+                Btn(c.yes, if (c.danger) BtnKind.DANGER else BtnKind.PRIMARY) { CloudUi.confirm = null; CloudUi.run(c.args, c.done) }
                 Btn("Abbrechen", BtnKind.QUIET) { CloudUi.confirm = null }
             }
         }
     }
     val accounts = s.optJSONArray("accounts") ?: JSONArray()
     for (i in 0 until accounts.length()) Account(activity, accounts.getJSONObject(i))
-    CloudUi.backups?.let { (id, list) -> Backups(id, list) }
+    CloudUi.backups?.let { (id, list) -> Backups(activity, id, list) }
     Connect(activity, s, accounts.length() == 0)
     General(s)
 }
@@ -183,6 +192,7 @@ private fun Account(activity: Activity, a: JSONObject) {
             a.optJSONObject("quota")?.let { q -> val total = q.optLong("total"); add(if (total > 0) "${size(q.optLong("used"))} von ${size(total)} belegt" else "${size(q.optLong("used"))} belegt") }
             if (a.optBoolean("sync")) add("abgeglichen: ${whenText(a.optLong("last_pull"))}")
             if (a.optBoolean("backup")) add("letztes Backup: ${whenText(a.optLong("last_backup"))}")
+            if (a.optLong("config_at") > 0) add(if (a.optLong("last_push") >= a.optLong("config_at")) "Einstellungen gesichert" else "Einstellungen: noch nicht hochgeladen")
             a.optString("shared_from").takeIf { it.isNotEmpty() }?.let { add("übernommen von $it") }
         }
         if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
@@ -248,7 +258,7 @@ private fun Account(activity: Activity, a: JSONObject) {
         val sync = a.optBoolean("sync")
         val backup = a.optBoolean("backup")
         Toggle("Über diese Cloud synchronisieren", "Deine Geräte bekommen Änderungen auch, wenn sie sich nie direkt erreichen", sync) { set("sync", !sync) }
-        Toggle("Backups", "Stände zum Zurückholen: nach einem verlorenen Gerät oder einem Update, das etwas kaputt gemacht hat", backup) { set("backup", !backup) }
+        Toggle("Backups", "Stände zum Zurückholen: nach einem verlorenen Gerät oder einem Update, das etwas kaputt gemacht hat. Deine Einstellungen, Stifte, Leisten und Designs gehen mit; ein frisch installiertes n0te bietet beim ersten Start an, alles zu laden", backup) { set("backup", !backup) }
         if (backup) {
             val every = a.optLong("every_h", 24)
             ChoiceRow("Wie oft", listOf(1L to "Stündlich", 6L to "Alle 6 Stunden", 24L to "Täglich", 168L to "Wöchentlich").map { (h, l) -> Triple(l, every == h) { CloudUi.run(listOf("set", id, "every_h", "$h")) } })
@@ -317,7 +327,7 @@ private fun connect(activity: Activity, kind: String) = CloudUi.run(listOf("conn
 }
 
 @Composable
-private fun Backups(id: String, list: List<JSONObject>) {
+private fun Backups(activity: Activity, id: String, list: List<JSONObject>) {
     CloudCard("Backups", "Die neuesten zuerst, von allen deinen Geräten") {
         if (CloudUi.loadingBackups) Note("Lädt die Backups …") else if (list.isEmpty()) Note("Noch keine Backups.")
         list.forEach { b ->
@@ -343,6 +353,21 @@ private fun Backups(id: String, list: List<JSONObject>) {
                         Btn("Als Kopie") { CloudUi.confirm = CloudUi.Confirm("„$t“ aus dem Backup als Kopie wiederherstellen? Das jetzige bleibt, wie es ist.", "Wiederherstellen", false, listOf("restore", id, file, nb, "copy")) }
                         Btn("Auf diesen Stand setzen", BtnKind.QUIET) {
                             CloudUi.confirm = CloudUi.Confirm("„$t“ auf den Stand des Backups setzen? Was seitdem dazukam, verschwindet daraus, auf allen Geräten.", "Wiederherstellen", true, listOf("restore", id, file, nb, "revert"))
+                        }
+                    }
+                }
+                val configs = b.optJSONArray("configs") ?: JSONArray()
+                for (i in 0 until configs.length()) {
+                    val c = configs.getJSONObject(i)
+                    if (c.optString("kind") != AppConfig.KIND) continue
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Einstellungen von ${c.optString("name")}, ${whenText(c.optLong("at"))}", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Btn("Übernehmen", BtnKind.QUIET) {
+                            CloudUi.confirm = CloudUi.Confirm("Die Einstellungen, Stifte, Leisten und Designs von ${c.optString("name")} aus dem Backup auf diesem Gerät übernehmen? Sie ersetzen die jetzigen.", "Übernehmen", true, listOf("config-get", id, c.optString("device"), file)) { o ->
+                                runCatching { AppConfig.apply(activity.applicationContext, o.optString("data"), CloudUi.status) }
+                                    .onSuccess { cmds -> cmds.forEach { CloudUi.run(it) }; activity.recreate() }
+                                    .onFailure { CloudUi.error = "Einstellungen nicht lesbar: ${it.message}" }
+                            }
                         }
                     }
                 }
