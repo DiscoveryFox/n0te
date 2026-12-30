@@ -194,7 +194,7 @@ private fun Messages(modifier: Modifier, host: FriendsHost, o: FriendsOverview, 
                         Text("Neu", color = Ui.Red, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 10.dp))
                         Box(Modifier.weight(1f).height(1.dp).background(Ui.Red))
                     }
-                    if (l.name) Text(l.m.name, color = Color(Friends.colourOf(l.m) or 0xFF000000.toInt()), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp))
+                    if (l.name) Text(l.m.name, color = Friends.nameColour(l.m), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp))
                     MessageView(l, widest, host, o, talk, f, title, { state = l.m }, ::jump) { picture = it }
                 }
             }

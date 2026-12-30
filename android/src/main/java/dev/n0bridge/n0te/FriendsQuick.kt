@@ -62,7 +62,7 @@ fun SignPills(m: FriendMessage, can: Boolean, modifier: Modifier = Modifier) {
         m.signs.forEach { x ->
             val s = Signs.all.firstOrNull { it.id == x.sign } ?: return@forEach
             val shape = Rows.shape(12f)
-            Row(Modifier.clip(shape).background(Ui.Elevated).border(1.dp, if (x.mine) Ui.Red else Ui.Border, shape)
+            Row(Modifier.clip(shape).background(onCard()).border(1.dp, if (x.mine) Ui.Red else Ui.Border, shape)
                 .clickable(onClickLabel = "${s.word}: ${FriendsLogic.names(x.names)}") { if (can && !m.mine) Friends.react(m, s.id) else Friends.toast("${s.word}: ${FriendsLogic.names(x.names)}") }
                 .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlyphIcon(s.glyph, if (x.mine) Ui.Red else Ui.Chalk, 14.dp)
@@ -71,6 +71,9 @@ fun SignPills(m: FriendMessage, can: Boolean, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** What lies on a card: a shade of the text's colour (in some designs the card itself is as light as [Ui.Elevated], and a bubble on it had no edge). */
+private fun onCard() = Ui.Chalk.copy(alpha = 0.1f)
 
 /** A field with its button, for an answer on the spot. */
 @Composable
@@ -141,7 +144,7 @@ private fun QuickTalk(chat: String, t: FriendsLogic.Target?) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         FriendsLogic.QUICK.forEach { w ->
             val shape = Rows.shape(14f)
-            Text(w, color = Ui.Chalk, fontSize = 13.5.sp, modifier = Modifier.clip(shape).background(Ui.Elevated).clickable(enabled = !busy) { send(FriendsLogic.parts(w, emptyList()), false) }.padding(horizontal = 13.dp, vertical = 9.dp))
+            Text(w, color = Ui.Chalk, fontSize = 13.5.sp, modifier = Modifier.clip(shape).background(onCard()).clickable(enabled = !busy) { send(FriendsLogic.parts(w, emptyList()), false) }.padding(horizontal = 13.dp, vertical = 9.dp))
         }
     }
     AnswerField(talk.draft, "Nachricht", busy, { talk.draft = it; if (it.isNotBlank()) Friends.wrote(chat, "") }) { send(FriendsLogic.parts(talk.draft, talk.attached), true) }
@@ -153,8 +156,8 @@ fun SmallLine(m: FriendMessage, named: Boolean, ask: Boolean = false, lines: Int
     val hand = m.parts.firstNotNullOfOrNull { it as? FriendPart.Ink }
     val text = if (ask) "${m.name} möchte dir etwas schicken" else if (m.deleted) "Gelöscht" else FriendsLogic.text(m).ifEmpty { if (hand != null) "" else Friends.words.line(m) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
-        if (named && !m.mine) Text(m.name, color = Color(Friends.colourOf(m) or 0xFF000000.toInt()), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Column(Modifier.clip(Rows.shape(13f)).background(if (m.mine) Ui.Chalk else Ui.Elevated).padding(horizontal = 11.dp, vertical = 7.dp)) {
+        if (named && !m.mine) Text(m.name, color = Friends.nameColour(m), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.clip(Rows.shape(13f)).background(if (m.mine) Ui.Chalk else onCard()).padding(horizontal = 11.dp, vertical = 7.dp)) {
             if (text.isNotEmpty()) Text(text, color = if (m.deleted) Ui.Muted else if (m.mine) Ui.Black else Ui.Chalk, fontSize = 14.sp, lineHeight = 19.sp, maxLines = lines, overflow = TextOverflow.Ellipsis)
             if (hand != null && !ask && !m.deleted) Box(Modifier.clip(Rows.shape(8f)).background(Color.White).padding(5.dp)) { InkView(hand, 180.dp) }
         }

@@ -321,5 +321,8 @@ object Friends {
         return FriendsLogic.faceColour((o.friends.firstOrNull { it.person == m.person }?.colour ?: o.groups.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.person == m.person }?.colour })?.toInt() ?: 0)
     }
 
+    /** [m]'s writer's name as text: their colour, or the design's quiet one while they have none here. */
+    fun nameColour(m: FriendMessage) = colourOf(m).let { if (it == FriendsLogic.GROUP_COLOUR) Ui.Muted else androidx.compose.ui.graphics.Color(it or 0xFF000000.toInt()) }
+
     fun rule(person: String, rule: String, on: Boolean) = call({ it.friendsRule(person, rule, on) }) { refresh() }
 }
