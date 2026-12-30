@@ -852,6 +852,7 @@ class LibraryActivity : ComponentActivity() {
         // The order beside the search only while the search stays a field one can read in.
         val beside = maxWidth / letters >= 660.dp
         val tiny = maxWidth / letters < 340.dp
+        val chipWords = maxWidth / letters >= 400.dp
         val pad = if (slim) 16.dp else 32.dp
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = pad, end = if (wide) 24.dp else pad, top = if (slim) 14.dp else 20.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -874,7 +875,7 @@ class LibraryActivity : ComponentActivity() {
                         if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp, Modifier.weight(1f, fill = false), oneLine = true, deco = p == LibraryOrg.Place.Home && !searching)
                         // A folder right here: a subfolder in a folder, at the top on the start and in "Alle".
                         val into = when { searching -> null; p is LibraryOrg.Place.Folder -> p.path; p == LibraryOrg.Place.Home || p == LibraryOrg.Place.All -> ""; else -> null }
-                        if (into != null && folderNaming == null) Box(Modifier.padding(start = 14.dp)) { NewFolderChip(words = maxWidth / letters >= 400.dp) { makeFolder(into) } }
+                        if (into != null && folderNaming == null) Box(Modifier.padding(start = 14.dp)) { NewFolderChip(words = chipWords) { makeFolder(into) } }
                     }
                     all?.let { a ->
                         val folders = LibraryOrg.allFolders(a.map { it.folder }, extraFolders).count { !it.contains('/') }
