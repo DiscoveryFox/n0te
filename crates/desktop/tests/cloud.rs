@@ -95,7 +95,19 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     let mut s = status("ok", false);
     s["accounts"][0]["protected"] = false.into();
     s["accounts"][0]["protecting"] = "".into();
+    // Offered once after connecting, never started by itself; "Einrichten" only asks for consent.
+    s["accounts"][0]["suggest_code"] = true.into();
     h.app.cloud.status = Some(s.clone());
+    h.frame();
+    assert!(shows(&mut h, "Cloud mit einem Wiederherstellungscode schützen?") && shows(&mut h, "Nicht jetzt"));
+    h.message(Message::Cloud(Cloud::CodeOffer("google-1".into(), true)));
+    assert_eq!(h.app.cloud.consent, Some(("google-1".into(), false)));
+    h.message(Message::Cloud(Cloud::ProtectBack));
+    s["accounts"][0]["suggest_code"] = false.into();
+    h.app.cloud.status = Some(s.clone());
+    h.app.cloud.error = None;
+    h.frame();
+    assert!(!shows(&mut h, "Cloud mit einem Wiederherstellungscode schützen?"));
     h.message(Message::Cloud(Cloud::ProtectAsk("google-1".into())));
     h.frame();
     for t in ["Mit Wiederherstellungscode schützen?", "Ich habe verstanden: Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren", "Weiter: Code anzeigen"] {

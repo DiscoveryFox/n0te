@@ -110,6 +110,8 @@ pub enum Msg {
     Cancel,
     Confirmed,
     Copy(String),
+    /// The recovery code was offered (account): set it up, or not now.
+    CodeOffer(String, bool),
     // Protection with a recovery code: consent, the new code, go (or not).
     ProtectAsk(String),
     ProtectConsent(bool),
@@ -282,6 +284,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::ProtectAsk(id) => {
             st.confirm = None;
             st.consent = Some((id, false));
+        }
+        Msg::CodeOffer(id, yes) => {
+            if yes {
+                st.consent = Some((id.clone(), false));
+            }
+            return cloud(vec!["code-later".into(), id], Msg::Done);
         }
         Msg::ProtectConsent(on) => {
             if let Some(c) = st.consent.as_mut() {
@@ -643,6 +651,26 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
             container(column![text(code.clone()).size(17).font(theme::MONO).color(p().text), row![ui::btn(tr("Kopieren"), Kind::Secondary).on_press(msg(Msg::Copy(code.clone()))), ui::btn(tr("Ausblenden"), Kind::Quiet).on_press(msg(Msg::HideCode))].spacing(8)].spacing(6))
                 .padding([8, 16])
                 .into(),
+        );
+    }
+
+    // Connected here just now: the recovery code, offered once. Off stays off.
+    if a["suggest_code"].as_bool() == Some(true) && st.consent.as_ref().is_none_or(|(c, _)| *c != id) {
+        body.push(
+            container(
+                column![
+                    text(tr("Cloud mit einem Wiederherstellungscode schützen?")).size(15).color(p().text),
+                    note(tr("Im Moment kann deine Notizen lesen, wer Zugang zu deinem Cloud-Konto hat, auch der Anbieter. Mit Wiederherstellungscode können es nur noch deine Geräte. Den Code musst du gut aufheben: Ohne ihn und ohne deine Geräte sind die Cloud-Daten verloren. Du kannst ihn auch später hier einschalten.")),
+                    row![
+                        ui::btn(tr("Einrichten"), Kind::Primary).on_press(msg(Msg::CodeOffer(id.clone(), true))),
+                        ui::btn(tr("Nicht jetzt"), Kind::Quiet).on_press(msg(Msg::CodeOffer(id.clone(), false))),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(6),
+            )
+            .padding([8, 16])
+            .into(),
         );
     }
 

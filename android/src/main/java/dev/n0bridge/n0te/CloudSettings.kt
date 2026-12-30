@@ -96,6 +96,17 @@ object CloudUi {
     }
 }
 
+/** The recovery code, offered once after signing in to a cloud (here, or in the library). Off stays off. */
+object CodeOffer {
+    const val TITLE = "Cloud mit einem Wiederherstellungscode schützen?"
+    const val TEXT = "Im Moment kann deine Notizen lesen, wer Zugang zu deinem Cloud-Konto hat, auch der Anbieter. Mit Wiederherstellungscode können es nur noch deine Geräte. Den Code musst du gut aufheben: Ohne ihn und ohne deine Geräte sind die Cloud-Daten verloren. Du kannst ihn auch später einschalten: Einstellungen › Cloud & Backup."
+
+    /** The account it is offered for now (null: none). */
+    fun account(status: JSONObject?): String? = status?.optJSONArray("accounts")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) }.firstOrNull { it.optBoolean("suggest_code") }?.optString("id") }
+    fun later(id: String) = CloudUi.run(listOf("code-later", id))
+    fun take(id: String) { later(id); CloudUi.consent = id; CloudUi.consentTicked = false }
+}
+
 /** n0te://cloud-done: the browser comes back after signing in; back to the settings. */
 class CloudDoneActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -259,6 +270,15 @@ private fun Account(activity: Activity, a: JSONObject) {
             }
         }
 
+        if (a.optBoolean("suggest_code") && CloudUi.consent != id) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(CodeOffer.TITLE, color = Ui.Chalk, fontSize = 15.sp)
+            Text(CodeOffer.TEXT, color = Ui.Muted, fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("Einrichten", BtnKind.PRIMARY) { CodeOffer.take(id) }
+                Btn("Nicht jetzt", BtnKind.QUIET) { CodeOffer.later(id) }
+            }
+        }
+
         fun set(key: String, on: Boolean) = CloudUi.run(listOf("set", id, key, if (on) "on" else "off"))
         val sync = a.optBoolean("sync")
         val backup = a.optBoolean("backup")
@@ -275,7 +295,7 @@ private fun Account(activity: Activity, a: JSONObject) {
         val blobs = a.optBoolean("blobs", true)
         Toggle("PDFs und Bilder mit hochladen", "Für vollständige Backups; aus: nur deine Schrift und Seiten", blobs) { set("blobs", !blobs) }
         val whole = a.optBoolean("whole", true)
-        Toggle("Geräte, Freunde und alles andere mitsichern", "Kopplungen, mit dir geteilte Notizbücher, Freunde und Nachrichten, Papierkorb, Videos, Verlauf und Downloads. Wer deine Cloud öffnen kann, könnte sich damit als du ausgeben: am besten den Wiederherstellungscode einschalten. Aus: wird aus der Cloud gelöscht", whole) { set("whole", !whole) }
+        Toggle("Geräte, Freunde und alles andere mitsichern", "Kopplungen, mit dir geteilte Notizbücher, Freunde und Nachrichten, Papierkorb, Videos, Verlauf und Downloads, dazu ein paar ältere Stände. Wer deine Cloud öffnen kann, könnte sich damit als du ausgeben: am besten den Wiederherstellungscode einschalten. Aus: wird aus der Cloud gelöscht", whole) { set("whole", !whole) }
         // Protection only with consent: on asks first (and shows the code), off asks too.
         val prot = a.optBoolean("protected", false)
         Toggle("Mit Wiederherstellungscode schützen",
