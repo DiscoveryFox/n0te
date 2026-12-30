@@ -85,29 +85,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     crate::looks::grounded(page.push(middle))
 }
 
-/// The head: the wordmark, then (flowing to a second line in a narrow window) the sync chip, an
-/// update, "Einladung", "Importieren", "+ Neues Notizbuch" and the settings.
+/// The head: the wordmark, the sync chip, an update, "Einladung", "Importieren", "+ Neues
+/// Notizbuch"; the settings keep the corner. Where the buttons don't fit beside the mark they
+/// have a line of their own (as on Android): none of them wraps alone.
 fn head(app: &App) -> Element<'_, Message> {
     let imports = if app.bundles.is_empty() { tr("Importieren").to_string() } else { trf("Importieren · {}", &[&app.bundles.len()]) };
-    let mut flow = row![].spacing(10).align_y(Alignment::Center);
-    if let Some(chip) = sync_chip(app) {
-        flow = flow.push(chip);
-    }
-    if let Some(update) = update_button(app) {
-        flow = flow.push(update);
-    }
-    flow = flow
-        .push(ui::btn(tr("Einladung"), Kind::Secondary).on_press(Message::StartJoin))
-        .push(ui::btn(&imports, Kind::Secondary).on_press(Message::ShowImports(true)))
-        .push(ui::btn(&format!("+ {}", theme::word("new_notebook")), Kind::Primary).on_press(Message::StartCreate))
-        .push(widgets::tip(ui::icon_btn(Glyph::Settings).on_press(Message::ShowSettings(true)), tr("Einstellungen")));
-    // At the right edge (Arrangement.End); a second line in a narrow window, right-aligned too.
-    let flow = container(flow.wrap().vertical_spacing(8).align_x(Horizontal::Right)).align_right(Length::Fill);
-    container(row![wordmark(), Space::new().width(16), flow].align_y(Alignment::Center))
-        .padding(Padding { top: 16.0, right: 20.0, bottom: 14.0, left: 28.0 })
-        .width(Length::Fill)
-        .style(theme::ground)
-        .into()
+    let chip = sync_chip(app);
+    let update = update_button(app);
+    let one_line = app.window.width >= 700.0 + if chip.is_some() { 210.0 } else { 0.0 } + if update.is_some() { 230.0 } else { 0.0 };
+    let join = ui::btn(tr("Einladung"), Kind::Secondary).on_press(Message::StartJoin);
+    let import = ui::btn(&imports, Kind::Secondary).on_press(Message::ShowImports(true));
+    let create = ui::btn(&format!("+ {}", theme::word("new_notebook")), Kind::Primary).on_press(Message::StartCreate);
+    let settings = widgets::tip(ui::icon_btn(Glyph::Settings).on_press(Message::ShowSettings(true)), tr("Einstellungen"));
+    let page: Element<'_, Message> = if one_line {
+        let flow = row![].spacing(10).align_y(Alignment::Center).push(chip).push(update).push(join).push(import).push(create);
+        // (Long words in another language still flow onto a second line, right-aligned.)
+        let flow = container(flow.wrap().vertical_spacing(8).align_x(Horizontal::Right)).align_right(Length::Fill);
+        row![wordmark(), Space::new().width(16), flow, Space::new().width(10), settings].align_y(Alignment::Center).into()
+    } else {
+        let top = row![wordmark(), Space::new().width(Length::Fill)].spacing(10).align_y(Alignment::Center).push(chip).push(settings);
+        let flow = row![create, import, join].spacing(8).align_y(Alignment::Center).push(update);
+        column![top, flow.wrap().vertical_spacing(8)].spacing(12).into()
+    };
+    container(page).padding(Padding { top: 16.0, right: 20.0, bottom: 14.0, left: 28.0 }).width(Length::Fill).style(theme::ground).into()
 }
 
 /// "● Tablet verbunden" (or not reachable) once a device is paired; a click opens the settings.
@@ -194,10 +194,12 @@ pub fn toast_rect(app: &App, window: iced::Size) -> Option<iced::Rectangle> {
 
 // --- the notebooks -----------------------------------------------------------------------------
 
-/// How many cards fit across `width` (at least 190 px each, 20 apart: the tablet's adaptive
-/// grid) and how wide each is.
+/// How many cards fit across `width` and how wide each is: at least 190 px each, 20 apart (the
+/// tablet's adaptive grid); 160 where there is less room, so a window held upright still shows
+/// more than two.
 fn columns(width: f32) -> (usize, f32) {
-    let cols = (((width + 20.0) / 210.0).floor() as usize).max(1);
+    let least = if width < 756.0 { 160.0 } else { 190.0 };
+    let cols = (((width + 20.0) / (least + 20.0)).floor() as usize).max(1);
     (cols, (width - (cols - 1) as f32 * 20.0) / cols as f32)
 }
 

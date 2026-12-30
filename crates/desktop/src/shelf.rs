@@ -939,9 +939,9 @@ const NEW_FOLDER_ROOM: f32 = 130.0;
 /// Narrower than this (logical px) the library's search and order go below its heading.
 pub const NARROW_LIBRARY: f32 = 1100.0;
 
-/// Narrower than this (a window snapped to half a 2-in-1's screen) the sidebar folds away: ☰
-/// brings it out over the notebooks.
-pub const NARROW_SIDEBAR: f32 = 760.0;
+/// Narrower than this (a window snapped to half a 2-in-1's screen, an iPad upright) the sidebar
+/// folds away: ☰ brings it out over the notebooks (as on Android, LibraryOrg.NARROW_DP).
+pub const NARROW_SIDEBAR: f32 = 840.0;
 
 /// Whether the sidebar is folded away (a narrow window, see [`NARROW_SIDEBAR`]).
 pub fn side_folded(app: &App) -> bool {
