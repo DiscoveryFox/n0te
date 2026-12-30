@@ -314,6 +314,22 @@ object FriendsLogic {
         return (f + g).sortedBy { order[it.chat] ?: Int.MAX_VALUE }
     }
 
+    /** Whom the button in a notebook shows: the latest conversation with something unread, else the latest. */
+    fun chip(o: FriendsOverview?): Target? {
+        val all = targets(o)
+        val new = o?.chats?.filter { it.unread > 0u && !it.quiet }?.mapTo(HashSet()) { it.chat }.orEmpty()
+        return all.firstOrNull { it.chat in new } ?: all.firstOrNull()
+    }
+
+    /** The quick answers. */
+    val QUICK = listOf("Ja", "Nein", "Gleich", "Danke")
+
+    /** The first of the last [n] messages by others in [list] (fewer loaded: the first of them); "": none. */
+    fun firstNew(list: List<FriendMessage>, n: Int): String = if (n <= 0) "" else list.filter { !it.mine && !it.deleted }.takeLast(n).firstOrNull()?.id.orEmpty()
+
+    /** How many messages by others stand below the one with this [id]. */
+    fun newSince(list: List<FriendMessage>, id: String): Int = list.indexOfLast { it.id == id }.let { at -> if (at < 0) 0 else list.drop(at + 1).count { !it.mine && !it.deleted } }
+
     /** What is said after something went from the page: "An Lea: Unterwegs". */
     fun sentToast(name: String, state: String) = if (state.isEmpty()) "An $name" else "An $name: $state"
 

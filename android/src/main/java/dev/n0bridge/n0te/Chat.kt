@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.n0te_ffi.FfiPen
 import uniffi.n0te_ffi.FriendFileState
@@ -172,22 +173,40 @@ private fun Messages(modifier: Modifier, host: FriendsHost, o: FriendsOverview, 
     val newest = talk.list.lastOrNull()
     LaunchedEffect(newest?.id) { if (newest != null && (newest.mine || list.firstVisibleItemIndex <= 2)) list.scrollToItem(0) }
     LaunchedEffect(talk) { snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index to list.layoutInfo.totalItemsCount }.collect { (at, of) -> if (at != null && at > of - 8) talk.older() } }
+    // The last message seen at the end: what came after it is counted on the button down there.
+    var seen by remember(talk) { mutableStateOf("") }
+    val up by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex > 2 } }
+    LaunchedEffect(up, newest?.id) { if (!up || seen.isEmpty()) seen = newest?.id.orEmpty() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var lit by remember { mutableStateOf("") }
+    LaunchedEffect(lit) { if (lit.isNotEmpty()) { kotlinx.coroutines.delay(1_400); lit = "" } }
+    fun jump(id: String) { val i = lines.indexOfFirst { it.m.id == id }; if (i >= 0) scope.launch { list.animateScrollToItem(i, -200); lit = id } }
     var state by remember { mutableStateOf<FriendMessage?>(null) }
     var picture by remember { mutableStateOf<FriendPart.Place?>(null) }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val widest = minOf(maxWidth * 0.82f, 460.dp)
         LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
             items(lines, key = { it.m.id }) { l ->
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().then(if (lit == l.m.id) Modifier.clip(Rows.shape(12f)).background(Rows.picked) else Modifier)) {
+                    if (l.m.id == talk.newFrom) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).height(1.dp).background(Ui.Red))
+                        Text("Neu", color = Ui.Red, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 10.dp))
+                        Box(Modifier.weight(1f).height(1.dp).background(Ui.Red))
+                    }
                     l.day?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp)) }
                     if (l.name) Text(l.m.name, color = Color(g?.members?.firstOrNull { it.person == l.m.person }?.colour?.toInt() ?: FriendsLogic.GROUP_COLOUR), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp))
-                    MessageView(l, widest, host, o, talk, f, title, { state = l.m }) { picture = it }
+                    MessageView(l, widest, host, o, talk, f, title, { state = l.m }, ::jump) { picture = it }
                 }
             }
             if (talk.loaded && talk.end) item(key = "start") {
                 Text(if (g == null) "Nur ihr könnt das lesen. Wer dein entsperrtes Gerät hat, kann es auch." else "Nur die Gruppe kann das lesen. Wer dein entsperrtes Gerät hat, kann es auch.",
                     color = Ui.Muted, fontSize = 12.5.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp))
             }
+        }
+        if (up) Box(Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
+            val new = FriendsLogic.newSince(talk.list, seen)
+            Row(Modifier.clip(Rows.shape(22f)).background(Ui.Elevated).border(1.dp, Ui.Border, Rows.shape(22f)).clickable(onClickLabel = "Zum Ende") { scope.launch { list.animateScrollToItem(0) } }.padding(11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { UnreadCount(new); GlyphIcon(Glyph.CHEVRON_DOWN, Ui.Chalk, 20.dp) }
         }
     }
     state?.let { m -> StateDialog(m, if (g != null) "alle" else title) { state = null } }
@@ -228,8 +247,9 @@ private fun StateGlyph(s: FriendStage) = when (s) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.Dp, host: FriendsHost, o: FriendsOverview, talk: Friends.Talk, f: FriendInfo?, title: String, state: () -> Unit, enlarge: (FriendPart.Place) -> Unit) {
+private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.Dp, host: FriendsHost, o: FriendsOverview, talk: Friends.Talk, f: FriendInfo?, title: String, state: () -> Unit, jump: (String) -> Unit, enlarge: (FriendPart.Place) -> Unit) {
     val m = l.m
+    val open = f?.blocked != true && (f != null || o.groups.any { it.chat == m.chat && !it.out })
     var menu by remember { mutableStateOf(false) }
     val sender = o.friends.firstOrNull { it.person == m.person }
     val shape = bubble(m.mine, l.last)
@@ -243,7 +263,7 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
                     else -> {
                         if (m.reply.isNotEmpty()) {
                             val to = talk.list.firstOrNull { it.id == m.reply }
-                            Row(Modifier.clip(Rows.shape(10f)).background(Ui.Surface).padding(horizontal = 12.dp, vertical = 7.dp)) {
+                            Row(Modifier.clip(Rows.shape(10f)).background(Ui.Surface).clickable(enabled = to != null, onClickLabel = "Zur Nachricht") { jump(m.reply) }.padding(horizontal = 12.dp, vertical = 7.dp)) {
                                 Text(if (to == null) "Antwort" else (if (to.mine) "Du" else to.name) + ": " + if (to.deleted) "Gelöscht" else Friends.words.line(to), color = Ui.Muted, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -272,6 +292,7 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
             if (menu && former) { if (FriendsLogic.text(m).isEmpty() || m.deleted) menu = false else UnderMenu({ menu = false }, fromStart = !m.mine) { MenuRow(Glyph.COPY, Ui.word("copy", "Kopieren")) { menu = false; host.copyText(FriendsLogic.text(m)) } } }
             else if (menu) UnderMenu({ menu = false }, fromStart = !m.mine) {
                 if (!m.deleted) {
+                    if (!m.mine && open) SignRow(m, Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { menu = false }
                     MenuRow(Glyph.RETURN, "Antworten") { menu = false; talk.editing = null; talk.reply = m }
                     val text = FriendsLogic.text(m)
                     if (text.isNotEmpty()) MenuRow(Glyph.COPY, Ui.word("copy", "Kopieren")) { menu = false; host.copyText(text) }
@@ -282,6 +303,7 @@ private fun MessageView(l: FriendsLogic.Line, widest: androidx.compose.ui.unit.D
                 if (m.mine && !m.deleted) MenuRow(Glyph.TRASH, Ui.word("delete", "Löschen"), danger = true) { menu = false; Friends.call({ it.friendsDelete(m.chat, m.id) }) { Friends.toast("Gelöscht. Wer es schon gelesen hat, weiß es noch."); talk.reload(); Friends.pagesChanged() } }
             }
         }
+        SignPills(m, open, Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp))
         if (l.last || l.state) Row(Modifier.clip(Rows.shape(8f)).clickable(enabled = l.state, onClick = state).padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(FriendsLogic.under(m), color = Ui.Muted, fontSize = 11.5.sp, fontFamily = Voice.metaFont, maxLines = 1)
             val s = m.sent

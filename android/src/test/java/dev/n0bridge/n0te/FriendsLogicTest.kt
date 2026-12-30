@@ -41,6 +41,30 @@ class FriendsLogicTest {
         listOf("tafel.png", "Skript.pdf", "apk", "", "jar.txt").forEach { assertFalse(it, FriendsLogic.program(it)) }
     }
 
+    @Test fun the_button_in_a_notebook_shows_who_wrote_last() {
+        val people = listOf(friend("Lea"), friend("Max"), friend("Jona"))
+        fun chats(lea: Int, max: Int) = listOf(testChat("cJona", "Jona", false, null, 0), testChat("cLea", "Lea", false, null, lea), testChat("cMax", "Max", false, null, max))
+        assertNull(FriendsLogic.chip(null))
+        assertNull(FriendsLogic.chip(testOverview()))
+        assertEquals("Jona", FriendsLogic.chip(testOverview(friends = people, chats = chats(0, 0)))?.name)
+        assertEquals("Lea", FriendsLogic.chip(testOverview(friends = people, chats = chats(1, 2)))?.name)
+        assertEquals("Max", FriendsLogic.chip(testOverview(friends = people, chats = chats(0, 2)))?.name)
+        // A muted conversation doesn't push itself forward.
+        assertEquals("Jona", FriendsLogic.chip(testOverview(friends = people, chats = chats(0, 2).map { if (it.chat == "cMax") it.copy(quiet = true) else it }))?.name)
+    }
+
+    @Test fun what_is_new_in_a_conversation() {
+        val l = listOf(msg("1", now), msg("2", now, mine = true), msg("3", now), msg("4", now, deleted = true), msg("5", now))
+        assertEquals("", FriendsLogic.firstNew(l, 0))
+        assertEquals("5", FriendsLogic.firstNew(l, 1))
+        assertEquals("3", FriendsLogic.firstNew(l, 2))
+        assertEquals("1", FriendsLogic.firstNew(l, 40))
+        assertEquals("", FriendsLogic.firstNew(emptyList(), 3))
+        assertEquals(2, FriendsLogic.newSince(l, "1"))
+        assertEquals(0, FriendsLogic.newSince(l, "5"))
+        assertEquals(0, FriendsLogic.newSince(l, "weg"))
+    }
+
     @Test fun timesInTheList() {
         assertEquals("", FriendsLogic.rowTime(0, now, tz))
         assertEquals("18:00", FriendsLogic.rowTime(now, now, tz))

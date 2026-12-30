@@ -30,6 +30,11 @@ object Friends {
     val any get() = FriendsLogic.any(over, shipped)
     val unread get() = if (ready) over?.unread?.toInt() ?: 0 else 0
 
+    /** "Freunde im Notizbuch zeigen": the button beside the page number. */
+    var chipOn: Boolean
+        get() = Settings.str("friends_chip", "1") != "0"
+        set(v) = Settings.set("friends_chip", if (v) "1" else "0")
+
     /** Counted up when notes or questions on pages may have changed. */
     var pageTick by mutableIntStateOf(0)
         private set
@@ -127,8 +132,13 @@ object Friends {
             else -> refresh()
         }
         val notice = FriendsLogic.notice(n, if (SyncHub.inFront != null) shown.keys else emptySet(), words) ?: return
-        // In front: a small toast (nothing covers what is being written); else a notification.
-        if (SyncHub.inFront != null) toast(FriendsLogic.toast(notice).take(140)) else FriendsNotify.show(app, notice)
+        val front = SyncHub.inFront ?: return FriendsNotify.show(app, notice)
+        val book = front as? NotebookActivity
+        // In front of others nobody reads along: it stays unread.
+        if (book?.presenting == true) return
+        // Over a notebook: a small card with an answer; else a toast.
+        if (n is FriendsNews.Message && book?.quickFits == true && (!quickOpen || quick?.chat == n.chat)) { quick = FriendsQuick(n.chat, n.id, notice.title, notice.text); return }
+        toast(FriendsLogic.toast(notice).take(140))
     }
 
     private const val TYPING_MS = 6_000L
@@ -142,6 +152,12 @@ object Friends {
         }, TYPING_MS + 50)
     }
 
+    /** The message shown small over a notebook, and whether it is unfolded for an answer. */
+    var quick by mutableStateOf<FriendsQuick?>(null)
+        private set
+    var quickOpen by mutableStateOf(false)
+    fun quickAway() { quick = null; quickOpen = false }
+
     // --- conversations ------------------------------------------------------------------------
 
     private val talks = HashMap<String, Talk>()
@@ -149,7 +165,12 @@ object Friends {
     /** The conversation [chat], shared by every screen that shows it. */
     fun talk(chat: String): Talk = talks.getOrPut(chat) { Talk(chat) }
 
-    fun show(chat: String) { shown[chat] = (shown[chat] ?: 0) + 1; FriendsNotify.clear(app, "m:$chat"); talk(chat).apply { reload(); read() } }
+    fun show(chat: String) {
+        val new = if (shown[chat] == null) over?.chats?.firstOrNull { it.chat == chat }?.unread?.toInt() ?: 0 else -1
+        shown[chat] = (shown[chat] ?: 0) + 1
+        FriendsNotify.clear(app, "m:$chat")
+        talk(chat).apply { if (new >= 0) opened(new); reload(); read() }
+    }
     fun hide(chat: String) {
         val n = (shown[chat] ?: 1) - 1
         if (n > 0) shown[chat] = n else { shown.remove(chat); talks[chat]?.let { if (it.draft.isBlank() && it.attached.isEmpty()) talks.remove(chat) } }
@@ -165,6 +186,11 @@ object Friends {
             private set
         var end by mutableStateOf(false)
             private set
+        /** The first message that was unread when the conversation was opened ("Neu" stands above it). */
+        var newFrom by mutableStateOf("")
+            private set
+        private var unread = 0
+        fun opened(unread: Int) { this.unread = unread; newFrom = "" }
         private var loading = false
         private var more = false
         /** The draft: not sent yet, it is still there when the conversation is opened again. */
@@ -181,6 +207,7 @@ object Friends {
                 list = FriendsLogic.merge(list, page, older = false)
                 if (page.size < PAGE) end = true
                 loaded = true
+                if (unread > 0) { newFrom = FriendsLogic.firstNew(list, unread); unread = 0 }
                 if (more) { more = false; reload() } else if (chat in shown && SyncHub.inFront != null) read()
             }
         }
@@ -233,6 +260,9 @@ object Friends {
             is StudyDo.Delete -> it.friendsStudyTaskDelete(chat, d.id)
         }
     }) { refresh() }
+
+    /** Puts [sign] under [m], or takes it back if it is there. */
+    fun react(m: FriendMessage, sign: String) = call({ it.friendsReact(m.chat, m.id, if (m.signs.any { s -> s.mine && s.sign == sign }) "" else sign) }) { talks[m.chat]?.reload(); pageTick++ }
 
     /** Notes on pages changed by something done here. */
     fun pagesChanged() { pageTick++ }

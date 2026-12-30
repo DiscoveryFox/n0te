@@ -463,6 +463,11 @@ class NotebookActivity : ComponentActivity() {
     private var toolbarBottom by androidx.compose.runtime.mutableFloatStateOf(0f)
     private lateinit var splitLayout: SplitLayout
 
+    /** Pages are shown to others now: nothing of friends appears. */
+    val presenting get() = panes.any { it.slides != null }
+    /** There is room for a friend's small message (FriendsQuick.kt). */
+    var quickFits = true
+        private set
     /** Friends beside the notebook (FriendsSide.kt). */
     private lateinit var side: FriendsSide
 
@@ -2371,6 +2376,12 @@ class NotebookActivity : ComponentActivity() {
                     if (lp != null && lp.rightMargin != room) { lp.rightMargin = room; splitLayout.layoutParams = lp }
                 }
                 if (shows) FriendsPanel(side, screen, Modifier.align(Alignment.CenterEnd))
+                // A panel that lies over the notebook leaves no room for the small message (then a toast says it).
+                quickFits = !shows || room > 0
+                val q = Friends.quick
+                if (q != null && !presenting && quickFits && !Friends.isShown(q.chat).and(!Friends.quickOpen)) androidx.compose.runtime.key(q.chat) {
+                    QuickCard(q, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().imePadding().padding(start = 18.dp, end = 18.dp + with(density) { room.toDp() }, bottom = barFoot + 62.dp)) { side.open(it) }
+                }
             }
             side.draft?.let { d -> androidx.compose.runtime.key(d) { FriendsSendCard(d) { side.draft = null } } }
             // The colour being dragged to fill: a drop of it under the finger.
@@ -4676,7 +4687,10 @@ class NotebookActivity : ComponentActivity() {
                     if (inBoard || currentIsBoard) BoardChip()
                     TimerChip()
                     // In a split they are in the divider's menu (they covered the pages).
-                    if (!divided) PaneChips()
+                    if (!divided) {
+                        if (slides == null && !side.shown && Friends.any && Friends.chipOn) FriendsChip { side.open(it) }
+                        PaneChips()
+                    }
                 }
                 if (dropHint) Box(Modifier.fillMaxSize().padding(24.dp).border(3.dp, Ui.Red, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
                     Text(Voice.cased("Hier ablegen: Bild oder PDF"), color = Ui.OnAccent, fontSize = 16.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold,

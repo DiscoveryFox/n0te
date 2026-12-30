@@ -79,7 +79,7 @@ fun ZettelLayer(z: ZettelPane, all: List<Placed>, moved: () -> Int) {
         kotlinx.coroutines.delay(120)
         Friends.pageNotes(z.notebook, ids) { found, asked -> notes.keys.retainAll(found.keys); found.forEach { (k, v) -> if (notes[k] != v) notes[k] = v }; questions = asked }
     }
-    if (notes.isEmpty() && questions.isEmpty()) return
+    if (notes.isEmpty() && questions.isEmpty() && opened == null) return
     val d = androidx.compose.ui.platform.LocalDensity.current.density
     Box(Modifier.fillMaxSize().clipToBounds()) {
         for (p in pages) {
@@ -88,7 +88,7 @@ fun ZettelLayer(z: ZettelPane, all: List<Placed>, moved: () -> Int) {
             list.forEachIndexed { k, m ->
                 androidx.compose.runtime.key(m.id) { Sticky(m, z.view, p, at[k], d, moved) { opened = m } }
             }
-            questions.filter { q -> FriendsLogic.place(q)?.sheet == p.sheetId }.forEach { q -> androidx.compose.runtime.key(q.id) { Question(q, z, p, d, moved) } }
+            questions.filter { q -> FriendsLogic.place(q)?.sheet == p.sheetId }.forEach { q -> androidx.compose.runtime.key(q.id) { Question(q, z, p, d, moved) { opened = q } } }
         }
     }
     opened?.let { m -> NoteCard(m, pages.firstOrNull { it.sheetId == FriendsLogic.place(m)?.sheet }?.let(z.label) ?: FriendsLogic.place(m)?.label.orEmpty(), { opened = null }) { opened = null; z.answer(m.chat, m) } }
@@ -117,14 +117,16 @@ private fun Sticky(m: FriendMessage, view: NotebookView, p: Placed, at: Pair<Flo
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Face(m.name, colour, 13.dp)
-            Text(if (m.mine) "Du" else m.name, color = Zettel.INK.copy(alpha = 0.75f), fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 5.dp))
+            Text(if (m.mine) "Du" else m.name, color = Zettel.INK.copy(alpha = 0.75f), fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 5.dp))
+            m.signs.forEach { x -> Signs.all.firstOrNull { it.id == x.sign }?.let { GlyphIcon(it.glyph, Zettel.INK, 10.dp) } }
+            if (m.answers > 0u) { GlyphIcon(Glyph.RETURN, Zettel.INK, 10.dp); Text("${m.answers}", color = Zettel.INK, fontSize = 8.5.sp, modifier = Modifier.padding(start = 2.dp)) }
         }
     }
 }
 
 /** "Lea fragt hier": a small flag in their colour at the spot; it keeps its size. */
 @Composable
-private fun Question(q: FriendMessage, z: ZettelPane, p: Placed, d: Float, moved: () -> Int) {
+private fun Question(q: FriendMessage, z: ZettelPane, p: Placed, d: Float, moved: () -> Int, onClick: () -> Unit) {
     val at = FriendsLogic.place(q)?.at ?: return
     val colour = Color(Friends.colourOf(q) or 0xFF000000.toInt())
     val on = Color(FriendsLogic.inkOn(Friends.colourOf(q)))
@@ -133,36 +135,55 @@ private fun Question(q: FriendMessage, z: ZettelPane, p: Placed, d: Float, moved
         val x = z.view.toScreenX(p.rect.left + at[0]); val y = z.view.toScreenY(p.rect.top + at[1])
         translationX = x; translationY = y - 34 * d
         alpha = if (x < -200 * d || y < -10 * d || x > z.view.width || y > z.view.height + 40 * d) 0f else 1f
-    }.clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 12.dp, bottomStart = 0.dp)).background(colour).clickable { z.answer(q.chat, q) }.padding(start = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+    }.clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 12.dp, bottomStart = 0.dp)).background(colour).clickable(onClickLabel = "Antworten", onClick = onClick).padding(start = 11.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("${q.name.take(24)} fragt hier", color = on, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         Box(Modifier.clickable(onClickLabel = "Ausblenden") { Friends.refuse(q.id); Friends.pagesChanged() }.padding(horizontal = 10.dp, vertical = 9.dp)) { GlyphIcon(Glyph.CLOSE, on, 13.dp) }
     }
 }
 
-/** A note opened: all of it, answer it, done with it. */
+/** A note or a question opened: all of it, the answers so far, an answer on the spot, done with it. [talk]: in the conversation instead. */
 @Composable
-private fun NoteCard(m: FriendMessage, label: String, close: () -> Unit, answer: () -> Unit) = androidx.compose.ui.window.Dialog(close) {
+private fun NoteCard(first: FriendMessage, label: String, close: () -> Unit, talk: () -> Unit) = androidx.compose.ui.window.Dialog(close) {
+    var m by remember { mutableStateOf(first) }
+    var answers by remember { mutableStateOf<List<FriendMessage>>(emptyList()) }
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Friends.pageTick) {
+        Friends.call({ e -> e.friendsMessage(first.chat, first.id) to e.friendsAnswers(first.chat, first.id) }, failed = {}) { (now, list) -> if (now != null && !now.deleted) m = now; answers = list }
+    }
+    val group = Friends.over?.groups?.any { it.chat == m.chat } == true
     N0teType {
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().panel().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(m.name, Friends.colourOf(m), 40.dp)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(if (m.mine) "Dein Zettel" else "Zettel von ${m.name}", color = Ui.Chalk, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (label.isNotEmpty()) Plain("Klebt auf $label", size = 13f, muted = true)
+                    Text(if (!m.note) "${m.name} fragt hier" else if (m.mine) "Dein Zettel" else "Zettel von ${m.name}", color = Ui.Chalk, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (label.isNotEmpty()) Plain(if (m.note) "Klebt auf $label" else label, size = 13f, muted = true)
                 }
                 RoundBtn(Glyph.CLOSE, "Schließen", onClick = close)
             }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Zettel.PAPER).border(1.dp, Zettel.INK.copy(alpha = 0.12f)).heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                m.parts.forEach { x -> when (x) {
-                    is FriendPart.Text -> Text(x.text, color = Zettel.INK, fontSize = 20.sp, lineHeight = 25.sp, fontFamily = Type.Hand)
-                    is FriendPart.Ink -> InkView(x, 240.dp)
-                    else -> {}
-                } }
+            // (The field below stays in sight above the keyboard: only this part scrolls.)
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Zettel.PAPER).border(1.dp, Zettel.INK.copy(alpha = 0.12f)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    m.parts.forEach { x -> when (x) {
+                        is FriendPart.Text -> Text(x.text, color = Zettel.INK, fontSize = 20.sp, lineHeight = 25.sp, fontFamily = Type.Hand)
+                        is FriendPart.Ink -> InkView(x, 240.dp)
+                        else -> {}
+                    } }
+                }
+                SignPills(m, true)
+                answers.forEach { a -> SmallLine(a, group, FriendsLogic.asks(a, Friends.over?.friends?.firstOrNull { it.person == a.person }?.rules?.send ?: true, Friends.looked)) }
+            }
+            if (!m.mine) SignRow(m)
+            AnswerField(text, "Antworten", busy, { text = it; if (it.isNotBlank()) Friends.wrote(m.chat, label) }) {
+                val parts = FriendsLogic.parts(text, emptyList()) ?: return@AnswerField
+                busy = true
+                Friends.send(m.chat, parts, m.id, failed = { busy = false; Friends.toast(it) }) { busy = false; text = ""; Friends.pagesChanged() }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                Btn("Antworten", onClick = answer)
-                if (m.mine) Btn("Entfernen", BtnKind.PRIMARY) { close(); Friends.call({ it.friendsDelete(m.chat, m.id) }) { Friends.pagesChanged() } }
-                else Btn("Erledigt", BtnKind.PRIMARY) { close(); Friends.call({ it.friendsDone(m.chat, m.id, true) }) { Friends.pagesChanged() } }
+                Btn("Im Gespräch", BtnKind.QUIET) { if (text.isNotBlank()) Friends.talk(m.chat).let { if (it.draft.isBlank()) it.draft = text }; talk() }
+                if (m.note && m.mine) Btn("Entfernen") { close(); Friends.call({ it.friendsDelete(m.chat, m.id) }) { Friends.pagesChanged() } }
+                else if (m.note) Btn("Erledigt") { close(); Friends.call({ it.friendsDone(m.chat, m.id, true) }) { Friends.pagesChanged() } }
             }
         }
     }

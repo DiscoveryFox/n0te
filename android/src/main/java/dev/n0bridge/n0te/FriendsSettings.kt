@@ -83,6 +83,16 @@ fun FriendsBlock(a: SettingsActivity) {
                 }
             }
         }
+        rows += {
+            val name = "Freunde im Notizbuch zeigen"
+            val say = "Ein kleiner Knopf neben der Seitenzahl: wer zuletzt geschrieben hat und wie viel ungelesen ist. Beim Präsentieren ist er weg."
+            var on by remember { mutableStateOf(Friends.chipOn) }
+            val picked = SettingsPick.key == "adhoc:$name"
+            Column {
+                SettingRow(name, picked, lead = lead(Glyph.BOOK), enabled = o.settings.on, onPick = { SettingsPick.pick(name, say) }) { RowSwitch(on, enabled = o.settings.on) { on = it; Friends.chipOn = it } }
+                if (SettingsPick.inline && picked) Plain(say, Modifier.padding(start = Rows.SIDE, end = Rows.SIDE, bottom = 14.dp), 13.5f, muted = true)
+            }
+        }
         rows += { SettingRow("Wege", lead = lead(Glyph.LINK), onPick = { open("ways") }) { RowNext("${FriendsLogic.reachable(o.ways.relays)} erreichbar") } }
         rows += { SettingRow("Wie sicher ist das?", lead = lead(Glyph.SHIELD), onPick = { open("safe") }) { RowNext("") } }
     }
