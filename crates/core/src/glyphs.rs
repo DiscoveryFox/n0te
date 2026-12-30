@@ -125,11 +125,16 @@ pub enum Glyph {
     Bell,
     BellOff,
     Note,
+    // The short signs under a friend's message.
+    ThumbUp,
+    Heart,
+    Question,
+    Smile,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 109] = [
+    pub const ALL: [Glyph; 113] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -239,6 +244,10 @@ impl Glyph {
         Glyph::Bell,
         Glyph::BellOff,
         Glyph::Note,
+        Glyph::ThumbUp,
+        Glyph::Heart,
+        Glyph::Question,
+        Glyph::Smile,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -538,6 +547,11 @@ impl Glyph {
             Glyph::Bell => vec![Path("M6 17C7.2 15.8 7.5 14 7.5 10.8C7.5 7.8 9.4 5.5 12 5.5C14.6 5.5 16.5 7.8 16.5 10.8C16.5 14 16.8 15.8 18 17Z"), l(&[12.0, 3.5, 12.0, 5.5]), Path("M10 19.7C10.6 20.8 13.4 20.8 14 19.7")],
             Glyph::BellOff => vec![Path("M6 17C7.2 15.8 7.5 14 7.5 10.8C7.5 7.8 9.4 5.5 12 5.5C14.6 5.5 16.5 7.8 16.5 10.8C16.5 14 16.8 15.8 18 17Z"), l(&[12.0, 3.5, 12.0, 5.5]), Path("M10 19.7C10.6 20.8 13.4 20.8 14 19.7"), l(&[4.0, 4.0, 20.0, 20.0])],
             Glyph::Note => vec![l(&[14.0, 20.0, 4.5, 20.0, 4.5, 4.5, 19.5, 4.5, 19.5, 14.5, 14.0, 20.0, 14.0, 14.5, 19.5, 14.5]), l(&[8.0, 9.0, 16.0, 9.0]), l(&[8.0, 12.5, 12.0, 12.5])],
+            // A thumb up, a heart, a question mark, a smile.
+            Glyph::ThumbUp => vec![l(&[4.0, 11.0, 7.5, 11.0, 7.5, 20.0, 4.0, 20.0, 4.0, 11.0]), Path("M7.5 11.5L11 4.5C12.8 4.5 13.8 5.8 13.5 7.5L13 10H18C19.5 10 20.3 11.2 20 12.6L18.7 18.2C18.4 19.4 17.6 20 16.5 20H7.5")],
+            Glyph::Heart => vec![Path("M12 20C7 16.2 4 13.2 4 9.4C4 6.8 5.9 5 8.2 5C9.8 5 11.2 5.9 12 7.3C12.8 5.9 14.2 5 15.8 5C18.1 5 20 6.8 20 9.4C20 13.2 17 16.2 12 20Z")],
+            Glyph::Question => vec![Path("M8 8.6C8 6.2 9.8 4.5 12.1 4.5C14.4 4.5 16.2 6.1 16.2 8.3C16.2 11.2 12 11.4 12 14.6"), Circle { cx: 12.0, cy: 18.9, r: 1.3, fill: true }],
+            Glyph::Smile => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, Circle { cx: 9.0, cy: 10.0, r: 1.2, fill: true }, Circle { cx: 15.0, cy: 10.0, r: 1.2, fill: true }, Path("M8 14.2C9.6 17 14.4 17 16 14.2")],
         }
     }
 

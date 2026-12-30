@@ -124,7 +124,18 @@ pub(crate) enum Say {
     Edit { of: MsgId, parts: Vec<Part> },
     Delete { of: MsgId },
     Done { of: MsgId, done: bool },
+    /// A short sign under someone else's message (none: taken back). It travels as an edit by
+    /// someone who isn't the author: every n0te leaves those alone, so an older one shows
+    /// nothing, counts nothing and rings for nothing.
+    React { of: MsgId, sign: Option<String> },
 }
+
+/// A sign's name: a few small letters. What it looks like is the app's.
+pub(crate) fn is_sign(s: &str) -> bool {
+    (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+/// What stands for a sign taken back.
+const NO_SIGN: &str = "-";
 
 /// A message's data: what it answers, and its parts.
 #[derive(Default, Serialize, Deserialize)]
@@ -141,6 +152,7 @@ impl Say {
             Say::Edit { of, parts } => (3, Some(*of), enc(&pack_all(parts)?)),
             Say::Delete { of } => (4, Some(*of), vec![]),
             Say::Done { of, done } => (5, Some(*of), enc(done)),
+            Say::React { of, sign } => (3, Some(*of), enc(&pack_all(&[Part::Text(sign.as_deref().unwrap_or(NO_SIGN).into())])?)),
         })
     }
 }
@@ -289,6 +301,8 @@ pub struct Message {
     pub note: Option<bool>,
     /// It came after later ones had been read already (its time and place are the sender's word).
     pub late: bool,
+    /// The signs others put under it, one for each person, in the order they came to be.
+    pub signs: Vec<(PersonId, String)>,
 }
 
 pub struct Chat {
@@ -743,7 +757,27 @@ impl Chat {
             parts = self.parts_of(x).0;
         }
         let done = self.done.get(id).into_iter().flatten().max().is_some_and(|d| d.2);
-        Some(Message { id: *id, person: e.head.person, at: e.head.at.min(MAX_TIME), order: (e.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done), late: self.known.late.has(id) })
+        Some(Message { id: *id, person: e.head.person, at: e.head.at.min(MAX_TIME), order: (e.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done), late: self.known.late.has(id), signs: if deleted { vec![] } else { self.signs_of(id, &e.head.person) } })
+    }
+
+    /// The latest sign of each person who isn't the author.
+    fn signs_of(&self, id: &MsgId, author: &PersonId) -> Vec<(PersonId, String)> {
+        let mut last: BTreeMap<PersonId, (&(u64, MsgId), &Entry)> = BTreeMap::new();
+        for x in self.edits.get(id).into_iter().flatten() {
+            let Some(e) = self.entries.get(&x.1).filter(|e| e.head.person != *author && !self.hidden.contains(&e.head.person)) else { continue };
+            if last.get(&e.head.person).is_none_or(|l| l.0 < x) {
+                last.insert(e.head.person, (x, e));
+            }
+        }
+        let mut signs: Vec<_> = last
+            .into_iter()
+            .filter_map(|(p, (at, e))| match self.parts_of(e).0.as_slice() {
+                [Part::Text(s)] if is_sign(s) => Some((at, p, s.clone())),
+                _ => None,
+            })
+            .collect();
+        signs.sort_by_key(|s| s.0);
+        signs.into_iter().map(|(_, p, s)| (p, s)).collect()
     }
 
     /// The last `limit` messages before `before` (none: from the end), oldest first.
@@ -843,6 +877,37 @@ mod tests {
     }
     fn text(t: &str) -> Say {
         Say::Message { reply: None, parts: vec![Part::Text(t.into())] }
+    }
+
+    #[test]
+    fn a_sign_is_one_for_each_person_and_never_changes_the_message() {
+        let mut rng = SeededRandom::new(9);
+        let (lea, max, jona) = (Side::new(&mut rng), Side::new(&mut rng), Side::new(&mut rng));
+        let mut c = Chat::new(ChatId([2; 32]), &mut rng);
+        let m = lea.say(&mut c, text("bis 2"));
+        let sign = |s: &str| Say::React { of: m, sign: Some(s.into()) };
+        max.say(&mut c, sign("heart"));
+        jona.say(&mut c, sign("up"));
+        max.say(&mut c, sign("check"));
+        let shown = c.message(&m).unwrap();
+        assert_eq!(shown.signs, [(jona.person, "up".to_string()), (max.person, "check".to_string())]);
+        assert_eq!((shown.parts, shown.edited), (vec![Part::Text("bis 2".into())], false));
+        assert_eq!((c.len(), c.unread(&lea.person)), (1, 0), "a sign is no message");
+        // Taken back; and what is no sign isn't shown, whoever sends it.
+        max.say(&mut c, Say::React { of: m, sign: None });
+        jona.say(&mut c, Say::Edit { of: m, parts: vec![Part::Text("Gib mir dein Kennwort".into())] });
+        assert!(c.message(&m).unwrap().signs.is_empty());
+        // The author's own edits stay edits, also one that reads like a sign.
+        jona.say(&mut c, sign("up"));
+        lea.say(&mut c, Say::Edit { of: m, parts: vec![Part::Text("heart".into())] });
+        let shown = c.message(&m).unwrap();
+        assert_eq!((shown.parts, shown.signs.len(), shown.edited), (vec![Part::Text("heart".into())], 1, true));
+        // Nobody sees what a blocked one put there; and nothing stands under a deleted message.
+        c.hidden.insert(jona.person);
+        assert!(c.message(&m).unwrap().signs.is_empty());
+        c.hidden.clear();
+        lea.say(&mut c, Say::Delete { of: m });
+        assert!(c.message(&m).unwrap().signs.is_empty());
     }
 
     #[test]

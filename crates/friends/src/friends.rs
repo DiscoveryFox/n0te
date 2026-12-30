@@ -2384,6 +2384,19 @@ impl Friends {
         self.say_it(chat, Say::Done { of: *note, done }, now).map(|_| ())
     }
 
+    /// Puts a short sign under someone else's message, in place of the own one that may be there
+    /// (none: takes it back). The same again says nothing.
+    pub fn react(&mut self, chat: &ChatId, m: &MsgId, sign: Option<&str>, now: Millis) -> Result<()> {
+        let (me, msg) = (self.me(), self.chats.get(chat).and_then(|c| c.message(m)).filter(|m| !m.deleted).ok_or(Error::Unknown)?);
+        if msg.person == me || sign.is_some_and(|s| !crate::chat::is_sign(s)) {
+            return Err(Error::NotAllowed);
+        }
+        if msg.signs.iter().find(|s| s.0 == me).map(|s| s.1.as_str()) == sign {
+            return Ok(());
+        }
+        self.say_it(chat, Say::React { of: *m, sign: sign.map(str::to_string) }, now).map(|_| ())
+    }
+
     /// The notes on a sheet, from every conversation.
     pub fn notes_on(&self, notebook: &str, sheet: &str) -> Vec<(ChatId, Message)> {
         self.chats.iter().flat_map(|(id, c)| c.notes_on(notebook, sheet).into_iter().map(|m| (*id, m))).collect()

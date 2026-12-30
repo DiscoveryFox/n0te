@@ -9,7 +9,7 @@ internal fun testFriend(name: String, online: Boolean, open: String, seen: Long,
 
 internal fun testMessage(id: String, chat: String, person: String, name: String, mine: Boolean, at: Long, parts: List<FriendPart>, note: Boolean, done: Boolean, deleted: Boolean, edited: Boolean, late: Boolean, stage: FriendStage?) =
     FriendMessage(id = id, chat = chat, person = person, name = name, mine = mine, at = at.toULong(), cursor = id, parts = parts, reply = "", edited = edited, deleted = deleted, note = note, done = done, late = late,
-        sent = stage?.let { FriendSent(it, "", "") }, each = emptyList())
+        sent = stage?.let { FriendSent(it, "", "") }, each = emptyList(), signs = emptyList())
 
 internal fun testMember(person: String, name: String, me: Boolean = false, online: Boolean = false, waiting: Boolean = false) =
     FriendsMember(person = person, name = name, colour = 0xFF3A86FFu, friend = !me, me = me, online = online, leaving = false, inDoubt = false, waiting = waiting)

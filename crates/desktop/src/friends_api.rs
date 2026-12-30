@@ -129,6 +129,10 @@ pub fn delete(chat: &str, id: &str) -> R<()> {
 pub fn done(chat: &str, note: &str, yes: bool) -> R<()> {
     go(&["done", chat, note, on(yes)])
 }
+/// A sign under someone else's message in place of the own one ("": takes it back).
+pub fn react(chat: &str, id: &str, sign: &str) -> R<()> {
+    go(&["react", chat, id, if sign.is_empty() { "-" } else { sign }])
+}
 /// The notes on a page (none while the service isn't there).
 pub fn notes(notebook: &str, sheet: &str) -> Vec<Message> {
     get!(&["notes", notebook, sheet], SOME).unwrap_or_default()

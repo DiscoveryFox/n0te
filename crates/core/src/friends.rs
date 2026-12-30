@@ -420,6 +420,45 @@ pub struct Message {
     /// Where an own message is, for all together (the one furthest behind) and for each.
     pub sent: Option<Sent>,
     pub each: Vec<SentTo>,
+    /// The short signs under it ([`SIGNS`]), the first one put there first.
+    pub signs: Vec<Signed>,
+}
+
+/// One sign under a message and who put it there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Signed {
+    pub sign: String,
+    pub names: Vec<String>,
+    /// One of them is this side's.
+    pub mine: bool,
+}
+
+/// The signs there are: what is sent, its words and its glyph. What a later n0te may add isn't
+/// shown by this one.
+pub const SIGNS: [(&str, &str, &str, crate::glyphs::Glyph); 5] = [
+    ("up", "Gut", "Good", crate::glyphs::Glyph::ThumbUp),
+    ("heart", "Danke", "Thanks", crate::glyphs::Glyph::Heart),
+    ("check", "Verstanden", "Got it", crate::glyphs::Glyph::Check),
+    ("question", "Verstehe ich nicht", "I don't get it", crate::glyphs::Glyph::Question),
+    ("smile", "Lustig", "Funny", crate::glyphs::Glyph::Smile),
+];
+
+/// Who put which sign, gathered by sign.
+pub fn signed(each: impl IntoIterator<Item = (String, String, bool)>) -> Vec<Signed> {
+    let mut out: Vec<Signed> = Vec::new();
+    for (sign, name, mine) in each {
+        if !SIGNS.iter().any(|s| s.0 == sign) {
+            continue;
+        }
+        let i = out.iter().position(|s| s.sign == sign).unwrap_or_else(|| {
+            out.push(Signed { sign, ..Signed::default() });
+            out.len() - 1
+        });
+        out[i].names.push(name);
+        out[i].mine |= mine;
+    }
+    out
 }
 
 /// What a message holds.
@@ -969,6 +1008,13 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signs_are_gathered_and_unknown_ones_left_out() {
+        let one = |s: &str, n: &str, mine| (s.to_string(), n.to_string(), mine);
+        let got = signed([one("up", "Lea", false), one("rocket", "Max", false), one("heart", "Jona", false), one("up", "Du", true)]);
+        assert_eq!(got, [Signed { sign: "up".into(), names: vec!["Lea".into(), "Du".into()], mine: true }, Signed { sign: "heart".into(), names: vec!["Jona".into()], mine: false }]);
+    }
 
     #[test]
     fn every_switch_and_state_has_words_in_both_languages() {

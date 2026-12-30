@@ -186,7 +186,7 @@ impl Inner {
         let why = Why::new(run, self.friends_online());
         let (me, names, states) = run.read(|f| {
             let me = f.my_card().person;
-            let names: HashMap<PersonId, String> = msgs.iter().map(|m| m.person).chain(f.groups().into_iter().filter(|g| g.chat == *chat).flat_map(|g| g.members).map(|m| m.0)).chain(f.friends()).map(|p| (p, f.name_of(&p).unwrap_or_default())).collect();
+            let names: HashMap<PersonId, String> = msgs.iter().map(|m| m.person).chain(f.groups().into_iter().filter(|g| g.chat == *chat).flat_map(|g| g.members).map(|m| m.0)).chain(f.friends()).chain(msgs.iter().flat_map(|m| m.signs.iter().map(|s| s.0))).map(|p| (p, f.name_of(&p).unwrap_or_default())).collect();
             let states: HashMap<MsgId, Vec<(PersonId, Way)>> = msgs.iter().filter(|m| m.person == me).map(|m| (m.id, f.states(chat, &m.id))).collect();
             (me, names, states)
         });
@@ -220,6 +220,7 @@ impl Inner {
                     note: m.note.is_some(),
                     done: m.note == Some(true),
                     late: m.late,
+                    signs: view::signed(m.signs.iter().map(|(p, s)| (s.clone(), if *p == me { "Du".to_string() } else { name(p) }, *p == me))),
                     sent: each.iter().min_by_key(|s| s.sent.stage).map(|s| s.sent.clone()),
                     each,
                 }
@@ -740,6 +741,15 @@ impl Engine {
     pub fn friends_done(&self, chat: &str, note: &str, done: bool) -> Result<()> {
         let (c, m) = (id(chat)?, id(note)?);
         self.friends_run()?.change(|f, now| f.set_done(&c, &m, done, now))
+    }
+
+    /// Puts a sign under someone else's message in place of the own one ("": takes it back).
+    pub fn friends_react(&self, chat: &str, message: &str, sign: &str) -> Result<()> {
+        if !sign.is_empty() && !view::SIGNS.iter().any(|s| s.0 == sign) {
+            return Err(bad("Das Zeichen gibt es nicht."));
+        }
+        let (c, m) = (id(chat)?, id(message)?);
+        self.friends_run()?.change(|f, now| f.react(&c, &m, Some(sign).filter(|s| !s.is_empty()), now))
     }
 
     /// The notes on a page, from all conversations. Asked on opening a page, so it never keeps

@@ -42,6 +42,7 @@ pub type FriendCode = view::Code;
 pub type FriendsRound = view::Round;
 pub type FriendsNews = view::News;
 pub type FriendsWords = view::Words;
+pub type FriendSigned = view::Signed;
 
 #[uniffi::remote(Record)]
 pub struct FriendsOverview {
@@ -289,6 +290,15 @@ pub struct FriendMessage {
     pub late: bool,
     pub sent: Option<FriendSent>,
     pub each: Vec<FriendSentTo>,
+    pub signs: Vec<FriendSigned>,
+}
+
+/// One sign under a message and who put it there.
+#[uniffi::remote(Record)]
+pub struct FriendSigned {
+    pub sign: String,
+    pub names: Vec<String>,
+    pub mine: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -477,6 +487,10 @@ impl SyncEngine {
     pub fn friends_done(&self, chat: String, note: String, done: bool) -> R<()> {
         Ok(self.apart()?.friends_done(&chat, &note, done)?)
     }
+    /// Puts a sign under someone else's message in place of the own one ("": takes it back).
+    pub fn friends_react(&self, chat: String, message: String, sign: String) -> R<()> {
+        Ok(self.apart()?.friends_react(&chat, &message, &sign)?)
+    }
     /// The notes on a page. Quick; empty while friends are still being opened (then
     /// `FriendsNews.Changed` comes).
     pub fn friends_notes(&self, notebook: String, sheet: String) -> Vec<FriendMessage> {
@@ -615,6 +629,17 @@ pub fn friends_switch_words(id: String) -> FriendsWords {
 #[uniffi::export]
 pub fn friends_rule_words(id: String) -> FriendsWords {
     view::rule(&id, false).unwrap_or(view::Words { title: id, text: String::new() })
+}
+/// A sign there is: what is sent, its words, its glyph's name (`THUMB_UP`).
+#[derive(uniffi::Record)]
+pub struct FriendSign {
+    pub id: String,
+    pub word: String,
+    pub glyph: String,
+}
+#[uniffi::export]
+pub fn friends_signs() -> Vec<FriendSign> {
+    view::SIGNS.iter().map(|s| FriendSign { id: s.0.into(), word: s.1.into(), glyph: s.3.name() }).collect()
 }
 /// Where an own message is. `name`: the friend's, or "alle".
 #[uniffi::export]

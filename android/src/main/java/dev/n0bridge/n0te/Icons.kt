@@ -22,7 +22,9 @@ enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, 
     // 1.0 Leisten (pkg L): the bar's grip, a timer, friends, a gap, a divider.
     GRIP, TIMER, PEOPLE, GAP, DIVIDER,
     // 1.0 Freunde (pkg F2): the nudge, a muted conversation, a note on a page.
-    BELL, BELL_OFF, NOTE }
+    BELL, BELL_OFF, NOTE,
+    // The short signs under a friend's message.
+    THUMB_UP, HEART, QUESTION, SMILE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -283,6 +285,10 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 if (g == Glyph.BELL_OFF) line(4f, 4f, 20f, 20f)
             }
             Glyph.NOTE -> { line(14f, 20f, 4.5f, 20f, 4.5f, 4.5f, 19.5f, 4.5f, 19.5f, 14.5f, 14f, 20f, 14f, 14.5f, 19.5f, 14.5f); line(8f, 9f, 16f, 9f); line(8f, 12.5f, 12f, 12.5f) }
+            Glyph.THUMB_UP -> { line(4f, 11f, 7.5f, 11f, 7.5f, 20f, 4f, 20f, 4f, 11f); svgPath("M7.5 11.5L11 4.5C12.8 4.5 13.8 5.8 13.5 7.5L13 10H18C19.5 10 20.3 11.2 20 12.6L18.7 18.2C18.4 19.4 17.6 20 16.5 20H7.5", k, tint, st) }
+            Glyph.HEART -> svgPath("M12 20C7 16.2 4 13.2 4 9.4C4 6.8 5.9 5 8.2 5C9.8 5 11.2 5.9 12 7.3C12.8 5.9 14.2 5 15.8 5C18.1 5 20 6.8 20 9.4C20 13.2 17 16.2 12 20Z", k, tint, st)
+            Glyph.QUESTION -> { svgPath("M8 8.6C8 6.2 9.8 4.5 12.1 4.5C14.4 4.5 16.2 6.1 16.2 8.3C16.2 11.2 12 11.4 12 14.6", k, tint, st); drawCircle(tint, 1.3f * k, Offset(12f * k, 18.9f * k)) }
+            Glyph.SMILE -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); drawCircle(tint, 1.2f * k, Offset(9f * k, 10f * k)); drawCircle(tint, 1.2f * k, Offset(15f * k, 10f * k)); svgPath("M8 14.2C9.6 17 14.4 17 16 14.2", k, tint, st) }
         }
     }
 }

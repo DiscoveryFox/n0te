@@ -320,6 +320,14 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     until("the app was told of it", || b.news(|x| matches!(x, News::Message { notebook, sheet, .. } if *notebook == nb && sheet == "s4")) == 1);
     b.friends_done(&b.chat(&a), &n, true).unwrap();
     until("done", || a.friends_notes(&nb, "s4").iter().all(|m| m.done));
+    // A sign under it, with who put it there on both sides; one there isn't is refused.
+    b.friends_react(&b.chat(&a), &n, "heart").unwrap();
+    let signs = |d: &Dev, c: &str| d.friends_message(c, &n).unwrap().unwrap().signs.into_iter().map(|s| (s.sign, s.names, s.mine)).collect::<Vec<_>>();
+    until("the sign is there", || signs(&a, &a.chat(&b)) == [("heart".to_string(), vec!["Jonas".to_string()], false)]);
+    assert_eq!(signs(&b, &b.chat(&a)), [("heart".to_string(), vec!["Du".to_string()], true)]);
+    assert!(b.friends_react(&b.chat(&a), &n, "rocket").is_err());
+    b.friends_react(&b.chat(&a), &n, "").unwrap();
+    until("and taken back", || signs(&a, &a.chat(&b)).is_empty());
 
     // No friends any more: what was shared is taken back, and she is out of reach.
     a.friends_block(&pb, true).unwrap();

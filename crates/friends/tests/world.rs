@@ -494,6 +494,23 @@ fn edits_deletions_notes_and_files() {
     w.devs[b].f.set_done(&chat, &n, true, w.now).unwrap();
     w.run(2);
     assert_eq!(w.devs[a].f.notes_on("nb", "s4")[0].1.note, Some(true));
+    // A sign under a message and one under a note: they come over, and neither is news to read.
+    let signs = |w: &World, d: usize, m: &MsgId| w.devs[d].f.chat(&chat).unwrap().message(m).unwrap().signs.into_iter().map(|s| s.1).collect::<Vec<_>>();
+    let before = w.devs[a].events.iter().filter(|e| matches!(e, Event::Message { .. })).count();
+    w.devs[b].f.react(&chat, &m, Some("heart"), w.now).unwrap();
+    w.devs[b].f.react(&chat, &n, Some("up"), w.now).unwrap();
+    w.run(2);
+    assert_eq!((signs(&w, a, &m), signs(&w, a, &n)), (vec!["heart".to_string()], vec!["up".to_string()]));
+    assert_eq!(w.devs[a].f.notes_on("nb", "s4")[0].1.note, Some(true), "a sign under a note leaves it done");
+    assert_eq!(w.devs[a].events.iter().filter(|e| matches!(e, Event::Message { .. })).count(), before);
+    w.restart(a);
+    assert_eq!(signs(&w, a, &m), ["heart"], "still there after a restart");
+    w.devs[b].f.react(&chat, &m, None, w.now).unwrap();
+    w.run(2);
+    assert!(signs(&w, a, &m).is_empty());
+    assert!(matches!(w.devs[a].f.react(&chat, &m, Some("up"), w.now), Err(Error::NotAllowed)), "not under the own one");
+    assert!(matches!(w.devs[b].f.react(&chat, &secret, Some("up"), w.now), Err(Error::Unknown)), "not under a deleted one");
+    assert!(matches!(w.devs[b].f.react(&chat, &m, Some("Nein!"), w.now), Err(Error::NotAllowed)));
     // A file comes when it is tapped.
     let mut rng = n0te_friends::testing::SeededRandom::new(3);
     let f = n0te_friends::files::offer("Übung.pdf", FileKind::Pdf, 3, &b"pdf"[..], &mut rng).unwrap();
