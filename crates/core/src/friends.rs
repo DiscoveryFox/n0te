@@ -422,6 +422,8 @@ pub struct Message {
     pub each: Vec<SentTo>,
     /// The short signs under it ([`SIGNS`]), the first one put there first.
     pub signs: Vec<Signed>,
+    /// How many messages answer it.
+    pub answers: u32,
 }
 
 /// One sign under a message and who put it there.

@@ -314,6 +314,8 @@ pub struct Chat {
     /// Messages and notes, in order.
     order: BTreeSet<(u64, MsgId)>,
     edits: HashMap<MsgId, Vec<(u64, MsgId)>>,
+    /// What answers a message, in order.
+    answers: HashMap<MsgId, BTreeSet<(u64, MsgId)>>,
     done: HashMap<MsgId, Vec<(u64, MsgId, bool)>>,
     /// Deleted records and who said so (counts if it is their author).
     dead: BTreeSet<(MsgId, PersonId)>,
@@ -363,6 +365,7 @@ impl Chat {
             entries: BTreeMap::new(),
             order: BTreeSet::new(),
             edits: HashMap::new(),
+            answers: HashMap::new(),
             done: HashMap::new(),
             dead: BTreeSet::new(),
             known: Known::default(),
@@ -537,6 +540,11 @@ impl Chat {
         if !matches!(head.kind, 3..=5) {
             self.order.insert((clock, m));
         }
+        if head.kind == 1
+            && let Some(to) = record.data.as_ref().and_then(|d| dec::<Body>(d).ok()).and_then(|b| b.reply)
+        {
+            self.answers.entry(to).or_default().insert((clock, m));
+        }
         self.entries.insert(m, Entry { head, record, clock });
     }
 
@@ -620,7 +628,7 @@ impl Chat {
             taken.extend(self.entries.remove(&m).map(|e| (m, e)));
         }
         let rest = std::mem::take(&mut self.entries);
-        (self.order, self.edits, self.done, self.dead, self.have, self.used) = Default::default();
+        (self.order, self.edits, self.answers, self.done, self.dead, self.have, self.used) = Default::default();
         rest.into_values().for_each(|e| self.index(e.head, e.record));
         let mut names = BTreeMap::new();
         for (m, Entry { mut head, record, .. }) in taken {
@@ -791,6 +799,15 @@ impl Chat {
         v
     }
 
+    /// What answers a message, oldest first, deleted ones left out.
+    pub fn answers(&self, id: &MsgId) -> Vec<Message> {
+        self.answers.get(id).into_iter().flatten().filter_map(|(_, m)| self.message(m)).filter(|m| !m.deleted).collect()
+    }
+    /// How many there are.
+    pub fn answered(&self, id: &MsgId) -> usize {
+        self.answers.get(id).into_iter().flatten().filter(|(_, m)| self.entries.get(m).is_some_and(|e| e.record.data.is_some() && !self.hidden.contains(&e.head.person))).count()
+    }
+
     /// The sticky notes on one sheet, deleted ones left out.
     pub fn notes_on(&self, notebook: &str, sheet: &str) -> Vec<Message> {
         self.order
@@ -877,6 +894,24 @@ mod tests {
     }
     fn text(t: &str) -> Say {
         Say::Message { reply: None, parts: vec![Part::Text(t.into())] }
+    }
+
+    #[test]
+    fn the_answers_to_a_message() {
+        let mut rng = SeededRandom::new(11);
+        let (lea, max) = (Side::new(&mut rng), Side::new(&mut rng));
+        let mut c = Chat::new(ChatId([3; 32]), &mut rng);
+        let m = lea.say(&mut c, text("bis 2?"));
+        let answer = |t: &str| Say::Message { reply: Some(m), parts: vec![Part::Text(t.into())] };
+        let one = max.say(&mut c, answer("ja"));
+        max.say(&mut c, text("und morgen?"));
+        let two = lea.say(&mut c, answer("danke"));
+        let ids = |c: &Chat| c.answers(&m).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!((ids(&c), c.answered(&m)), (vec![one, two], 2));
+        max.say(&mut c, Say::Delete { of: one });
+        assert_eq!((ids(&c), c.answered(&m)), (vec![two], 1));
+        c.hidden.insert(lea.person);
+        assert_eq!((ids(&c), c.answered(&m)), (vec![], 0));
     }
 
     #[test]

@@ -129,6 +129,10 @@ pub fn delete(chat: &str, id: &str) -> R<()> {
 pub fn done(chat: &str, note: &str, yes: bool) -> R<()> {
     go(&["done", chat, note, on(yes)])
 }
+/// The messages that answer one, oldest first.
+pub fn answers(chat: &str, id: &str) -> R<Vec<Message>> {
+    get!(&["answers", chat, id], SOME)
+}
 /// A sign under someone else's message in place of the own one ("": takes it back).
 pub fn react(chat: &str, id: &str, sign: &str) -> R<()> {
     go(&["react", chat, id, if sign.is_empty() { "-" } else { sign }])

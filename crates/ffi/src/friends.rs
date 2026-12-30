@@ -291,6 +291,7 @@ pub struct FriendMessage {
     pub sent: Option<FriendSent>,
     pub each: Vec<FriendSentTo>,
     pub signs: Vec<FriendSigned>,
+    pub answers: u32,
 }
 
 /// One sign under a message and who put it there.
@@ -486,6 +487,10 @@ impl SyncEngine {
     }
     pub fn friends_done(&self, chat: String, note: String, done: bool) -> R<()> {
         Ok(self.apart()?.friends_done(&chat, &note, done)?)
+    }
+    /// The messages that answer one, oldest first.
+    pub fn friends_answers(&self, chat: String, message: String) -> R<Vec<FriendMessage>> {
+        Ok(self.apart()?.friends_answers(&chat, &message)?)
     }
     /// Puts a sign under someone else's message in place of the own one ("": takes it back).
     pub fn friends_react(&self, chat: String, message: String, sign: String) -> R<()> {

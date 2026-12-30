@@ -320,6 +320,10 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     until("the app was told of it", || b.news(|x| matches!(x, News::Message { notebook, sheet, .. } if *notebook == nb && sheet == "s4")) == 1);
     b.friends_done(&b.chat(&a), &n, true).unwrap();
     until("done", || a.friends_notes(&nb, "s4").iter().all(|m| m.done));
+    // It is answered: found by the note, counted on it.
+    let said = b.friends_send(&b.chat(&a), vec![Part::Text { text: "Stimmt, danke!".into() }], &n).unwrap();
+    until("the answer", || a.friends_answers(&a.chat(&b), &n).unwrap().iter().map(|m| m.id.clone()).eq([said.clone()]));
+    assert_eq!(a.friends_notes(&nb, "s4")[0].answers, 1);
     // A sign under it, with who put it there on both sides; one there isn't is refused.
     b.friends_react(&b.chat(&a), &n, "heart").unwrap();
     let signs = |d: &Dev, c: &str| d.friends_message(c, &n).unwrap().unwrap().signs.into_iter().map(|s| (s.sign, s.names, s.mine)).collect::<Vec<_>>();

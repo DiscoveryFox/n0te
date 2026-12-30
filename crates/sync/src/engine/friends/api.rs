@@ -184,11 +184,12 @@ impl Inner {
 
     fn show_messages(&self, run: &Run, chat: &ChatId, msgs: Vec<n0te_friends::Message>) -> Vec<Message> {
         let why = Why::new(run, self.friends_online());
-        let (me, names, states) = run.read(|f| {
+        let (me, names, states, answers) = run.read(|f| {
             let me = f.my_card().person;
             let names: HashMap<PersonId, String> = msgs.iter().map(|m| m.person).chain(f.groups().into_iter().filter(|g| g.chat == *chat).flat_map(|g| g.members).map(|m| m.0)).chain(f.friends()).chain(msgs.iter().flat_map(|m| m.signs.iter().map(|s| s.0))).map(|p| (p, f.name_of(&p).unwrap_or_default())).collect();
             let states: HashMap<MsgId, Vec<(PersonId, Way)>> = msgs.iter().filter(|m| m.person == me).map(|m| (m.id, f.states(chat, &m.id))).collect();
-            (me, names, states)
+            let answers: HashMap<MsgId, u32> = f.chat(chat).map(|c| msgs.iter().map(|m| (m.id, c.answered(&m.id) as u32)).collect()).unwrap_or_default();
+            (me, names, states, answers)
         });
         let mut linked: HashMap<PersonId, bool> = HashMap::new();
         let mut pages = Pages { inner: self, seen: HashMap::new() };
@@ -220,6 +221,7 @@ impl Inner {
                     note: m.note.is_some(),
                     done: m.note == Some(true),
                     late: m.late,
+                    answers: answers.get(&m.id).copied().unwrap_or(0),
                     signs: view::signed(m.signs.iter().map(|(p, s)| (s.clone(), if *p == me { "Du".to_string() } else { name(p) }, *p == me))),
                     sent: each.iter().min_by_key(|s| s.sent.stage).map(|s| s.sent.clone()),
                     each,
@@ -741,6 +743,13 @@ impl Engine {
     pub fn friends_done(&self, chat: &str, note: &str, done: bool) -> Result<()> {
         let (c, m) = (id(chat)?, id(note)?);
         self.friends_run()?.change(|f, now| f.set_done(&c, &m, done, now))
+    }
+
+    /// The messages that answer one, oldest first.
+    pub fn friends_answers(&self, chat: &str, message: &str) -> Result<Vec<Message>> {
+        let (run, c, m) = (self.friends_run()?, id::<ChatId>(chat)?, id::<MsgId>(message)?);
+        let list = run.read(|f| f.chat(&c).map(|x| x.answers(&m))).unwrap_or_default();
+        Ok(self.inner.show_messages(&run, &c, list))
     }
 
     /// Puts a sign under someone else's message in place of the own one ("": takes it back).

@@ -19,7 +19,7 @@ friends rule PERSON RULE on|off      see_online, see_open, see_where, send, writ
 friends block PERSON on|off | remove PERSON [chat] | nudge PERSON
 friends messages CHAT [CURSOR [N]] | message CHAT ID | read CHAT | typing CHAT [PAGE]
 friends send CHAT PARTS [REPLY] | edit CHAT ID PARTS | delete CHAT ID     PARTS: JSON or a text
-friends stick CHAT PARTS | done CHAT ID on|off | react CHAT ID SIGN|- | notes NOTEBOOK SHEET
+friends stick CHAT PARTS | done CHAT ID on|off | react CHAT ID SIGN|- | answers CHAT ID | notes NOTEBOOK SHEET
 friends fetch CHAT ID HASH           a file somebody offered
 friends group NAME PERSON … | group-add CHAT PERSON | group-remove CHAT PERSON
 friends chat-quiet CHAT on|off
@@ -81,6 +81,7 @@ impl Engine {
             "delete" => ok(self.friends_delete(need(1)?, need(2)?)),
             "stick" => to(json!({ "id": self.friends_stick(need(1)?, parts(need(2)?)?)? })),
             "done" => ok(self.friends_done(need(1)?, need(2)?, on(a(3))?)),
+            "answers" => to(json!(self.friends_answers(need(1)?, need(2)?)?)),
             "react" => ok(self.friends_react(need(1)?, need(2)?, if a(3) == "-" { "" } else { a(3) })),
             "notes" => to(json!(self.friends_notes(need(1)?, need(2)?))),
             "fetch" => ok(self.friends_fetch(need(1)?, need(2)?, need(3)?)),
