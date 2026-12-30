@@ -86,7 +86,8 @@ fun FriendsChip(open: (String) -> Unit) {
     val t = FriendsLogic.chip(o) ?: return
     Row(Modifier.clip(Rows.shape(14f)).background(Ui.Chip).clickable(onClickLabel = "Gespräch mit ${t.name}") { open(t.chat) }.padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Face(t.name, t.colour, 22.dp, online = if (t.group) null else t.online, count = if (t.group) t.members else 0)
+        // (Too small for a count on a group: it hid the sign.)
+        Face(t.name, t.colour, 22.dp, online = if (t.group) null else t.online, group = t.group)
         UnreadCount(Friends.unread)
     }
 }

@@ -130,11 +130,11 @@ fun rememberNow(): Long {
 
 /** A person's round picture: the first letter on their colour; [online] adds the dot, [count] a group's size instead. */
 @Composable
-fun Face(name: String, given: Int, size: Dp = 40.dp, online: Boolean? = null, count: Int = 0, ground: Color = Ui.Surface) {
+fun Face(name: String, given: Int, size: Dp = 40.dp, online: Boolean? = null, count: Int = 0, ground: Color = Ui.Surface, group: Boolean = count > 0) {
     val colour = FriendsLogic.faceColour(given)
     Box(Modifier.size(size)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(colour or 0xFF000000.toInt())), contentAlignment = Alignment.Center) {
-            if (count > 0) GlyphIcon(Glyph.PEOPLE, Color(FriendsLogic.inkOn(colour)), size * 0.56f)
+            if (group) GlyphIcon(Glyph.PEOPLE, Color(FriendsLogic.inkOn(colour)), size * 0.56f)
             else Text(FriendsLogic.initial(name), color = Color(FriendsLogic.inkOn(colour)), fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         if (online != null) {

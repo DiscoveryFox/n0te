@@ -188,13 +188,13 @@ private fun Messages(modifier: Modifier, host: FriendsHost, o: FriendsOverview, 
         LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
             items(lines, key = { it.m.id }) { l ->
                 Column(Modifier.fillMaxWidth().then(if (lit == l.m.id) Modifier.clip(Rows.shape(12f)).background(Rows.picked) else Modifier)) {
+                    l.day?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp)) }
                     if (l.m.id == talk.newFrom) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).height(1.dp).background(Ui.Red))
                         Text("Neu", color = Ui.Red, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 10.dp))
                         Box(Modifier.weight(1f).height(1.dp).background(Ui.Red))
                     }
-                    l.day?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp)) }
-                    if (l.name) Text(l.m.name, color = Color(g?.members?.firstOrNull { it.person == l.m.person }?.colour?.toInt() ?: FriendsLogic.GROUP_COLOUR), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp))
+                    if (l.name) Text(l.m.name, color = Color(Friends.colourOf(l.m) or 0xFF000000.toInt()), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 3.dp))
                     MessageView(l, widest, host, o, talk, f, title, { state = l.m }, ::jump) { picture = it }
                 }
             }

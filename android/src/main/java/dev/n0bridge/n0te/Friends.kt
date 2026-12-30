@@ -317,7 +317,8 @@ object Friends {
     fun colourOf(m: FriendMessage): Int {
         val o = over ?: return FriendsLogic.GROUP_COLOUR
         if (m.mine) return o.me.colour.toInt()
-        return (o.friends.firstOrNull { it.person == m.person }?.colour ?: o.groups.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.person == m.person }?.colour })?.toInt() ?: FriendsLogic.GROUP_COLOUR
+        // (Somebody of a group who is no friend has none yet: 0 drew their name transparent.)
+        return FriendsLogic.faceColour((o.friends.firstOrNull { it.person == m.person }?.colour ?: o.groups.firstNotNullOfOrNull { g -> g.members.firstOrNull { it.person == m.person }?.colour })?.toInt() ?: 0)
     }
 
     fun rule(person: String, rule: String, on: Boolean) = call({ it.friendsRule(person, rule, on) }) { refresh() }
