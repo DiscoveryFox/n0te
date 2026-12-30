@@ -44,8 +44,16 @@ object LibraryOrg {
         return to.takeIf { it.isNotEmpty() && it != path }
     }
 
-    /** Below this window width (dp) the library's sidebar is folded away (☰ brings it out). */
-    const val NARROW_DP = 600
+    /** Below this window width (dp) the library's sidebar is folded away (☰ brings it out): a tablet held upright too, the notebooks get its room. */
+    const val NARROW_DP = 840
+    /** Below this it is a phone's width. */
+    const val PHONE_DP = 600
+
+    /** A window's width in dp as the text sees it: larger letters leave less room. */
+    fun room(widthDp: Int, fontScale: Float): Int = (widthDp / fontScale.coerceAtLeast(1f)).toInt()
+
+    /** Do the library's buttons fit on one line with the mark? Else they get a line of their own: none wraps alone. */
+    fun oneLine(room: Int, laptop: Boolean, update: Boolean): Boolean = room >= 680 + (if (laptop) 200 else 0) + (if (update) 230 else 0)
 
     /**
      * The drop target under [at]; with the sidebar lying over the notebooks ([side]: how wide it

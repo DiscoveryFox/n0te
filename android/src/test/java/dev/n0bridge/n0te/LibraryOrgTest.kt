@@ -121,4 +121,17 @@ class LibraryOrgFixesTest {
         assertEquals("Cloud: noch nicht hochgeladen", LibraryOrg.syncLine("behind", emptyList(), false))
         assertEquals("Noch nicht auf: Laptop · Cloud: noch nicht hochgeladen", LibraryOrg.syncLine("behind", listOf("Laptop"), false))
     }
+
+    /** Upright, on a phone, with large letters: what folds away and what gets a line of its own. */
+    @Test fun roomForTheLibrary() {
+        assertEquals(800, LibraryOrg.room(800, 1f))
+        assertEquals("smaller letters give no more room", 800, LibraryOrg.room(800, 0.85f))
+        assertEquals(615, LibraryOrg.room(800, 1.3f))
+        assertTrue("a tablet upright gives its width to the notebooks", LibraryOrg.room(800, 1f) < LibraryOrg.NARROW_DP)
+        assertFalse("lying it keeps the sidebar", LibraryOrg.room(1280, 1f) < LibraryOrg.NARROW_DP)
+        assertTrue(LibraryOrg.oneLine(800, laptop = false, update = false))
+        assertFalse(LibraryOrg.oneLine(800, laptop = true, update = false))
+        assertFalse(LibraryOrg.oneLine(600, laptop = false, update = false))
+        assertTrue(LibraryOrg.oneLine(1280, laptop = true, update = true))
+    }
 }
