@@ -42,7 +42,14 @@ object Welcome {
     data class Config(val device: String, val name: String, val at: Long)
 
     /** Everything else of a device in the cloud: its key, pairings, friends, trash … */
-    data class Old(val device: String, val name: String, val model: String, val at: Long, val bytes: Long)
+    data class Old(val device: String, val name: String, val model: String, val at: Long, val bytes: Long, val older: List<Pair<Long, Long>> = emptyList()) {
+        /** The state picked ([then]: its time; null or gone: the newest): when, how much. */
+        fun state(then: Long?): Pair<Long, Long> = older.firstOrNull { it.first == then } ?: (at to bytes)
+    }
+
+    /** The command that loads everything ([old]: this device takes that one's place, as it was [then]). */
+    fun command(id: String, files: Boolean, old: String?, then: Long?): List<String> =
+        listOf("setup", id, if (files) "on" else "off") + (if (files && old != null) listOfNotNull(old, then?.toString()) else emptyList())
 
     data class Held(val notebooks: Int, val configs: List<Config>, val devices: List<Old>)
 
@@ -84,6 +91,8 @@ object Welcome {
     var picked by mutableStateOf<String?>(null)
     /** This device takes the place of that one ([Old.device]); null: it stays a new one. */
     var whole by mutableStateOf<String?>(null)
+    /** An older state of it ([Old.older]); null: the newest. */
+    var then by mutableStateOf<Long?>(null)
     var overview by mutableStateOf<Held?>(null)
         private set
     var asked by mutableStateOf(false)
@@ -104,7 +113,8 @@ object Welcome {
             looking = false
             r.onSuccess { o ->
                 fun list(key: String) = o.optJSONArray(key).let { l -> (0 until (l?.length() ?: 0)).map { l!!.getJSONObject(it) } }
-                val devices = list("wholes").map { Old(it.optString("device"), it.optString("name"), it.optString("model"), it.optLong("at"), it.optLong("bytes")) }.sortedByDescending { it.at }
+                val devices = list("wholes").map { Old(it.optString("device"), it.optString("name"), it.optString("model"), it.optLong("at"), it.optLong("bytes"),
+                    it.optJSONArray("older").let { l -> (0 until (l?.length() ?: 0)).map { i -> l!!.getJSONObject(i).let { s -> s.optLong("at") to s.optLong("bytes") } } }) }.sortedByDescending { it.at }
                 whole = same(devices, android.os.Build.MODEL)?.device
                 overview = Held(o.optJSONObject("notebooks")?.length() ?: 0,
                     list("configs").filter { it.optString("kind") == AppConfig.KIND }.map { Config(it.optString("device"), it.optString("name"), it.optLong("at")) }, devices)
@@ -124,7 +134,7 @@ object Welcome {
         }
     }
 
-    private fun setup(id: String) = listOf("setup", id, if (files) "on" else "off") + listOfNotNull(whole.takeIf { files })
+    private fun setup(id: String) = command(id, files, whole, then)
 
     /** Everything is here: the app starts again, and the device's key and the rest take their places (AppConfig.deviceInPlace). */
     fun restart(activity: Activity) {
@@ -141,7 +151,7 @@ object Welcome {
     }
 
     /** Another account: what was seen of the first one is forgotten. */
-    fun reset() { overview = null; asked = false; error = null; picked = null; whole = null }
+    fun reset() { overview = null; asked = false; error = null; picked = null; whole = null; then = null }
 
     /** Done, or "Neu anfangen": never asked again. */
     fun finish(ctx: android.content.Context) {
@@ -286,16 +296,20 @@ private fun Choose(activity: Activity, id: String, label: String, metered: Boole
             RowSelect(configs.map { it.device to "${it.name} · ${whenText(it.at)}" }, Welcome.picked ?: configs[0].device) { Welcome.picked = it }
         }
         val old = devices.firstOrNull { it.device == Welcome.whole }
+        val state = old?.state(Welcome.then)
         // (Only with the notebooks: this device goes on as the old one, whose notebooks they are.)
-        if (devices.isNotEmpty()) SettingRow("Geräte, Freunde und alles andere", sub = (old?.let { "${sizeText(it.bytes)}: " } ?: "") + "Kopplungen, mit dir Geteiltes, Freunde und Nachrichten, Papierkorb, Videos, Verlauf") {
-            RowSwitch(old != null) { on -> Welcome.whole = if (on) (Welcome.same(devices, android.os.Build.MODEL) ?: devices[0]).device else null; if (on) Welcome.files = true }
+        if (devices.isNotEmpty()) SettingRow("Geräte, Freunde und alles andere", sub = (state?.let { "${sizeText(it.second)}: " } ?: "") + "Kopplungen, mit dir Geteiltes, Freunde und Nachrichten, Papierkorb, Videos, Verlauf") {
+            RowSwitch(old != null) { on -> Welcome.then = null; Welcome.whole = if (on) (Welcome.same(devices, android.os.Build.MODEL) ?: devices[0]).device else null; if (on) Welcome.files = true }
         }
         if (devices.size > 1 && old != null) SettingRow("Welches Gerät war das") {
-            RowSelect(devices.map { it.device to "${it.name} · ${whenText(it.at)}" }, old.device) { Welcome.whole = it }
+            RowSelect(devices.map { it.device to "${it.name} · ${whenText(it.at)}" }, old.device) { Welcome.whole = it; Welcome.then = null }
+        }
+        if (old != null && old.older.isNotEmpty()) SettingRow("Welcher Stand", sub = "Ein älterer, falls im neuesten etwas fehlt") {
+            RowSelect(listOf("" to "Der neueste") + old.older.map { "${it.first}" to whenText(it.first) }, Welcome.then?.toString() ?: "") { Welcome.then = it.toLongOrNull() }
         }
     }
     devices.firstOrNull { it.device == Welcome.whole }?.let {
-        Text("n0te macht hier als „${it.name}“ weiter (Stand ${whenText(it.at)}). Nur einschalten, wenn du das alte Gerät zurückgesetzt hast oder nicht mehr benutzt: Zwei Geräte mit demselben Schlüssel stören sich.", color = Ui.Red, fontSize = 12.sp)
+        Text("n0te macht hier als „${it.name}“ weiter (Stand ${whenText(it.state(Welcome.then).first)}). Nur einschalten, wenn du das alte Gerät zurückgesetzt hast oder nicht mehr benutzt: Zwei Geräte mit demselben Schlüssel stören sich.", color = Ui.Red, fontSize = 12.sp)
     }
     if (configs.isEmpty()) Text("Einstellungen sind hier noch keine gesichert.", color = Ui.Muted, fontSize = 12.sp)
     else if (configs.size == 1) Text("Einstellungen von ${configs[0].name}, ${whenText(configs[0].at)}", color = Ui.Muted, fontSize = 12.sp)

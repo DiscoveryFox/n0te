@@ -43,6 +43,17 @@ class WelcomeTest {
         assertNull(Welcome.same(emptyList(), "Tab"))
     }
 
+    @Test fun anOlderStateCanBePicked() {
+        val o = Welcome.Old("tab", "Tab", "T", 900, 5, listOf(800L to 4L, 700L to 3L))
+        assertEquals(900L to 5L, o.state(null))
+        assertEquals(700L to 3L, o.state(700))
+        assertEquals("gone meanwhile", 900L to 5L, o.state(1))
+        assertEquals(listOf("setup", "g", "on", "tab", "700"), Welcome.command("g", true, "tab", 700))
+        assertEquals(listOf("setup", "g", "on", "tab"), Welcome.command("g", true, "tab", null))
+        assertEquals(listOf("setup", "g", "on"), Welcome.command("g", true, null, 700))
+        assertEquals(listOf("setup", "g", "off"), Welcome.command("g", false, "tab", 700))
+    }
+
     @Test fun keysAndHistoryStayOnTheDevice() {
         for (k in listOf("update_token", "other_token", "client_secret", "web_history", "web_tabs", "settings_log", "welcome_done", "welcome_after")) assertFalse(k, AppConfig.goes(k))
         for (k in listOf("theme", "bars", "fav", "web_bookmarks", "person_name", "palm_mm", "p0ink3")) assertTrue(k, AppConfig.goes(k))

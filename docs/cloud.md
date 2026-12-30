@@ -82,6 +82,7 @@ objects/<id>               sealed: a document (Loro snapshot), a blob (PDF, pict
 devices/<device>.head      sealed: one device's library as object ids and Loro versions
 backups/<unix>-<device>.bak  sealed: a backup = the heads of all devices at that moment
 state/<device>.<id>, .all  sealed: everything else of a device, in pieces, and their list
+state/<device>.<unix>.old  sealed: the list of an earlier state
 ```
 
 - Every file has one writer (a device writes only its own head and backups) or never changes
@@ -94,6 +95,10 @@ state/<device>.<id>, .all  sealed: everything else of a device, in pieces, and t
 - **Backups** freeze all heads (no extra upload). Retention thins this device's automatic
   backups (newest per hour / day / week / month for the chosen spans); manual ones stay. A backup
   is taken before an update changes anything (the first start of a new version).
+- **When something was changed** (`DocRef::m`): a document that comes from the cloud keeps the time
+  it was written at, as its file's and its notebook folder's time, which is what the libraries show.
+  Heads of an n0te before 1.0.0-alpha.4 don't say it: the time of their upload counts then, or, for a
+  device that comes back, that in its `changes/`.
 - **Restore**: as a copy (a new notebook "Titel (Backup …)"), merged (lost or new device:
   everything comes back), or set back in place (Loro's `revert_to`: new operations, so every
   device follows; the backup after it still has what was undone).
@@ -106,11 +111,16 @@ state/<device>.<id>, .all  sealed: everything else of a device, in pieces, and t
 - **Everything else of a device** (`repo/whole.rs`; Android only so far): `device.key`, `sync/`
   (pairings, invitations, shared notebooks, friends), `trash/`, `changes/`, blobs no notebook in the
   cloud names, and the folders the app adds with the command `whole` (web marks, covers, downloads,
-  the browser's history as `device/prefs.json`). Once an hour and with "Jetzt sichern"; only the
-  newest state. Switched off (`set <id> whole off`) it is deleted from the cloud. **Never the
+  the browser's history as `device/prefs.json`). Once an hour and with "Jetzt sichern". Beside
+  the newest state up to four older ones stay (the first of the last 24 hours, one a day old, one a
+  few days old, one a week or two old) and, for a week, the one that was replaced when a device came
+  back; they share the pieces that didn't change. What only they need is at most 500 MB, else the
+  oldest go; in a full cloud all of them go first. 1.0.0-alpha.3 reads the newest state as before,
+  and on a device it runs on it deletes the older ones. Switched off (`set <id> whole off`) it is deleted from the cloud. **Never the
   writers' ids** (`device`, `device.sync`, `device.cloud`): used again on an older state they would
   give operation numbers out twice and break documents.
-- **Taking a device's place** (`setup <id> on <device>`): all notebooks first, then the state is
+- **Taking a device's place** (`setup <id> on <device> [unix]`, with the time: an earlier state;
+  the notebooks are always the newest): all notebooks first, then the state is
   fetched to `cloud/incoming/`; status `restart` asks the app to start again, and
   `put_in_place` moves everything to its place before anything opens the library. The key makes it
   the same device to its peers, so the old one must not be in use any more. A notebook in the old

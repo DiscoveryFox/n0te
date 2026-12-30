@@ -1605,6 +1605,10 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("An: Ende-zu-Ende-verschlüsselt. Lesen kann nur, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht.", "On: end-to-end encrypted. Only someone with one of your devices or the recovery code can read it – not even the provider."),
     ("Aus: Wer Zugang zu deinem Cloud-Konto hat (auch der Anbieter), kann die Notizen lesen. Ein neues Gerät braucht nur die Anmeldung.", "Off: whoever has access to your cloud account (the provider too) can read the notes. A new device only needs to sign in."),
     // Protection with consent: the question, the new code, off asks too.
+    ("Cloud mit einem Wiederherstellungscode schützen?", "Protect the cloud with a recovery code?"),
+    ("Im Moment kann deine Notizen lesen, wer Zugang zu deinem Cloud-Konto hat, auch der Anbieter. Mit Wiederherstellungscode können es nur noch deine Geräte. Den Code musst du gut aufheben: Ohne ihn und ohne deine Geräte sind die Cloud-Daten verloren. Du kannst ihn auch später hier einschalten.", "At the moment whoever has access to your cloud account can read your notes, the provider too. With a recovery code only your devices can. Keep the code safe: without it and without your devices the cloud data is lost. You can also switch it on here later."),
+    ("Einrichten", "Set up"),
+    ("Nicht jetzt", "Not now"),
     ("Mit Wiederherstellungscode schützen?", "Protect with a recovery code?"),
     ("Danach kann deine Notizen in dieser Cloud nur noch lesen, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht. Dafür verschlüsselt n0te alles in dieser Cloud mit einem neuen Schlüssel neu; das kann je nach Menge ein paar Minuten dauern.", "Afterwards only someone with one of your devices or the recovery code can read your notes in this cloud – not even the provider. For that, n0te encrypts everything in this cloud again with a new key; depending on how much there is, that can take a few minutes."),
     ("Ich habe verstanden: Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren", "I understand: without the recovery code all my cloud data is lost"),

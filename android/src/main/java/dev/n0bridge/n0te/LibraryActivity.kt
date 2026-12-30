@@ -572,6 +572,16 @@ class LibraryActivity : ComponentActivity() {
         val room = androidx.compose.ui.platform.LocalConfiguration.current.let { LibraryOrg.room(it.screenWidthDp, it.fontScale) }
         val narrow = room < LibraryOrg.NARROW_DP
         val phone = room < LibraryOrg.PHONE_DP
+        // A cloud was just connected (at the first start): the recovery code, offered once, after any other question.
+        if (news == null && !askName && crash == null) CodeOffer.account(CloudUi.status)?.let { id ->
+            AskDialog(CodeOffer.TITLE, CodeOffer.TEXT, close = { CodeOffer.later(id) }) {
+                Btn("Nicht jetzt", BtnKind.QUIET) { CodeOffer.later(id) }
+                Btn("Einrichten", BtnKind.PRIMARY) {
+                    CodeOffer.take(id)
+                    startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "cloud"))
+                }
+            }
+        }
         androidx.compose.runtime.LaunchedEffect(narrow) { if (!narrow) sideOpen = false }
         // "Back" undoes one step at a time before it leaves: the picking, the search, the folder.
         androidx.activity.compose.BackHandler(enabled = picked != null || query.isNotEmpty() || place != LibraryOrg.Place.Home) {
