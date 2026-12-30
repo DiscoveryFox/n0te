@@ -834,7 +834,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             // A long name is cut at the end (it squeezed "+ Ordner" into a tall empty pill).
             let room = if into.is_some() { NEW_FOLDER_ROOM } else { 0.0 };
             // (Half a small screen: the heading smaller, "Alle Notizbücher" stays whole.)
-            let size = if tight { 22.0 } else { 30.0 };
+            let size = if tight { 20.0 } else { 30.0 };
             let name: Element<'_, Message> = if !searching && s.pick == Pick::Home {
                 crate::looks::title(&fit(&title, 60), size)
             } else {
