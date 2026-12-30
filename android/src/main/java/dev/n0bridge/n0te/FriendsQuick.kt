@@ -103,7 +103,7 @@ fun QuickCard(q: FriendsQuick, modifier: Modifier, open: (String) -> Unit) {
     val t = FriendsLogic.targets(Friends.over).firstOrNull { it.chat == q.chat }
     Column(modifier.widthIn(max = 340.dp).fillMaxWidth().shadow(10.dp, Rows.shape(18f)).panel().pointerInput(Unit) { detectTapGestures {} }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.Top) {
-            Row(Modifier.weight(1f).clip(Rows.shape(12f)).clickable(onClickLabel = "Gespräch öffnen") { Friends.quickAway(); open(q.chat) }) {
+            Row(Modifier.weight(1f).clip(Rows.shape(12f)).clickable(onClickLabel = "Gespräch öffnen") { Friends.quickAway(); open(q.chat) }, verticalAlignment = if (unfolded) Alignment.CenterVertically else Alignment.Top) {
                 Face(t?.name ?: q.title, t?.colour ?: FriendsLogic.GROUP_COLOUR, 34.dp, online = t?.takeIf { !it.group }?.online, count = t?.takeIf { it.group }?.members ?: 0)
                 Column(Modifier.padding(start = 10.dp)) {
                     Text(if (unfolded) t?.name ?: q.title else q.title, color = Ui.Chalk, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -148,13 +148,13 @@ private fun QuickTalk(chat: String, t: FriendsLogic.Target?) {
 
 /** One message in few lines: who, what it says. */
 @Composable
-fun SmallLine(m: FriendMessage, named: Boolean, ask: Boolean = false) {
+fun SmallLine(m: FriendMessage, named: Boolean, ask: Boolean = false, lines: Int = 8) {
     val hand = m.parts.firstNotNullOfOrNull { it as? FriendPart.Ink }
     val text = if (ask) "${m.name} möchte dir etwas schicken" else if (m.deleted) "Gelöscht" else FriendsLogic.text(m).ifEmpty { if (hand != null) "" else Friends.words.line(m) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start) {
         if (named && !m.mine) Text(m.name, color = Color(Friends.colourOf(m) or 0xFF000000.toInt()), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Column(Modifier.clip(Rows.shape(13f)).background(if (m.mine) Ui.Chalk else Ui.Elevated).padding(horizontal = 11.dp, vertical = 7.dp)) {
-            if (text.isNotEmpty()) Text(text, color = if (m.deleted) Ui.Muted else if (m.mine) Ui.Black else Ui.Chalk, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            if (text.isNotEmpty()) Text(text, color = if (m.deleted) Ui.Muted else if (m.mine) Ui.Black else Ui.Chalk, fontSize = 14.sp, lineHeight = 19.sp, maxLines = lines, overflow = TextOverflow.Ellipsis)
             if (hand != null && !ask && !m.deleted) Box(Modifier.clip(Rows.shape(8f)).background(Color.White).padding(5.dp)) { InkView(hand, 180.dp) }
         }
     }

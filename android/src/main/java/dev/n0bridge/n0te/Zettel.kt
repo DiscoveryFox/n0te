@@ -164,7 +164,9 @@ private fun NoteCard(first: FriendMessage, label: String, close: () -> Unit, tal
             }
             // (The field below stays in sight above the keyboard: only this part scrolls.)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Zettel.PAPER).border(1.dp, Zettel.INK.copy(alpha = 0.12f)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Paper only for what sticks as a note: a question looks like the message it is.
+                if (!m.note) SmallLine(m, false, lines = Int.MAX_VALUE)
+                else Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(Zettel.PAPER).border(1.dp, Zettel.INK.copy(alpha = 0.12f)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     m.parts.forEach { x -> when (x) {
                         is FriendPart.Text -> Text(x.text, color = Zettel.INK, fontSize = 20.sp, lineHeight = 25.sp, fontFamily = Type.Hand)
                         is FriendPart.Ink -> InkView(x, 240.dp)
