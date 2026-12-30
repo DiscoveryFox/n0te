@@ -119,6 +119,15 @@ fn befriend(a: &Dev, an: &str, b: &Dev, bn: &str) {
     until("both are friends", || a.o().friends.iter().any(|f| f.person == pb) && b.o().friends.iter().any(|f| f.person == pa));
 }
 
+/// They learn where the other is and are connected. (Asked for before that, a file may wait for
+/// the next try, which is as long as `until`.)
+fn meet(a: &Dev, b: &Dev) {
+    a.friends_where(b.addr());
+    b.friends_where(a.addr());
+    let (pa, pb) = (a.o().me.person, b.o().me.person);
+    until("they are connected", || a.friends_nudge(&pb).unwrap() && b.friends_nudge(&pa).unwrap());
+}
+
 /// Every one of `want` once, in this order, and nothing else twice.
 #[track_caller]
 fn once(d: &Dev, chat: &str, want: &[&str]) {
@@ -152,8 +161,7 @@ fn chats_go_on(older: bool) {
     let f = File { name: "Skript.pdf".into(), what: "pdf".into(), pages: 12, path: b.root.join("Skript.pdf").to_string_lossy().into_owned(), ..File::default() };
     b.friends_send(&bt, vec![Part::File { file: f }], "").unwrap();
     until("the offer", || t.file(&tb).is_some());
-    t.friends_where(b.addr());
-    b.friends_where(t.addr());
+    meet(&t, &b);
     let (id, f) = t.file(&tb).unwrap();
     t.friends_fetch(&tb, &id, &f.hash).unwrap();
     until("the file", || t.file(&tb).unwrap().1.state == FileState::Here);
@@ -247,8 +255,7 @@ fn chats_go_on(older: bool) {
     // only had what she hadn't fetched yet.)
     eprintln!("before they met: {:?}, group {:?}", n.lines(&tb), n.lines(&g));
     for d in [&b, &c] {
-        n.friends_where(d.addr());
-        d.friends_where(n.addr());
+        meet(&n, d);
     }
     until("she has all of it again", || n.lines(&tb).len() >= chat.len() && n.lines(&g).len() >= group.len());
     common::a_while();
