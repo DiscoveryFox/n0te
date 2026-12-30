@@ -1058,7 +1058,12 @@ pub fn reveal_current(app: &mut App) -> Task<Message> {
         use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
         return iced::widget::operation::scroll_to(list_id(), AbsoluteOffset { x: None, y: Some(y) });
     }
-    iced::advanced::widget::operate(Reveal { list: list_id(), target: page_id(&o.pages.pages[i].placed.node), scroll: None, found: None })
+    iced::advanced::widget::operate(Reveal { list: list_id(), target: page_id(&o.pages.pages[i].placed.node), end: false, scroll: None, found: None })
+}
+
+/// Scrolls `list`, which counts from its end (`anchor_bottom`), to the container `target` in it.
+pub(crate) fn reveal_from_end(list: iced::widget::Id, target: iced::widget::Id) -> Task<Message> {
+    iced::advanced::widget::operate(Reveal { list, target, end: true, scroll: None, found: None })
 }
 
 /// Finds the list and the rows it shows: (the list's place in the window, each row's node, top
@@ -1097,6 +1102,8 @@ impl iced::advanced::widget::Operation<(Rectangle, Vec<(String, f32, f32)>)> for
 struct Reveal {
     list: iced::widget::Id,
     target: iced::widget::Id,
+    /// The list counts from its end.
+    end: bool,
     scroll: Option<(iced::Rectangle, iced::Rectangle)>,
     found: Option<iced::Rectangle>,
 }
@@ -1120,6 +1127,7 @@ impl<T: 'static> iced::advanced::widget::Operation<T> for Reveal {
         match (self.scroll, self.found) {
             (Some((bounds, content)), Some(row)) => {
                 let y = (row.y - content.y - bounds.height / 3.0).max(0.0);
+                let y = if self.end { ((content.height - bounds.height).max(0.0) - y).max(0.0) } else { y };
                 Outcome::Chain(Box::new(scroll_to(self.list.clone(), AbsoluteOffset { x: None, y: Some(y) })))
             }
             _ => Outcome::None,

@@ -36,10 +36,13 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text.text().trim().is_empty() && self.parts.is_empty() && self.ink.as_ref().is_none_or(|i| i.strokes.is_empty())
     }
 }
+
+/// This near its end (px) a conversation counts as read to the end.
+pub const NEAR: f32 = 80.0;
 
 /// The colours to write with.
 const INKS: [u32; 4] = [0xFF1B1B1F, 0xFF2F6FD6, 0xFFD0393E, 0xFF1F9D5B];
@@ -186,6 +189,13 @@ pub enum Msg {
     Reveal(String),
     Jump(String, String, Vec<f32>),
     Done(String, String, bool),
+    /// A sign under someone else's message; the own one again takes it back.
+    Sign(String, String, &'static str),
+    NotSigned(String, String),
+    /// To a message further up; how far up one is; to the end.
+    Quoted(String, String),
+    Scrolled(String, f32),
+    ToEnd(String),
 }
 
 fn cm(m: Msg) -> Message {
@@ -211,7 +221,52 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 return call(app, move || api::typing(&c, &page).or(Ok(())), |()| F::Nothing);
             }
         }
-        Msg::Send(c) => return send(app, c),
+        Msg::Send(c) => {
+            let end = update(app, Msg::ToEnd(c.clone()));
+            return Task::batch([send(app, c), end]);
+        }
+        Msg::Sign(c, m, sign) => {
+            app.friends.menu = None;
+            let f = &mut app.friends;
+            let mut to = None;
+            let all = f.threads.get_mut(&c).into_iter().flat_map(|t| &mut t.list).chain(f.notes.values_mut().flatten()).chain(&mut f.note_answers);
+            for n in all.filter(|n| n.id == m && !n.mine) {
+                to = Some(put_sign(n, sign));
+            }
+            let Some(to) = to else { return Task::none() };
+            f.notes_due = true;
+            let chat = c.clone();
+            return Task::perform(api::off(move || api::react(&c, &m, to)), move |r| match r {
+                Some(Err(e)) => cm(Msg::NotSigned(chat.clone(), e)),
+                _ => cm(Msg::Sent(chat.clone())),
+            });
+        }
+        Msg::NotSigned(c, e) => {
+            app.say(e);
+            app.friends.notes_due = true;
+            return super::load(app, &c);
+        }
+        Msg::Quoted(c, m) => {
+            if note_of(app, &c, &m).is_some() {
+                app.friends.flash = Some((m.clone(), Instant::now()));
+                return crate::sidebar::reveal_from_end(id("messages"), message_id(&m));
+            }
+        }
+        Msg::Scrolled(c, up) => {
+            if let Some(t) = app.friends.threads.get_mut(&c) {
+                t.up = up;
+                if up < NEAR {
+                    t.seen = t.list.last().map(|m| m.id.clone());
+                }
+            }
+        }
+        Msg::ToEnd(c) => {
+            if let Some(t) = app.friends.threads.get_mut(&c) {
+                t.up = 0.0;
+                t.seen = t.list.last().map(|m| m.id.clone());
+            }
+            return iced::widget::operation::scroll_to(id("messages"), scrollable::AbsoluteOffset { x: None, y: Some(0.0) });
+        }
         Msg::NotSent(c, mut parts, reply, e) => {
             let d = draft(app, &c);
             if d.is_empty() {
@@ -422,6 +477,29 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
     Task::none()
 }
 
+/// The own sign on `m` is `sign` now, or none if it was that already. What the engine is told.
+fn put_sign(m: &mut Note, sign: &'static str) -> &'static str {
+    const ME: &str = "Du";
+    let had = m.signs.iter().any(|s| s.mine && s.sign == sign);
+    for s in m.signs.iter_mut().filter(|s| s.mine) {
+        s.mine = false;
+        s.names.retain(|n| n != ME);
+    }
+    m.signs.retain(|s| !s.names.is_empty());
+    if had {
+        return "";
+    }
+    match m.signs.iter_mut().find(|s| s.sign == sign) {
+        Some(s) => (s.mine, _) = (true, s.names.push(ME.into())),
+        None => m.signs.push(words::Signed { sign: sign.into(), names: vec![ME.into()], mine: true }),
+    }
+    sign
+}
+
+fn message_id(m: &str) -> iced::widget::Id {
+    id(&format!("msg-{m}"))
+}
+
 /// Where a file from a friend goes in `dir`: its name without anything that leads elsewhere, a
 /// number after it when there is one already.
 fn free_name(dir: &std::path::Path, name: &str) -> PathBuf {
@@ -566,6 +644,10 @@ pub fn view<'a>(app: &'a App, chat: &'a str, width: f32, back: bool) -> Element<
         }
         let run = |a: &Note, b: &Note| a.person == b.person && b.at.saturating_sub(a.at) < 600_000;
         let first = new_day || before.is_none_or(|b| !run(b, m));
+        if t.is_some_and(|t| t.new_from.as_deref() == Some(m.id.as_str())) {
+            let hair = || container(Space::new()).height(1).width(Length::Fill).style(|_| container::Style { background: Some(alpha(p().accent, 0.6).into()), ..Default::default() });
+            col = col.push(container(row![hair(), text(crate::i18n::trc("unread", "Neu")).size(look::sz(12.0)).font(theme::title_font()).color(p().accent), hair()].spacing(10).align_y(Alignment::Center)).padding([8, 0]).id(id("new-from")));
+        }
         let last = list.get(i + 1).is_none_or(|n| !run(m, n));
         col = col.push(message(app, t, chat, m, width, first, last, Some(i) == last_mine));
     }
@@ -573,6 +655,24 @@ pub fn view<'a>(app: &'a App, chat: &'a str, width: f32, back: bool) -> Element<
         col = col.push(container(small(trf("{} schreibt gerade …", &[&who]))).padding([6, 4]));
     }
     let body = scrollable(container(col).padding(Padding { top: 8.0, right: 16.0, bottom: 10.0, left: 16.0 })).anchor_bottom().width(Length::Fill).height(Length::Fill).style(theme::scroll_dark).id(id("messages"));
+    let c = chat.to_string();
+    let body = body.on_scroll(move |v| cm(Msg::Scrolled(c.clone(), v.absolute_offset().y)));
+    // Reading further up: the way back, and how much came meanwhile.
+    let end: Element<'a, Message> = match t.filter(|t| t.up >= 2.0 * NEAR) {
+        Some(t) => {
+            let from = t.seen.as_ref().and_then(|s| t.list.iter().position(|m| &m.id == s)).map_or(t.list.len(), |i| i + 1);
+            let n = t.list[from..].iter().filter(|m| !m.mine && !m.deleted).count() as u32;
+            let b = button(container(ui::glyph(Glyph::ChevronDown, p().text, 20.0)).center(38)).padding(0).width(38).height(38).on_press(cm(Msg::ToEnd(chat.into()))).style(|_, _| button::Style { background: Some(p().surface_2.into()), border: Border { color: p().border, width: 1.0, radius: 19.0.into() }, ..Default::default() });
+            let mut r = row![].spacing(6).align_y(Alignment::Center);
+            if n > 0 {
+                r = r.push(look::unread(n));
+            }
+            r = r.push(container(crate::widgets::tip(b, tr("Zum Ende"))).id(id("to-end")));
+            container(r).padding(12).align_right(Length::Fill).align_bottom(Length::Fill).into()
+        }
+        None => Space::new().into(),
+    };
+    let body = stack![body, end].width(Length::Fill).height(Length::Fill);
     column![head(app, chat, back), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), doubt(f, chat), body, foot(app, chat, width)].width(Length::Fill).height(Length::Fill).into()
 }
 
@@ -642,6 +742,43 @@ pub fn doubt_of(f: &words::Friend) -> Option<&'static str> {
     }
 }
 
+/// Things from someone who has to ask first.
+pub fn asks(f: &Friends, m: &Note) -> bool {
+    !m.mine && !f.revealed.contains(&m.id) && f.friend(&m.person).is_some_and(|x| !x.rules.send) && m.parts.iter().any(|p| !matches!(p, Part::Text { .. } | Part::Ink { .. } | Part::Place { .. }))
+}
+
+/// The signs under a message: what, how many, and by whom. A click on one joins in, or takes the
+/// own one back.
+pub fn signs<'a>(chat: &str, m: &Note, ink: Color) -> Option<Element<'a, Message>> {
+    let known = m.signs.iter().filter_map(|s| Some((s, words::SIGNS.iter().find(|x| x.0 == s.sign)?)));
+    let l: Vec<Element<'a, Message>> = known
+        .map(|(s, x)| {
+            let (fg, bg) = if s.mine { (p().on_accent, p().accent) } else { (ink, alpha(ink, 0.12)) };
+            let r = row![ui::glyph(x.3, fg, 14.0), text(s.names.len().to_string()).size(look::sz(12.0)).font(theme::title_font()).color(fg)].spacing(4).align_y(Alignment::Center);
+            let b = button(r).padding([3, 8]).on_press_maybe((!m.mine).then(|| cm(Msg::Sign(chat.into(), m.id.clone(), x.0)))).style(move |_, _| button::Style { background: Some(bg.into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() });
+            let who = s.names.iter().map(|n| if n == "Du" { tr("Du") } else { n.as_str() }).collect::<Vec<_>>().join(", ");
+            container(look::tip(b, format!("{}: {who}", if en() { x.2 } else { x.1 }))).id(id(&format!("signed-{}-{}", s.sign, m.id))).into()
+        })
+        .collect();
+    (!l.is_empty()).then(|| row(l).spacing(5).wrap().vertical_spacing(4).into())
+}
+
+/// The five signs to choose from.
+pub fn sign_row<'a>(chat: &str, m: &Note, ink: Color) -> Element<'a, Message> {
+    let mine = m.signs.iter().find(|s| s.mine).map(|s| s.sign.clone());
+    let l = words::SIGNS.iter().map(|x| {
+        let on = mine.as_deref() == Some(x.0);
+        let fg = if on { p().on_accent } else { ink };
+        let b = button(container(ui::glyph(x.3, fg, 19.0)).center(36)).padding(0).width(36).height(36).on_press(cm(Msg::Sign(chat.into(), m.id.clone(), x.0))).style(move |_, st| button::Style {
+            background: if on { Some(p().accent.into()) } else { matches!(st, button::Status::Hovered | button::Status::Pressed).then(|| alpha(ink, 0.12).into()) },
+            border: Border { radius: 18.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        container(look::tip(b, if en() { x.2 } else { x.1 }.to_string())).id(id(&format!("sign-{}", x.0))).into()
+    });
+    row(l).spacing(5).into()
+}
+
 /// One message with its name, time and state.
 #[allow(clippy::too_many_arguments)]
 fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, width: f32, first: bool, last: bool, last_mine: bool) -> Element<'a, Message> {
@@ -655,8 +792,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         let c = g.members.iter().find(|x| x.person == m.person).map_or(0, |x| x.colour);
         col = col.push(container(text(m.name.as_str()).size(look::sz(12.5)).font(theme::title_font()).color(readable(look::colour(c)))).padding([0, 6]));
     }
-    // Things from someone who has to ask first.
-    let asks = !m.mine && !f.revealed.contains(&m.id) && f.friend(&m.person).is_some_and(|x| !x.rules.send) && m.parts.iter().any(|p| !matches!(p, Part::Text { .. } | Part::Ink { .. } | Part::Place { .. }));
+    let asks = asks(f, m);
     let inner: Element<'a, Message> = if m.deleted {
         container(text(tr("Gelöscht")).size(look::sz(14.0)).font(rows::body_font()).color(look::muted())).padding([8, 13]).into()
     } else if asks && f.declined.contains(&m.id) {
@@ -668,6 +804,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         bubble(app, t, chat, m, max)
     };
     let (mine, deleted) = (m.mine, m.deleted);
+    let flash = f.flash.as_ref().is_some_and(|x| x.0 == m.id);
     let (fg, bg) = if deleted {
         (look::muted(), Color::TRANSPARENT)
     } else if m.note {
@@ -680,12 +817,15 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
     let shown = container(inner).style(move |_| container::Style {
         background: Some(bg.into()),
         text_color: Some(fg),
-        border: Border { color: if deleted { p().border } else { Color::TRANSPARENT }, width: if deleted { 1.0 } else { 0.0 }, radius: corners(mine) },
+        border: Border { color: if flash { p().accent } else if deleted { p().border } else { Color::TRANSPARENT }, width: if flash { 2.0 } else if deleted { 1.0 } else { 0.0 }, radius: corners(mine) },
         ..Default::default()
     });
     let (c, i) = (chat.to_string(), m.id.clone());
     let shown: Element<'a, Message> = if deleted { shown.into() } else { crate::widgets::pointer(shown).on_right(move |at| fm(F::Menu(Menu::Note(c.clone(), i.clone()), Rectangle::new(at, Size::new(1.0, 1.0))))).into() };
     col = col.push(shown);
+    if let Some(s) = signs(chat, m, p().text) {
+        col = col.push(s);
+    }
     if m.note && m.done {
         col = col.push(btn(tr("Wieder zeigen"), Kind::Quiet, Some(F::Chat(Msg::Done(chat.into(), m.id.clone(), false)))));
     }
@@ -708,7 +848,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         }
         col = col.push(container(r).padding(Padding { top: 1.0, right: 6.0, bottom: 4.0, left: 6.0 }));
     }
-    let line = container(col).width(Length::Fill);
+    let line = container(col).width(Length::Fill).id(message_id(&m.id));
     if mine { line.align_right(Length::Fill).into() } else { line.into() }
 }
 
@@ -757,7 +897,11 @@ fn bubble<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, m
         let line = to.map_or_else(|| tr("Frühere Nachricht").to_string(), |x| format!("{}: {}", if x.mine { tr("Du") } else { x.name.as_str() }, x.line(en())));
         let bar = container(Space::new()).width(3).height(18).style(move |_| container::Style { background: Some(alpha(tone, 0.5).into()), ..Default::default() });
         let quote = row![bar, text(cut(&line, 42)).size(look::sz(12.5)).font(rows::body_font()).color(alpha(tone, 0.72)).wrapping(Wrapping::None)].spacing(7).align_y(Alignment::Center);
-        col = col.push(container(quote).padding(Padding { top: 8.0, left: 13.0, right: 13.0, bottom: 0.0 }).clip(true));
+        let quote = container(quote).padding(Padding { top: 8.0, left: 13.0, right: 13.0, bottom: 0.0 }).clip(true);
+        col = col.push(match to {
+            Some(to) => container(button(quote).padding(0).style(theme::ghost).on_press(cm(Msg::Quoted(chat.into(), to.id.clone())))).id(id(&format!("quote-{}", m.id))),
+            None => quote,
+        });
     }
     for (i, part) in m.parts.iter().enumerate() {
         let pic = t.and_then(|t| t.pics.get(&(m.id.clone(), i)));
@@ -967,15 +1111,24 @@ fn blank() -> &'static Content {
 
 fn editor(content: &Content, c: String) -> Element<'_, Message> {
     let edit = c.clone();
+    field(Some(content), field_id(), tr("Nachricht"), p().text, move |a| cm(Msg::Edit(edit.clone(), a)), cm(Msg::Send(c)))
+}
+
+/// A field that grows with its lines, in `ink`; Enter does `send`.
+pub fn field<'a>(content: Option<&'a Content>, name: iced::widget::Id, hint: &'static str, ink: Color, edit: impl Fn(Action) -> Message + 'a, send: Message) -> Element<'a, Message> {
+    let content: &'a Content = match content {
+        Some(c) => c,
+        None => blank(),
+    };
     iced::widget::text_editor(content)
-        .id(field_id())
-        .placeholder(tr("Nachricht"))
-        .on_action(move |a| cm(Msg::Edit(edit.clone(), a)))
+        .id(name)
+        .placeholder(hint)
+        .on_action(edit)
         .key_binding(move |k| {
             use iced::keyboard::key::{Key, Named};
             // Enter sends, Shift+Enter starts a new line.
             if matches!(k.status, text_editor::Status::Focused { .. }) && matches!(k.key.as_ref(), Key::Named(Named::Enter)) {
-                return Some(if k.modifiers.shift() { Binding::Enter } else { Binding::Custom(cm(Msg::Send(c.clone()))) });
+                return Some(if k.modifiers.shift() { Binding::Enter } else { Binding::Custom(send.clone()) });
             }
             Binding::from_key_press(k)
         })
@@ -985,7 +1138,7 @@ fn editor(content: &Content, c: String) -> Element<'_, Message> {
         .min_height(20.0)
         .max_height(112.0)
         .height(Length::Shrink)
-        .style(|_, _| text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: look::muted(), value: p().text, selection: alpha(p().accent, 0.35) })
+        .style(move |_, _| text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: if ink == p().text { look::muted() } else { alpha(ink, 0.6) }, value: ink, selection: alpha(p().accent, 0.35) })
         .into()
 }
 
@@ -1082,6 +1235,10 @@ pub fn note_menu<'a>(app: &'a App, chat: &str, m: &str) -> Element<'a, Message> 
         return ui::compact(vec![container(small(tr("Nur noch zum Nachlesen."))).padding([4, 16]).into()]);
     }
     let mut items = Vec::new();
+    if open && !n.mine && !n.deleted {
+        items.push(container(sign_row(&c, n, p().text)).center_x(Length::Fill).padding([4, 8]).into());
+        items.push(ui::divider());
+    }
     if open {
         items.push(ui::item(Glyph::Undo, tr("Antworten"), None, cm(Msg::Reply(c.clone(), m.clone()))));
     }

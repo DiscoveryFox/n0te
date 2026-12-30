@@ -2,6 +2,7 @@
 //! conversations, never part of the notebook, so in no PDF and no export.
 
 use iced::widget::image::{self, Handle};
+use iced::widget::text_editor::{self, Content};
 use iced::widget::{Space, button, column, container, opaque, pin, row, text};
 use iced::{Alignment, Border, Color, ContentFit, Element, Length, Point, Rectangle, Shadow, Size, Task, Vector};
 use n0te_core::friends::{Message as Note, Part};
@@ -20,6 +21,12 @@ use crate::ui::{self, Glyph};
 pub enum Msg {
     /// Tapped: big with its buttons, or small again.
     Open(Option<String>),
+    /// The answers to a note; writing one.
+    Answers(String, Vec<Note>),
+    Edit(text_editor::Action),
+    Send(String, String),
+    Sent(String),
+    NotSent(String, String),
     Reply(String, String),
     Done(String, String),
     Remove(String, String),
@@ -31,7 +38,49 @@ fn nm(m: Msg) -> Message {
 
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
     match m {
-        Msg::Open(i) => app.friends.note_open = i,
+        Msg::Open(i) => {
+            if i.is_some() && i != app.friends.note_open {
+                app.friends.note_answers.clear();
+                app.friends.note_field = Content::new();
+            }
+            app.friends.note_open = i;
+            let chat = opened(app).map(|n| n.chat.clone());
+            return chat.map_or(Task::none(), |c| refresh(app, &c));
+        }
+        Msg::Answers(i, l) => {
+            if app.friends.note_open.as_ref() == Some(&i) {
+                app.friends.note_pics.extend(chat::ink_of(&l));
+                app.friends.note_answers = l;
+            }
+        }
+        Msg::Edit(a) => app.friends.note_field.perform(a),
+        Msg::Send(c, m) => {
+            let t = app.friends.note_field.text().trim().to_string();
+            if t.is_empty() {
+                return Task::none();
+            }
+            if app.sync.is_none() {
+                app.say(tr("n0te verbindet sich noch. Versuch es gleich noch einmal."));
+                return Task::none();
+            }
+            app.friends.note_field = Content::new();
+            return Task::perform(api::off(move || (api::send(&c, &[Part::Text { text: t.clone() }], &m), c, t)), |r| match r {
+                Some((Ok(_), c, _)) => nm(Msg::Sent(c)),
+                Some((Err(e), _, t)) => nm(Msg::NotSent(t, e)),
+                None => fm(F::Nothing),
+            });
+        }
+        Msg::Sent(c) => {
+            app.friends.notes_due = true;
+            let thread = if app.friends.threads.contains_key(&c) { super::load(app, &c) } else { Task::none() };
+            return Task::batch([refresh(app, &c), thread, super::reload(app)]);
+        }
+        Msg::NotSent(t, e) => {
+            if app.friends.note_field.text().trim().is_empty() {
+                app.friends.note_field = Content::with_text(&t);
+            }
+            app.say(e);
+        }
         Msg::Reply(c, m) => {
             app.friends.note_open = None;
             app.friends.beside = true;
@@ -52,6 +101,19 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+/// The note that is open.
+fn opened(app: &App) -> Option<&Note> {
+    let i = app.friends.note_open.as_ref()?;
+    app.friends.notes.values().flatten().find(|n| &n.id == i)
+}
+
+/// The answers to the opened note again, if it is of conversation `chat`.
+pub fn refresh(app: &App, chat: &str) -> Task<Message> {
+    let Some(n) = opened(app).filter(|n| n.chat == chat) else { return Task::none() };
+    let (c, m) = (n.chat.clone(), n.id.clone());
+    super::call(app, move || api::answers(&c, &m).map(|l| (m, l)), |(m, l)| F::Note(Msg::Answers(m, l)))
 }
 
 /// Off the page at once (the engine says so a moment later).
@@ -93,7 +155,12 @@ pub fn tick(app: &mut App) -> Task<Message> {
 
 /// How big a note is on the screen: small, or opened.
 const SMALL: Size = Size::new(188.0, 74.0);
-const BIG: Size = Size::new(270.0, 216.0);
+
+/// An opened note: higher with answers and signs, never more than the view.
+fn big(n: &Note, answers: usize, view: Size) -> Size {
+    let h = 258.0 + if answers > 0 { 26.0 + 44.0 * answers.min(3) as f32 } else { 0.0 } + if n.signs.is_empty() { 0.0 } else { 28.0 };
+    Size::new(300.0f32.min(view.width - 16.0), h.min(view.height - 16.0))
+}
 
 /// The notes in a pane, each with where it goes (in the pane).
 fn placed<'a>(app: &'a App, o: &'a Open) -> Vec<(&'a Note, Rectangle)> {
@@ -115,10 +182,11 @@ fn placed<'a>(app: &'a App, o: &'a Open) -> Vec<(&'a Note, Rectangle)> {
                     ((page.width() - 200.0).max(0.0), 24.0 + 90.0 * (loose - 1) as f32)
                 }
             };
-            let size = if app.friends.note_open.as_deref() == Some(n.id.as_str()) { BIG } else { SMALL };
+            let open = app.friends.note_open.as_deref() == Some(n.id.as_str());
+            let size = if open { big(n, app.friends.note_answers.len().max(n.answers as usize), c.viewport) } else { SMALL };
             let p = Point::new((page.x0 + x - c.x) * c.zoom, (page.y0 + y - c.y) * c.zoom);
             // An opened one stays inside the view.
-            let p = if size == BIG { Point::new(p.x.min(c.viewport.width - BIG.width - 8.0).max(8.0), p.y.min(c.viewport.height - BIG.height - 8.0).max(8.0)) } else { p };
+            let p = if open { Point::new(p.x.min(c.viewport.width - size.width - 8.0).max(8.0), p.y.min(c.viewport.height - size.height - 8.0).max(8.0)) } else { p };
             out.push((n, Rectangle::new(p, size)));
         }
     }
@@ -169,7 +237,11 @@ fn card<'a>(app: &'a App, n: &'a Note, r: Rectangle) -> Element<'a, Message> {
     let ask = super::text_of(&n.parts).trim_end().ends_with('?');
     let title = if n.mine { trf("Für {}", &[&app.friends.title(&n.chat)]) } else if ask { trf("{} fragt hier", &[&name]) } else { trf("Zettel von {}", &[&name]) };
     let head = row![face, container(text(title).size(look::sz(12.5)).font(theme::title_font()).color(NOTE_INK).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(7).align_y(Alignment::Center);
-    if r.width < BIG.width {
+    if app.friends.note_open.as_deref() != Some(n.id.as_str()) {
+        let head = match n.answers {
+            0 => head,
+            k => head.push(container(row![ui::glyph(Glyph::Undo, NOTE_INK, 11.0), text(k.to_string()).size(look::sz(11.5)).font(theme::title_font()).color(NOTE_INK)].spacing(3).align_y(Alignment::Center)).padding([1, 6]).style(|_| container::Style { background: Some(alpha(NOTE_INK, 0.12).into()), border: Border { radius: 9.0.into(), ..Default::default() }, ..Default::default() }).id(id(&format!("answers-{}", n.id)))),
+        };
         let b = button(column![head, container(says(app, n, 2, 34.0)).height(Length::Fill).clip(true)].spacing(4)).padding([7, 9]).width(Length::Fill).height(Length::Fill).on_press(nm(Msg::Open(Some(n.id.clone())))).style(|_, _| button::Style { text_color: NOTE_INK, ..Default::default() });
         return container(b).width(r.width).height(r.height).style(paper).id(id(&format!("note-{}", n.id))).into();
     }
@@ -180,13 +252,34 @@ fn card<'a>(app: &'a App, n: &'a Note, r: Rectangle) -> Element<'a, Message> {
     let (c, m) = (n.chat.clone(), n.id.clone());
     let end = if n.mine { act(Glyph::Trash, tr("Entfernen"), Msg::Remove(c.clone(), m.clone())) } else { act(Glyph::Check, tr("Erledigt"), Msg::Done(c.clone(), m.clone())) };
     let close = button(ui::glyph(Glyph::Close, NOTE_INK, 14.0)).padding(5).on_press(nm(Msg::Open(None))).style(theme::ghost);
-    let body = iced::widget::scrollable(container(says(app, n, 200, 96.0)).width(Length::Fill)).height(Length::Fill);
-    let col = column![
+    let mut said = column![says(app, n, 200, 96.0)].spacing(7).width(Length::Fill);
+    let l = &app.friends.note_answers;
+    if !l.is_empty() {
+        let head = if l.len() == 1 { tr("1 Antwort").to_string() } else { trf("{} Antworten", &[&l.len()]) };
+        said = said.push(text(head).size(look::sz(11.5)).font(theme::title_font()).color(alpha(NOTE_INK, 0.65)));
+        for a in l {
+            let who = if a.mine { tr("Du") } else { a.name.as_str() };
+            let what: Element<'a, Message> = if chat::asks(&app.friends, a) { text(trf("{} möchte dir etwas schicken", &[&a.name])).size(look::sz(13.5)).font(rows::body_font()).color(NOTE_INK).into() } else if super::text_of(&a.parts).is_empty() && !matches!(a.parts.as_slice(), [Part::Ink { .. }]) { text(a.line(crate::settings_map::en())).size(look::sz(13.5)).font(rows::body_font()).color(NOTE_INK).into() } else { says(app, a, 200, 60.0) };
+            said = said.push(container(column![text(format!("{who} · {}", look::when(a.at, super::now_ms()))).size(look::sz(11.0)).font(theme::title_font()).color(alpha(NOTE_INK, 0.65)), what].spacing(1)).padding([5, 9]).width(Length::Fill).style(|_| container::Style { background: Some(alpha(NOTE_INK, 0.07).into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }));
+        }
+    }
+    let body = iced::widget::scrollable(said).height(Length::Fill).style(theme::scroll_dark);
+    let can = !app.friends.note_field.text().trim().is_empty();
+    let send = button(container(ui::glyph(Glyph::Send, alpha(NOTE_INK, if can { 1.0 } else { 0.4 }), 17.0)).center(32)).padding(0).on_press_maybe(can.then(|| nm(Msg::Send(c.clone(), m.clone())))).style(theme::ghost);
+    let field = chat::field(Some(&app.friends.note_field), id("note-field"), tr("Antwort"), NOTE_INK, |a| nm(Msg::Edit(a)), nm(Msg::Send(c.clone(), m.clone())));
+    let field = container(row![container(field).width(Length::Fill), container(send).id(id("note-send"))].align_y(Alignment::Center)).padding([0, 5]).style(|_| container::Style { background: Some(alpha(NOTE_INK, 0.07).into()), border: Border { color: alpha(NOTE_INK, 0.2), width: 1.0, radius: 12.0.into() }, ..Default::default() });
+    let mut col = column![
         row![head.width(Length::Fill), close].align_y(Alignment::Center),
         text(format!("{} · {}", if place.is_empty() { String::new() } else { trf("Klebt auf {}", &[&place]) }, look::when(n.at, super::now_ms()))).size(look::sz(11.5)).font(rows::body_font()).color(alpha(NOTE_INK, 0.65)),
         body,
-        row![act(Glyph::Undo, tr("Antworten"), Msg::Reply(c, m)), Space::new().width(Length::Fill), end].spacing(6)
     ]
     .spacing(7);
-    container(col).padding(11).width(r.width).height(r.height).style(paper).into()
+    if let Some(s) = chat::signs(&c, n, NOTE_INK) {
+        col = col.push(s);
+    }
+    if !n.mine {
+        col = col.push(chat::sign_row(&c, n, NOTE_INK));
+    }
+    col = col.push(field).push(row![act(Glyph::People, tr("Im Gespräch"), Msg::Reply(c, m)), Space::new().width(Length::Fill), end].spacing(6));
+    container(col).id(id("note-card")).padding(11).width(r.width).height(r.height).style(paper).into()
 }

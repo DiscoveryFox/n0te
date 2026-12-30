@@ -5379,6 +5379,8 @@ impl App {
                 .height(Length::Fill)
                 .into()
         };
+        // A friend's message that just came: over the outline too, where the window is narrow.
+        let message = crate::friends::quick::layer(self, o, crate::editor::chips_bottom(self, o) + 38.0);
         match &o.text_page {
             // A text page on its own: the outline beside it (it would cover the text).
             Some(t) if !t.docked => {
@@ -5392,6 +5394,7 @@ impl App {
                 if sidebar {
                     layers.push(outline(o));
                 }
+                layers.push(message);
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
                 row![canvas, container(Space::new()).width(1).height(Length::Fill).style(theme::hairline), container(self.text_page_view(t, o)).width(Length::Fixed(460.0))].height(Length::Fill).into()
             }
@@ -5400,6 +5403,7 @@ impl App {
                 if sidebar {
                     layers.push(outline(o));
                 }
+                layers.push(message);
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
                 row![canvas].height(Length::Fill).into()
             }

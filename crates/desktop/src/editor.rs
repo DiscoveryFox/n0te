@@ -223,15 +223,21 @@ enum Chip {
     Page(String),
     /// A timer running with no timer button in the bar.
     Timer(String),
+    /// The last conversation with friends (friends/quick.rs), this wide.
+    Friends(f32),
 }
 
 impl Chip {
     fn label(&self) -> &str {
         match self {
             Chip::Guests { label, .. } | Chip::Live { label, .. } | Chip::Following { label, .. } | Chip::Zoom(label) | Chip::Page(label) | Chip::Timer(label) => label,
+            Chip::Friends(_) => "",
         }
     }
     fn width(&self) -> f32 {
+        if let Chip::Friends(w) = self {
+            return *w;
+        }
         ui::chip_w(self.label()) + if matches!(self, Chip::Zoom(_)) { 18.0 } else { 0.0 }
     }
 }
@@ -279,6 +285,9 @@ fn chip_list(app: &App, s: &Split, o: &Open) -> Vec<Chip> {
     if let Some(t) = app.bar.timer.filter(|_| !crate::bar::shows_timer(app)) {
         out.push(Chip::Timer(n0te_core::bars::timer_text(t.left())));
     }
+    if crate::friends::quick::chip_shows(app) {
+        out.push(Chip::Friends(crate::friends::quick::chip_w(app)));
+    }
     out.push(Chip::Zoom(format!("{:.0} %", o.camera.zoom * 100.0)));
     if o.pages.total_pages > 0 {
         out.push(Chip::Page(format!("{} / {}", o.pages.current_number(&o.camera), o.pages.total_pages)));
@@ -324,6 +333,7 @@ pub fn chip_row<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> iced::widget::Ro
             Chip::Following { label, stop: Some(stop) } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true).on_press(stop), tr("Nicht mehr folgen")),
             Chip::Following { label, stop: None } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true), tr("Deine Ansicht geht mit, bis der Besitzer es beendet")),
             Chip::Timer(label) => container(anchored(ui::chip(ui::chip_text(&label, p().text), menu == Some(Menu::Timer), false).on_press(hover()), |b| open(Menu::Timer, b))).id(id("chip-timer")).into(),
+            Chip::Friends(_) => crate::friends::quick::chip(app),
             Chip::Zoom(label) => {
                 let locked = o.zoom_lock;
                 let open_now = menu == Some(Menu::Zoom);
@@ -346,7 +356,7 @@ pub fn chip_row<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> iced::widget::Ro
 
 /// The room under the chips (px): 18, or above the magnifier's strip and its buttons while it
 /// lies at the bottom of the pane (as on the tablet).
-fn chips_bottom(app: &App, o: &Open) -> f32 {
+pub(crate) fn chips_bottom(app: &App, o: &Open) -> f32 {
     let bottom = o.camera.origin.y + o.camera.viewport.height;
     match app.loupe_view() {
         Some((key, strip, _)) if key == o.key && strip.y + strip.height > bottom - 90.0 => (bottom - strip.y + 44.0 + 8.0).max(18.0),

@@ -2598,6 +2598,14 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Du und {} seht jetzt dieselben vier Wörter.", "You and {} now see the same four words."),
     ("{} ist jetzt dein Freund", "{} is now your friend"),
     ("{} stupst dich an", "{} nudges you"),
+    ("Freunde im Notizbuch zeigen", "Show friends in the notebook"),
+    ("Zum Ende", "To the end"),
+    ("Im Gespräch", "In the chat"),
+    ("Antwort", "Answer"),
+    ("1 Antwort", "1 answer"),
+    ("{} Antworten", "{} answers"),
+    ("Gleich", "In a moment"),
+    ("Danke", "Thanks"),
     ("{} lädt dich in „{}“ ein", "{} invites you to “{}”"),
     ("Freunde: etwas war beschädigt", "Friends: something was damaged"),
     ("n0te hat es beiseite gelegt, der Rest geht weiter.", "n0te put it aside, the rest goes on."),
@@ -2799,6 +2807,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
 /// German texts that need other English words in some places: (context, German, English),
 /// used by `trc` / `trcf` (elsewhere the plain entry of [`EN_TABLE`] applies).
 pub static EN_CONTEXT: &[(&str, &str, &str)] = &[
+    // A conversation: from here on it was unread.
+    ("unread", "Neu", "New"),
     // A .n0te bundle from the tablet is taken over (merged), not "applied".
     ("bundle", "Übernehmen", "Import"),
     // Paper and covers: dots, not the points of a graph.

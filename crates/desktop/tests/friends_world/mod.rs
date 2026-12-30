@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use iced::Size;
-use n0te_core::friends::{Code, Friend, Group, Member, Me, Message as Note, MyDevice, News, Overview, Part, Request, Rules, Sent, Stage, ChatRow};
+use n0te_core::friends::{Code, Friend, Group, Member, Me, Message as Note, MyDevice, News, Overview, Part, Request, Rules, Sent, Signed, Stage, ChatRow};
 use n0te_core::store::Library;
 use n0te_desktop::App;
 use n0te_desktop::app::Message;
@@ -200,7 +200,24 @@ impl World {
                 self.note(c, i).done = *on == "on";
                 j!(serde_json::json!({}))
             }
-            ["notes", nb, sheet] => j!(self.threads.values().flatten().filter(|m| m.note && !m.deleted && m.parts.iter().any(|p| matches!(p, Part::Place { notebook, sheet: s, .. } if notebook == nb && s == sheet))).cloned().collect::<Vec<_>>()),
+            ["react", c, i, sign] => {
+                let me = "Du".to_string();
+                let n = self.note(c, i);
+                for s in &mut n.signs {
+                    s.mine = false;
+                    s.names.retain(|x| *x != me);
+                }
+                if *sign != "-" {
+                    match n.signs.iter_mut().find(|s| s.sign == *sign) {
+                        Some(s) => (s.mine, _) = (true, s.names.push(me)),
+                        None => n.signs.push(Signed { sign: sign.to_string(), names: vec![me], mine: true }),
+                    }
+                }
+                n.signs.retain(|s| !s.names.is_empty());
+                j!(serde_json::json!({}))
+            }
+            ["answers", c, i] => j!(self.threads.get(*c).into_iter().flatten().filter(|m| m.reply == *i && !m.deleted).cloned().collect::<Vec<_>>()),
+            ["notes", nb, sheet] => j!(self.threads.values().flatten().filter(|m| m.note && !m.deleted && m.parts.iter().any(|p| matches!(p, Part::Place { notebook, sheet: s, .. } if notebook == nb && s == sheet))).cloned().map(|mut m| { m.answers = self.threads[&m.chat].iter().filter(|a| a.reply == m.id && !a.deleted).count() as u32; m }).collect::<Vec<_>>()),
             ["read", c] => {
                 for r in self.o.chats.iter_mut().filter(|r| r.chat == *c) {
                     r.unread = 0;

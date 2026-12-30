@@ -74,6 +74,8 @@ pub struct Settings {
     pub slides_fit: String,
     /// Presenting: the controls fade after a few seconds ("Knöpfe ausblenden").
     pub slides_hide: bool,
+    /// The round button of friends beside a notebook's chips.
+    pub friends_chip: bool,
     /// Formulas set by the installed TeX instead of the built-in engine (latex.rs).
     pub formula_tex: bool,
     /// The person's name for guests, owners and invite links (me.rs); "" until given.
@@ -271,6 +273,7 @@ impl Default for Settings {
             slides_sides: false,
             slides_fit: "fit".into(),
             slides_hide: false,
+            friends_chip: true,
             formula_tex: false,
             person_name: String::new(),
             name_asked: false,
@@ -390,6 +393,7 @@ impl Settings {
                 "slides_sides" => s.slides_sides = v == "1",
                 "slides_fit" => s.slides_fit = n0te_core::present::Fit::from_key(v).key().into(),
                 "slides_hide" => s.slides_hide = v == "1",
+                "friends_chip" => s.friends_chip = v != "0",
                 "guest_frames" => s.guest_frames = v != "0",
                 "share_view" => s.share_view = v != "0",
                 "momentum" => s.momentum = v != "0",
@@ -560,6 +564,7 @@ impl Settings {
         ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
             + &format!("web_share_ok={}\n", u8::from(self.web_share_ok))
             + &format!("slides_fit={}\nslides_hide={}\n", self.slides_fit, u8::from(self.slides_hide))
+            + &format!("friends_chip={}\n", u8::from(self.friends_chip))
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })

@@ -1003,7 +1003,7 @@ impl App {
         // pkg2 V: the video player, its panel, chips and the videos' buttons.
         let shown = shown.chain(crate::video::holes(self));
         // pkg F2: friends' notes on the pages: a tap opens them.
-        let shown = shown.chain(crate::friends::notes::holes(self));
+        let shown = shown.chain(crate::friends::notes::holes(self)).chain(crate::friends::quick::hole(self));
         // The text box being typed into, with its grips to move it and to set its width: the pen
         // taps and drags there like a finger instead of writing over it (pkg S, item 26).
         let typing = self.editing.as_ref().and_then(|e| {
