@@ -72,6 +72,9 @@ import uniffi.n0te_ffi.FfiSheetSpec
 /** How tall a folder tile and "Neuer Ordner" are (dp; the same: one clean row of them). */
 private const val FOLDER_TILE_H = 74
 
+/** Below this width (dp) the page's margins are a phone's. */
+private const val SLIM_DP = 480
+
 /** How wide the sidebar is (dp). */
 private const val SIDE_W = 240
 
@@ -606,9 +609,13 @@ class LibraryActivity : ComponentActivity() {
             // The settings keep their corner. The buttons stand beside the mark when all of them fit, else in a line of their own.
             val laptop = SyncHub.laptop != null
             val oneLine = LibraryOrg.oneLine(room, laptop, Updater.state.let { it is Updater.State.Ready || it is Updater.State.Downloading || it is Updater.State.Installing })
-            Column(Modifier.fillMaxWidth().padding(start = if (narrow) 16.dp else 28.dp, end = if (phone) 16.dp else 20.dp, top = if (phone) 12.dp else 16.dp, bottom = if (phone) 12.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = if (!narrow) 28.dp else if (room < SLIM_DP) 16.dp else 32.dp, end = if (!narrow) 20.dp else if (room < SLIM_DP) 16.dp else 32.dp, top = if (phone) 12.dp else 16.dp, bottom = if (phone) 12.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (phone) 8.dp else 10.dp)) {
-                    if (narrow && (list == null || list.isNotEmpty())) Box(Modifier.onGloballyPositioned { sideButton = it.boundsInRoot() }) { IconBtn(Glyph.MENU, "Ordner und Tags") { sideOpen = !sideOpen } }
+                    if (narrow && (list == null || list.isNotEmpty())) Box(Modifier.onGloballyPositioned { sideButton = it.boundsInRoot() }) {
+                        IconBtn(Glyph.MENU, "Ordner und Tags") { sideOpen = !sideOpen }
+                        // (The friends are in there: what is unread shows on it.)
+                        if (Friends.shipped) Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-5).dp)) { UnreadCount(Friends.unread) }
+                    }
                     Wordmark(cell = if (phone) 3.dp else 4.dp)
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { if (laptop) SyncChip() else if (!oneLine) Btn("Einladung") { joining = clipboardInvite() } }
                     if (oneLine) {
@@ -848,7 +855,7 @@ class LibraryActivity : ComponentActivity() {
         // Room for the title beside the search and the order? Else they take lines of their own.
         val letters = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
         val wide = maxWidth / letters >= 820.dp
-        val slim = maxWidth / letters < 480.dp
+        val slim = maxWidth / letters < SLIM_DP.dp
         // The order beside the search only while the search stays a field one can read in.
         val beside = maxWidth / letters >= 660.dp
         val tiny = maxWidth / letters < 340.dp
@@ -898,9 +905,9 @@ class LibraryActivity : ComponentActivity() {
                     SelectButton()
                 }
             }
-            if (!all.isNullOrEmpty() && !wide) Column(Modifier.fillMaxWidth().padding(start = pad, end = if (slim) 4.dp else pad, top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!all.isNullOrEmpty() && !wide) Column(Modifier.fillMaxWidth().padding(start = pad, end = if (slim) 4.dp else if (beside) pad else 20.dp, top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SearchBox(Modifier.weight(1f).padding(end = if (slim && !tiny) 12.dp else 0.dp))
+                    SearchBox(Modifier.weight(1f).padding(end = if (!beside && !tiny) 12.dp else 0.dp))
                     if (beside) { Spacer(Modifier.width(10.dp)); OrderAndView() }
                     if (beside || tiny) { Spacer(Modifier.width(6.dp)); SelectButton() }
                 }
