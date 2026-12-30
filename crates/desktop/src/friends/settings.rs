@@ -24,6 +24,8 @@ pub enum Msg {
     Open(Option<Sub>),
     Relays(Option<String>),
     RelaysSave,
+    /// The round button in the notebook (this device's own setting).
+    Chip(bool),
 }
 
 /// (The settings' own lettering, which a design may set in another face.)
@@ -59,6 +61,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.friends.why = None;
             app.friends.relays_text = None;
             (app.friends.name, app.friends.colour) = (None, None);
+        }
+        Msg::Chip(on) => {
+            app.settings.friends_chip = on;
+            if app.persist_settings {
+                app.settings.save();
+            }
         }
         Msg::Relays(t) => app.friends.relays_text = t,
         Msg::RelaysSave => {
@@ -166,6 +174,8 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
             l.push(container(small(w.text).size(13.5)).padding([4, 18]).into());
         }
     }
+    let chip = app.settings.friends_chip;
+    l.push(container(rows::item(None, tr("Freunde im Notizbuch zeigen"), None, None, rows::switch(chip, Some(sm(Msg::Chip(!chip)))), false, Some(sm(Msg::Chip(!chip))))).id(id("switch-chip")).into());
     v.push(rows::card(tr("Einstellungen für Freunde"), l));
     v.push(rows::card(tr("Wege"), ways(o)));
     v.push(rows::card("", vec![go(tr("Wie sicher ist das?"), None, "", sm(Msg::Open(Some(Sub::Safe))))]));

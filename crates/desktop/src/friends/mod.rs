@@ -8,6 +8,7 @@
 //!   beside the notebook;
 //! - [`give`]: sharing a notebook by ticking friends, sending a page or a cutting;
 //! - [`study`]: a group learning together (timer, tasks, who is where);
+//! - [`quick`]: in a notebook without the panel: the round button, a message that just came;
 //! - [`notes`]: notes stuck on pages, a layer of their own (never in the notebook or a PDF);
 //! - [`settings`]: the card in Einstellungen › Geräte & Freunde.
 //!
@@ -19,6 +20,7 @@ pub mod give;
 pub mod look;
 pub mod notes;
 pub mod page;
+pub mod quick;
 pub mod settings;
 pub mod study;
 
@@ -83,6 +85,13 @@ pub struct Thread {
     again: bool,
     /// Pictures and handwriting, drawn once: by message and part.
     pub pics: HashMap<(String, usize), Handle>,
+    /// It was just opened with that many unread: where "Neu" goes is settled as it is loaded.
+    unread: Option<u32>,
+    /// The first message that was unread as it was opened.
+    pub new_from: Option<String>,
+    /// How far up one is reading (px from the end), and the last message seen at the end.
+    pub up: f32,
+    seen: Option<String>,
 }
 
 /// What a small menu is about.
@@ -183,6 +192,13 @@ pub struct Friends {
     notes_loading: bool,
     pub note_pics: HashMap<(String, usize), Handle>,
     pub note_open: Option<String>,
+    /// The answers to the opened note, and the one being written to it.
+    pub note_answers: Vec<Note>,
+    pub note_field: iced::widget::text_editor::Content,
+    /// The message that just came, over the notebook.
+    pub quick: Option<quick::Quick>,
+    /// A message jumped to: it stands out for a moment.
+    pub flash: Option<(String, Instant)>,
     /// A place to jump to once its notebook is laid out.
     jump: Option<(String, String, Vec<f32>, Instant)>,
 
@@ -360,6 +376,9 @@ pub enum Msg {
     Chat(chat::Msg),
     Give(give::Msg),
     Note(notes::Msg),
+    Quick(quick::Msg),
+    /// The round button beside the chips: to this conversation.
+    ChipOpen(String),
     Settings(settings::Msg),
     Study(study::Msg),
     /// The own devices disagree: the question, a tick in it, its answer.
@@ -441,10 +460,14 @@ pub fn open_chat(app: &App) -> Option<&str> {
     ((page || beside_shows(app)) && !app.show_settings).then_some(c.as_str())
 }
 
+/// Whether slides are on the screen: nothing of friends shows then.
+pub fn presenting(app: &App) -> bool {
+    matches!(&app.screen, Screen::Notebook(s) if s.panes.iter().any(crate::slides::presents))
+}
+
 /// Whether the pane beside the notebook is there.
 pub fn beside_shows(app: &App) -> bool {
-    let presenting = matches!(&app.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.slides.as_ref().is_some_and(|sl| sl.present)));
-    matches!(app.screen, Screen::Notebook(_)) && app.friends.beside && app.friends.ready() && !presenting
+    matches!(app.screen, Screen::Notebook(_)) && app.friends.beside && app.friends.ready() && !presenting(app)
 }
 
 /// The pane's width (px).
@@ -480,6 +503,12 @@ fn arrive(app: &mut App, v: &View) -> Task<Message> {
     match v {
         View::Chat(c) => {
             let c = c.clone();
+            let unread = app.friends.o.as_ref().and_then(|o| o.chats.iter().find(|r| r.chat == c)).map_or(0, |r| r.unread);
+            let t = app.friends.threads.entry(c.clone()).or_default();
+            (t.unread, t.up) = (Some(unread), 0.0);
+            if open_chat(app) == Some(c.as_str()) && app.friends.quick.as_ref().is_some_and(|q| q.chat == c) {
+                app.friends.quick = None;
+            }
             Task::batch([load(app, &c), mark_read(app, &c)])
         }
         View::Add | View::Again(_) => {
@@ -576,6 +605,10 @@ pub fn front(app: &mut App) -> Task<Message> {
 
 /// Every second.
 pub fn tick(app: &mut App) -> Task<Message> {
+    quick::tick(app);
+    if app.friends.flash.as_ref().is_some_and(|f| f.1.elapsed().as_millis() > 1500) {
+        app.friends.flash = None;
+    }
     if app.sync.is_none() {
         // (Another service may come: what is known stays on screen meanwhile.)
         app.friends.loading = false;
@@ -662,6 +695,14 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             t.list.truncate(older);
             t.list.extend(list);
             chat::draw_pictures(t);
+            let theirs = |m: &&Note| !m.mine && !m.deleted;
+            if let Some(n) = t.unread.take() {
+                let first = n.checked_sub(1).and_then(|k| t.list.iter().rev().filter(theirs).nth(k as usize).or_else(|| t.list.iter().find(theirs)));
+                t.new_from = first.map(|m| m.id.clone());
+            }
+            if t.up < chat::NEAR || t.seen.is_none() {
+                t.seen = t.list.last().map(|m| m.id.clone());
+            }
             let again = std::mem::take(&mut t.again);
             return if again { load(app, &c) } else { Task::none() };
         }
@@ -872,6 +913,8 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Chat(m) => return chat::update(app, m),
         Msg::Give(m) => return give::update(app, m),
         Msg::Note(m) => return notes::update(app, m),
+        Msg::Quick(m) => return quick::update(app, m),
+        Msg::ChipOpen(c) => return quick::panel(app, &c),
         Msg::Settings(m) => return settings::update(app, m),
         Msg::Study(m) => return study::update(app, m),
         Msg::OwnLater => app.friends.own_doubt = None,
@@ -968,6 +1011,9 @@ pub(crate) fn escape(app: &mut App) -> bool {
     if f.menu.take().is_some() || f.sure.take().is_some() || f.give.take().is_some() || f.share.take().is_some() || f.note_open.take().is_some() {
         return true;
     }
+    if f.quick.take_if(|q| q.open).is_some() {
+        return true;
+    }
     if let Some(d) = chat.and_then(|c| f.drafts.get_mut(&c)) {
         if d.ink.take().is_some() {
             return true;
@@ -1018,6 +1064,10 @@ fn key(what: &str) -> u64 {
 
 /// Tells about it: a notification of the system, or, while n0te is in front, a line in it.
 fn tell(app: &mut App, about: &str, title: String, body: String) {
+    // (On the slides, or over them, it would be everybody's. It waits on the friends' page.)
+    if presenting(app) {
+        return;
+    }
     if app.friends.away {
         crate::notify::show(crate::notify::Note { key: key(about), summary: title, body, progress: None, last: true });
     } else {
@@ -1034,22 +1084,27 @@ pub fn on_live(app: &mut App, n: News) -> Task<Message> {
         News::Chat { chat } => {
             app.friends.notes_due = true;
             let shown = app.friends.threads.contains_key(&chat);
-            return Task::batch([reload(app), if shown { load(app, &chat) } else { Task::none() }]);
+            return Task::batch([reload(app), notes::refresh(app, &chat), if shown { load(app, &chat) } else { Task::none() }]);
         }
         News::Message { chat, person, name, title, text, quiet, ask, notebook, .. } => {
             app.friends.typing.remove(&chat);
             let open = open_chat(app) == Some(chat.as_str()) && !app.friends.away;
             let group = app.friends.group(&chat).is_some();
+            let mut then = Task::none();
             if !open && !quiet && !app.friends.friend(&person).is_some_and(|f| f.blocked) {
                 let head = if group { trf("{} in {}", &[&name, &title]) } else { name.clone() };
                 let body = if ask { trf("{} möchte dir etwas schicken", &[&name]) } else { text };
-                tell(app, &chat, head, body);
+                let card = if app.friends.away { None } else { quick::arrived(app, &chat, &head, &body) };
+                match card {
+                    Some(t) => then = t,
+                    None => tell(app, &chat, head, body),
+                }
             }
             if !notebook.is_empty() {
                 app.friends.notes_due = true;
             }
             let shown = app.friends.threads.contains_key(&chat);
-            return Task::batch([reload(app), if shown { load(app, &chat) } else { Task::none() }]);
+            return Task::batch([then, reload(app), notes::refresh(app, &chat), if shown { load(app, &chat) } else { Task::none() }]);
         }
         News::Request { person, name, again, .. } => {
             let line = if again { trf("{} möchte die vier Wörter noch einmal vergleichen.", &[&name]) } else { trf("{} möchte dich hinzufügen", &[&name]) };

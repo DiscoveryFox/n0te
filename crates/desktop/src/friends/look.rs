@@ -122,6 +122,12 @@ pub fn strong<'a>(t: impl Into<String>, size: f32) -> text::Text<'a> {
     text(t.into()).size(sz(size)).font(theme::title_font()).color(p().text)
 }
 
+/// Words to a control, as `widgets::tip` shows them (for words made here).
+pub fn tip<'a>(content: impl Into<Element<'a, Message>>, words: String) -> Element<'a, Message> {
+    use iced::widget::tooltip;
+    tooltip(content, container(text(words).size(12)).padding([3, 8]).max_width(260).style(theme::chip), tooltip::Position::Top).gap(4).into()
+}
+
 // --- times -----------------------------------------------------------------------------------
 
 /// (day number, "HH:MM", "24.12.") of a time in unix ms, here.

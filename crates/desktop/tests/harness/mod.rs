@@ -198,6 +198,20 @@ impl Harness {
         }
     }
 
+    /// What can be seen of the widget with `id`, where it is on the screen (scrolled as it is).
+    pub fn visible_of(&mut self, id: iced::widget::Id) -> Option<core::Rectangle> {
+        use core::widget::Operation;
+        use iced_test::selector::Selector;
+        let mut op = id.find();
+        let mut ui = UserInterface::build(self.app.view(), self.size, self.cache.take().unwrap_or_default(), &mut self.renderer);
+        ui.operate(&self.renderer, &mut core::widget::operation::black_box(&mut op));
+        self.cache = Some(ui.into_cache());
+        match op.finish() {
+            core::widget::operation::Outcome::Some(Some(t)) => t.visible_bounds(),
+            _ => None,
+        }
+    }
+
     /// Bounds of the first widget `selector` picks in the current UI (a text, an id, the
     /// focused field: see `iced_test::selector`).
     pub fn find<S>(&mut self, selector: S) -> Option<core::Rectangle>

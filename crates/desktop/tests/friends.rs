@@ -232,7 +232,7 @@ fn a_note_sticks_on_the_page_and_never_goes_out_with_the_notebook() {
     assert_shows(&mut h, &["Lea fragt hier", "Warum minus?", "Für Lea"]);
     shot(&mut h, "note");
     tap(&mut h, &format!("note-{m}"));
-    assert_shows(&mut h, &["Erledigt", "Antworten"]);
+    assert_shows(&mut h, &["Erledigt", "Im Gespräch"]);
     shot(&mut h, "note-open");
     click(&mut h, "Erledigt");
     assert_eq!(heard("done")[2..], [m, "on".to_string()]);
@@ -1190,4 +1190,347 @@ fn the_outline_makes_room_for_the_conversation_and_comes_back() {
     assert!(!outline_shows(&h));
     chat_beside(&mut h, false);
     assert!(!outline_shows(&h) && !h.app.sidebar);
+}
+
+// --- friends inside the notebook -----------------------------------------------------------------
+
+fn message(chat: &str, person: &str, name: &str, title: &str, text: &str) -> News {
+    News::Message { chat: chat.into(), id: "z".into(), person: person.into(), name: name.into(), title: title.into(), text: text.into(), quiet: false, ask: false, notebook: String::new(), sheet: String::new() }
+}
+
+/// Something arrives for real: in the conversation, unread, and told.
+fn arrives(h: &mut Harness, chat: &str, person: &str, name: &str, title: &str, text: &str) -> String {
+    let id = with(|w| {
+        let i = w.say(chat, person, now(), say(text));
+        match w.o.chats.iter_mut().find(|r| r.chat == chat) {
+            Some(r) => r.unread += 1,
+            None => w.o.chats.push(n0te_core::friends::ChatRow { chat: chat.into(), unread: 1, ..Default::default() }),
+        }
+        i
+    });
+    news(h, message(chat, person, name, title, text));
+    id
+}
+
+fn there(h: &mut Harness, name: &str) -> bool {
+    h.bounds_of(n0te_desktop::friends::id(name)).is_some()
+}
+
+fn second(h: &mut Harness) {
+    let t = n0te_desktop::friends::tick(&mut h.app);
+    h.task(t);
+    settle(h);
+}
+
+/// Presents the active notebook, or stops.
+fn present(h: &mut Harness, on: bool) {
+    h.message(Message::Slides(if on { n0te_desktop::slides::Msg::Start(true) } else { n0te_desktop::slides::Msg::Stop(false) }));
+    settle(h);
+}
+
+#[test]
+fn a_round_button_in_the_notebook_leads_to_the_last_conversation() {
+    let _t = turn();
+    let (mut h, id) = start("chip", WIDE);
+    open_nb(&mut h, &id);
+    assert!(!there(&mut h, "chip"), "nobody there yet");
+    people(&id);
+    reload(&mut h);
+    assert!(there(&mut h, "chip"));
+    arrives(&mut h, "g-ana", "lea", "Lea", "Analysis II", "Um drei?");
+    let b = h.bounds_of(n0te_desktop::friends::id("chip")).unwrap();
+    assert!(b.x > 900.0 && b.y > 780.0, "beside the chips: {b:?}");
+    assert!((b.width - n0te_desktop::friends::quick::chip_w(&h.app)).abs() < 3.0, "as wide as the pen's gap: {b:?}");
+    tap(&mut h, "chip");
+    assert_eq!(h.app.friends.view, View::Chat("g-ana".into()));
+    assert!(h.app.friends.beside && !there(&mut h, "chip"), "the panel is there instead");
+    assert_eq!(heard("read")[1], "g-ana");
+    h.message(fm(F::Beside(false)));
+    settle(&mut h);
+    assert!(there(&mut h, "chip"));
+    present(&mut h, true);
+    assert!(n0te_desktop::friends::presenting(&h.app) && !there(&mut h, "chip"));
+    present(&mut h, false);
+    h.message(fm(F::Settings(n0te_desktop::friends::settings::Msg::Chip(false))));
+    settle(&mut h);
+    assert!(!there(&mut h, "chip"), "switched off");
+    let kept = n0te_desktop::settings::Settings::parse(&h.app.settings.text());
+    assert!(!kept.friends_chip && n0te_desktop::settings::Settings::parse("").friends_chip);
+}
+
+#[test]
+fn a_message_shows_over_the_page_and_is_answered_there() {
+    let _t = turn();
+    let (mut h, id) = start("quick", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    h.app.status = None;
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Kommst du mit in die Mensa?");
+    assert_eq!(h.app.status, None, "in place of the line at the bottom");
+    assert_shows(&mut h, &["Kommst du mit in die Mensa?", "Antworten"]);
+    shot(&mut h, "quick");
+    // Put away: not read. The next one is there again, another conversation takes its place.
+    tap(&mut h, "quick-close");
+    assert!(!there(&mut h, "quick"));
+    assert_eq!((times("read"), h.app.friends.unread()), (0, 1));
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Oder später?");
+    arrives(&mut h, "g-ana", "lea", "Lea", "Analysis II", "Um drei?");
+    assert_shows(&mut h, &["Lea in Analysis II", "Um drei?"]);
+    assert_not(&mut h, &["Oder später?"]);
+    // Unfolded: read, the last messages, and it keeps what is written there.
+    tap(&mut h, "quick-close");
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Halb eins?");
+    tap(&mut h, "quick-answer");
+    assert_eq!(heard("read")[1], "c-lea");
+    assert_shows(&mut h, &["Halb eins?", "Oder später?", "Ja", "Nein", "Gleich", "Danke"]);
+    write(&mut h, "quick-field", "Ich komme");
+    assert_eq!(h.app.friends.drafts["c-lea"].text.text().trim_end(), "Ich komme", "the conversation's own draft");
+    arrives(&mut h, "c-jonas", "jonas", "Jonas", "", "Hast du kurz Zeit?");
+    assert_eq!(h.app.friends.quick.as_ref().unwrap().chat, "c-lea");
+    assert_eq!(h.app.status.as_deref(), Some("Jonas: Hast du kurz Zeit?"));
+    shot(&mut h, "quick-open");
+    h.press(iced::keyboard::key::Named::Enter);
+    settle(&mut h);
+    assert!(heard("send")[2].contains("Ich komme"));
+    tap(&mut h, "quick-Danke");
+    assert!(heard("send")[2].contains("Danke"));
+    assert_shows(&mut h, &["Ich komme", "Danke"]);
+    // A tap on it: the panel.
+    tap(&mut h, "quick-open");
+    assert!(!there(&mut h, "quick") && h.app.friends.beside);
+    assert_eq!(h.app.friends.view, View::Chat("c-lea".into()));
+    h.app.status = None;
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Bis gleich");
+    assert!(!there(&mut h, "quick") && h.app.status.is_none(), "it is on the screen");
+}
+
+#[test]
+fn a_message_goes_by_itself_and_never_onto_the_slides() {
+    use std::time::Instant;
+    let _t = turn();
+    let (mut h, id) = start("quick-time", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    let old = || Instant::now().checked_sub(n0te_desktop::friends::quick::STAYS).unwrap();
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Hallo");
+    second(&mut h);
+    assert!(there(&mut h, "quick"), "not yet");
+    // The pointer on it holds it.
+    let b = h.bounds_of(n0te_desktop::friends::id("quick")).unwrap();
+    h.move_to(b.center());
+    settle(&mut h);
+    h.app.friends.quick.as_mut().unwrap().since = old();
+    second(&mut h);
+    assert!(there(&mut h, "quick"));
+    h.move_to(iced::Point::new(300.0, 300.0));
+    settle(&mut h);
+    h.app.friends.quick.as_mut().unwrap().since = old();
+    second(&mut h);
+    assert!(!there(&mut h, "quick"));
+    // Unfolded it stays until it is answered.
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Noch da?");
+    tap(&mut h, "quick-answer");
+    h.move_to(iced::Point::new(300.0, 300.0));
+    settle(&mut h);
+    h.app.friends.quick.as_mut().unwrap().since = old();
+    second(&mut h);
+    assert!(there(&mut h, "quick"));
+    tap(&mut h, "quick-Ja");
+    h.move_to(iced::Point::new(300.0, 300.0));
+    settle(&mut h);
+    h.app.friends.quick.as_mut().unwrap().since = old();
+    second(&mut h);
+    assert!(!there(&mut h, "quick"));
+    // An own message is being changed: the panel, not the card's field.
+    let m = with(|w| w.threads["c-lea"].last().unwrap().id.clone());
+    h.message(fm(F::Chat(chat::Msg::Change("c-lea".into(), m))));
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Und jetzt?");
+    tap(&mut h, "quick-answer");
+    assert!(h.app.friends.beside && h.app.friends.drafts["c-lea"].edit.is_some());
+    h.message(fm(F::Beside(false)));
+    // Presenting: neither a card nor a line, whatever comes; it waits unread.
+    present(&mut h, true);
+    h.app.status = None;
+    arrives(&mut h, "c-jonas", "jonas", "Jonas", "", "Geheim");
+    news(&mut h, News::Nudge { person: "jonas".into(), name: "Jonas".into() });
+    assert_eq!(h.app.status, None);
+    assert_not(&mut h, &["Geheim"]);
+    present(&mut h, false);
+    assert!(!there(&mut h, "quick"));
+    assert!(h.app.friends.unread() > 0);
+}
+
+#[test]
+fn a_sign_is_put_under_a_message_and_taken_back() {
+    let _t = turn();
+    let (mut h, id) = start("signs", WIDE);
+    people(&id);
+    let (theirs, own) = with(|w| {
+        let l = &w.threads["c-lea"];
+        let (a, b) = (l[0].id.clone(), l[1].id.clone());
+        w.note("c-lea", &b).signs = vec![n0te_core::friends::Signed { sign: "heart".into(), names: vec!["Lea".into()], mine: false }];
+        (a, b)
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    tap(&mut h, "chat-c-lea");
+    assert!(there(&mut h, &format!("signed-heart-{own}")));
+    let at = iced::Rectangle::new(iced::Point::new(700.0, 300.0), Size::new(1.0, 1.0));
+    h.message(fm(F::Menu(Menu::Note("c-lea".into(), own), at)));
+    settle(&mut h);
+    assert!(!there(&mut h, "sign-up"), "not under an own one");
+    h.message(fm(F::Menu(Menu::Note("c-lea".into(), theirs.clone()), at)));
+    shot(&mut h, "signs-menu");
+    tap(&mut h, "sign-up");
+    assert_eq!(heard("react")[1..], ["c-lea".to_string(), theirs.clone(), "up".into()]);
+    assert!(there(&mut h, &format!("signed-up-{theirs}")));
+    shot(&mut h, "signs");
+    // Another one takes its place; the same again takes it back.
+    h.message(fm(F::Chat(chat::Msg::Sign("c-lea".into(), theirs.clone(), "smile"))));
+    settle(&mut h);
+    assert!(there(&mut h, &format!("signed-smile-{theirs}")) && !there(&mut h, &format!("signed-up-{theirs}")));
+    tap(&mut h, &format!("signed-smile-{theirs}"));
+    assert_eq!(heard("react")[3], "-");
+    assert!(!there(&mut h, &format!("signed-smile-{theirs}")));
+    // Refused: it says so and isn't shown.
+    with(|w| w.refuse.insert("react".into(), "Das ging nicht.".into()));
+    h.message(fm(F::Chat(chat::Msg::Sign("c-lea".into(), theirs.clone(), "up"))));
+    settle(&mut h);
+    assert_eq!(h.app.status.as_deref(), Some("Das ging nicht."));
+    assert!(!there(&mut h, &format!("signed-up-{theirs}")));
+}
+
+#[test]
+fn a_note_is_answered_on_the_page() {
+    let _t = turn();
+    let (mut h, id) = start("note-answer", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    let s = sheet(&h);
+    let place = Part::Place { notebook: id.clone(), sheet: s, at: vec![60.0, 90.0], title: "Analysis".into(), label: "Seite 1".into(), picture: vec![], here: true };
+    let m = with(|w| {
+        let i = w.say("c-lea", "lea", now(), vec![place, say("Warum minus?").remove(0)]);
+        w.note("c-lea", &i).note = true;
+        let a = w.say("c-lea", "lea", now(), say("Ach so, wegen der Kettenregel?"));
+        w.note("c-lea", &a).reply = i.clone();
+        i
+    });
+    news(&mut h, News::Chat { chat: "c-lea".into() });
+    second(&mut h);
+    assert!(there(&mut h, &format!("answers-{m}")), "how many answers it has");
+    tap(&mut h, &format!("note-{m}"));
+    assert_shows(&mut h, &["Lea fragt hier", "1 Antwort", "Ach so, wegen der Kettenregel?", "Im Gespräch", "Erledigt"]);
+    write(&mut h, "note-field", "Genau");
+    shot(&mut h, "note-answers");
+    h.press(iced::keyboard::key::Named::Enter);
+    settle(&mut h);
+    let sent = heard("send");
+    assert!(sent[2].contains("Genau") && sent[3] == m, "{sent:?}");
+    assert_shows(&mut h, &["2 Antworten", "Genau"]);
+    assert!(!h.app.friends.beside, "still on the page");
+    tap(&mut h, "sign-check");
+    assert_eq!(heard("react")[1..], ["c-lea".to_string(), m.clone(), "check".into()]);
+    second(&mut h);
+    assert!(there(&mut h, &format!("signed-check-{m}")));
+    // One that couldn't be sent is still there.
+    with(|w| w.refuse.insert("send".into(), "Der Speicher ist voll.".into()));
+    write(&mut h, "note-field", "Und noch was");
+    tap(&mut h, "note-send");
+    assert_eq!(h.app.friends.note_field.text().trim_end(), "Und noch was");
+    click(&mut h, "Im Gespräch");
+    assert!(h.app.friends.beside);
+    assert_eq!(h.app.friends.drafts["c-lea"].reply, Some(m));
+}
+
+#[test]
+fn a_long_conversation_says_what_is_new_and_leads_to_what_was_answered() {
+    let _t = turn();
+    let (mut h, id) = start("long", WIDE);
+    people(&id);
+    let (first, answer) = with(|w| {
+        let t = now() - 3_000_000;
+        let first = w.threads["c-lea"][0].id.clone();
+        for i in 0..36 {
+            w.say("c-lea", if i % 2 == 0 { "lea" } else { "" }, t + i * 1000, say(&format!("Zeile {i}")));
+        }
+        let a = w.say("c-lea", "lea", t + 100_000, say("Darauf noch einmal"));
+        w.note("c-lea", &a).reply = first.clone();
+        w.o.chats = vec![n0te_core::friends::ChatRow { chat: "c-lea".into(), unread: 2, ..Default::default() }];
+        (first, a)
+    });
+    reload(&mut h);
+    open_page(&mut h);
+    tap(&mut h, "chat-c-lea");
+    let new = h.visible_of(n0te_desktop::friends::id("new-from")).expect("what is new");
+    let last = h.visible_of(n0te_desktop::friends::id(&format!("msg-{answer}"))).unwrap();
+    assert!(new.y < last.y, "before the last two of hers");
+    assert!(h.app.friends.threads["c-lea"].new_from.as_ref() != Some(&answer));
+    assert!(!there(&mut h, "to-end"), "at the end already");
+    shot(&mut h, "long-new");
+    let hidden = |h: &mut Harness| h.visible_of(n0te_desktop::friends::id(&format!("msg-{first}"))).is_none_or(|r| r.height < 1.0);
+    assert!(hidden(&mut h), "far up");
+    let quote = h.visible_of(n0te_desktop::friends::id(&format!("quote-{answer}"))).unwrap();
+    h.click(quote.center());
+    settle(&mut h);
+    assert!(!hidden(&mut h), "on the screen now");
+    assert!(there(&mut h, "to-end"));
+    arrives(&mut h, "c-lea", "lea", "Lea", "", "Und noch etwas");
+    assert_shows(&mut h, &["1"]);
+    shot(&mut h, "long-up");
+    tap(&mut h, "to-end");
+    settle(&mut h);
+    assert!(!there(&mut h, "to-end"));
+    let last = with(|w| w.threads["c-lea"].last().unwrap().id.clone());
+    let at = h.visible_of(n0te_desktop::friends::id(&format!("msg-{last}"))).expect("the last one");
+    assert!(at.height > 20.0, "{at:?}");
+    assert!(hidden(&mut h));
+    // Opened again: nothing is new any more.
+    h.message(fm(F::Show(View::List)));
+    h.message(fm(F::Show(View::Chat("c-lea".into()))));
+    settle(&mut h);
+    assert!(!there(&mut h, "new-from"));
+}
+
+/// The new pieces in four designs and in a narrow window; to be looked at.
+#[test]
+fn pictures_of_friends_in_the_notebook() {
+    let _t = turn();
+    for (size, tag) in [(WIDE, "wide"), (Size::new(560.0, 820.0), "narrow")] {
+        let (mut h, id) = start(&format!("in-{tag}"), size);
+        people(&id);
+        reload(&mut h);
+        open_nb(&mut h, &id);
+        let s = sheet(&h);
+        let place = Part::Place { notebook: id.clone(), sheet: s, at: vec![60.0, 90.0], title: "Analysis".into(), label: "Seite 1".into(), picture: vec![], here: true };
+        let m = with(|w| {
+            let i = w.say("c-lea", "lea", now(), vec![place, say("Warum minus?").remove(0)]);
+            w.note("c-lea", &i).note = true;
+            w.note("c-lea", &i).signs = vec![n0te_core::friends::Signed { sign: "up".into(), names: vec!["Lea".into(), "Du".into()], mine: true }, n0te_core::friends::Signed { sign: "smile".into(), names: vec!["Jonas".into()], mine: false }];
+            let a = w.say("c-lea", "", now(), say("Weil außen abgeleitet wird"));
+            w.note("c-lea", &a).reply = i.clone();
+            i
+        });
+        for d in ["nothing", "light", "skizzenbuch", "terminal"] {
+            h.message(Message::SetTheme(d));
+            news(&mut h, News::Chat { chat: "c-lea".into() });
+            second(&mut h);
+            arrives(&mut h, "c-lea", "lea", "Lea", "", "Kommst du heute Abend noch in die Bibliothek? Wir sitzen im zweiten Stock hinten links, Jonas bringt die alten Klausuren mit, und danach gehen wir etwas essen.");
+            shot(&mut h, &format!("in-{tag}-{d}-quick"));
+            tap(&mut h, "quick-answer");
+            assert!(h.app.friends.quick.as_ref().unwrap().open, "also over an open outline");
+            shot(&mut h, &format!("in-{tag}-{d}-quick-open"));
+            tap(&mut h, "quick-close");
+            h.message(fm(F::Note(n0te_desktop::friends::notes::Msg::Open(Some(m.clone())))));
+            shot(&mut h, &format!("in-{tag}-{d}-note"));
+            h.message(fm(F::Note(n0te_desktop::friends::notes::Msg::Open(None))));
+            h.message(fm(F::ChipOpen("c-lea".into())));
+            shot(&mut h, &format!("in-{tag}-{d}-chat"));
+            h.message(fm(F::Beside(false)));
+            settle(&mut h);
+        }
+        h.message(Message::SetTheme("nothing"));
+    }
 }

@@ -120,3 +120,22 @@ fn a_note_is_stuck_where_the_page_was_held() {
     assert!(!h.app.ink_areas().iter().any(|a| a.contains(b.center())));
     shot(&mut h, "tablet-note");
 }
+
+#[test]
+fn the_pen_taps_a_message_over_the_page_and_writes_beside_it() {
+    let _t = turn();
+    let (mut h, _) = opened("quick");
+    let open = |h: &Harness, p: Point| h.app.ink_areas().iter().any(|a| a.contains(p));
+    let before = Point::new(1150.0, 790.0);
+    assert!(open(&h, before), "the page is there");
+    with(|w| w.say("c-lea", "lea", now(), say("Hallo")));
+    news(&mut h, n0te_core::friends::News::Message { chat: "c-lea".into(), id: "z".into(), person: "lea".into(), name: "Lea".into(), title: String::new(), text: "Hallo".into(), quiet: false, ask: false, notebook: String::new(), sheet: String::new() });
+    let b = h.bounds_of(n0te_desktop::friends::id("quick")).expect("the message");
+    assert!(!open(&h, b.center()), "the pen taps it");
+    assert!(open(&h, Point::new(b.x - 20.0, b.center_y())), "and writes right beside it");
+    let chip = h.bounds_of(n0te_desktop::friends::id("chip")).unwrap();
+    assert!(!open(&h, chip.center()));
+    shot(&mut h, "tablet-quick");
+    tap(&mut h, "quick-close");
+    assert!(open(&h, b.center()), "gone: the page again");
+}

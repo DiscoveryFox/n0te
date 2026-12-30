@@ -24,7 +24,7 @@ pub const FIELD_H: f32 = 38.0;
 /// The space left and right of a row's content.
 pub const PAD: f32 = 18.0;
 
-fn mix(base: Color, top: Color, t: f32) -> Color {
+pub(crate) fn mix(base: Color, top: Color, t: f32) -> Color {
     Color { r: base.r + (top.r - base.r) * t, g: base.g + (top.g - base.g) * t, b: base.b + (top.b - base.b) * t, a: base.a + (top.a - base.a) * t }
 }
 
