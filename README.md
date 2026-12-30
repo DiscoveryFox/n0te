@@ -426,6 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [1.0.0-alpha.4](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.4) | 2026-12-30 | Fourth preview of 1.0 (pre-release): friends inside the notebook (small messages, answers on notes, signs), a tidy library in portrait, older states of a device in the cloud |
 | [1.0.0-alpha.3](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.3) | 2026-12-29 | Third preview of 1.0 (pre-release): cloud backups hold everything of the Android app (settings, paired devices, shares, friends, trash, videos), a fresh install offers to load it all |
 | [1.0.0-alpha.2](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.2) | 2026-12-23 | Second preview of 1.0 (pre-release): a new notebook's folder is chosen in columns |
 | [1.0.0-alpha.1](https://github.com/DiscoveryFox/n0te/releases/tag/v1.0.0-alpha.1) | 2026-12-23 | A preview of 1.0 (pre-release): your own bars, designs for the whole app, new settings, your devices working together, friends |

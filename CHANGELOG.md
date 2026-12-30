@@ -6,6 +6,39 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [1.0.0-alpha.4] - 2026-12-30
+
+The fourth preview of n0te 1.0. It is a pre-release and may have faults, so make a backup before
+you try it.
+
+### Friends inside the notebook
+
+- A small button in the notebook shows who wrote. A new message appears as a small card that can be
+  answered on the spot, with a few quick answers; nothing appears while you present.
+- Notes friends stick on your pages show how many answers they have, and can be answered there.
+  Android also shows a question a friend asks about a page as a card.
+- Short signs under a message (thumb, heart, tick, question mark, smile). An older n0te doesn't show
+  them.
+- The chat: a line above what is new, the day, a tap on a quoted message leads to it, a button to the
+  end with the number of new messages.
+- Fixed (Android): the names of group members who are not your friends were invisible.
+
+### Library
+
+- Upright and in narrow windows nothing is squeezed or cut off any more: the folders are behind the
+  menu button (with the number of unread messages), the buttons and the search have lines of their own.
+- Android: "back" undoes one step at a time (selection, search, folder) before it leaves the app.
+
+### Cloud and backup
+
+- Beside the newest state of a device a few older ones stay in the cloud (at most 500 MB more). When
+  you set up a device again you can choose one. In a full cloud the older ones make room.
+- Notebooks from the cloud keep the date they were changed.
+- Corrected: n0te called cloud data end-to-end encrypted. That is true only with a recovery code;
+  without one, whoever has access to your cloud account can read it, the provider too. n0te now says
+  so and offers the code once after you connect a cloud.
+- A long file that was interrupted while loading goes on where it stopped.
+
 ## [1.0.0-alpha.3] - 2026-12-29
 
 The third preview of n0te 1.0. It is a pre-release and may have faults. Before you reset a tablet,

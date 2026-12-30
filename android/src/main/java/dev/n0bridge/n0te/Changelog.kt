@@ -11,6 +11,16 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("1.0.0-alpha.4", "30. Dez. 2026", "Freunde im Notizbuch, Bibliothek im Hochformat", listOf(
+            "Eine Vorabversion, sie kann Fehler haben: vorher ein Backup ist gut",
+            "Freunde im Notizbuch: Ein kleiner Knopf zeigt, wer geschrieben hat, und neue Nachrichten kommen als kleine Karte, auf der du gleich antwortest. Beim Präsentieren erscheint nichts",
+            "Zettel und Fragen von Freunden auf deinen Seiten zeigen ihre Antworten und lassen sich dort beantworten",
+            "Kurze Zeichen unter Nachrichten (Daumen, Herz, Haken, Fragezeichen, Lächeln). Ein älteres n0te zeigt sie nicht an",
+            "Bibliothek im Hochformat: nichts mehr gequetscht oder abgeschnitten, die Ordner liegen hinter dem Menüknopf. „Zurück“ geht einen Schritt nach dem anderen, bevor es n0te verlässt",
+            "In der Cloud bleiben ein paar ältere Stände deines Geräts, beim Einrichten kannst du einen wählen. Notizbücher aus der Cloud behalten ihr Änderungsdatum",
+            "Richtiggestellt: Ende-zu-Ende-verschlüsselt sind Cloud-Daten nur mit Wiederherstellungscode. Ohne ihn kann sie lesen, wer Zugang zu deinem Cloud-Konto hat, auch der Anbieter. n0te bietet den Code jetzt nach dem Verbinden einmal an",
+            "Behoben: Namen von Gruppenmitgliedern, die nicht deine Freunde sind, waren unsichtbar",
+        )),
         Entry("1.0.0-alpha.3", "29. Dez. 2026", "Alles zurück nach dem Neuinstallieren", listOf(
             "Eine Vorabversion, sie kann Fehler haben",
             "Backups in der Cloud enthalten jetzt auch deine Einstellungen: Stifte und Favoriten, Leisten, eigene Designs, Lesezeichen und alles aus den Einstellungen",
