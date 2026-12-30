@@ -812,6 +812,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     if side_folded(app) {
         let menu = button(container(ui::glyph(Glyph::Menu, theme::p().text, 20.0)).center(36)).padding(0).width(36).height(36).on_press(sm(Msg::Side(!s.side_open))).style(quiet_style(10.0));
         heading = heading.push(container(widgets::tip(menu, tr("Ordner und Tags"))).id(side_button_id()).padding(Padding { right: 10.0, ..Padding::ZERO }));
+        // (The friends are in there: what is unread shows beside it.)
+        if app.friends.unread() > 0 {
+            heading = heading.push(container(crate::friends::look::unread(app.friends.unread())).padding(Padding { right: 10.0, ..Padding::ZERO }));
+        }
     }
     // A folder right here: a subfolder in a folder, one at the top on the start and in "Alle".
     let into = match (searching, &s.pick) {
