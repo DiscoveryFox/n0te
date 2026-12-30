@@ -248,7 +248,7 @@ fn two_fingers_zoom_the_pages_in_n0te_laptop_too() {
 // --- 17: small windows ------------------------------------------------------------------------
 
 /// The window sizes of a 2-in-1's screen split with another app (and a little more).
-const SMALL: [Size; 3] = [Size::new(480.0, 600.0), Size::new(640.0, 800.0), Size::new(720.0, 900.0)];
+const SMALL: [Size; 4] = [Size::new(480.0, 600.0), Size::new(640.0, 800.0), Size::new(720.0, 900.0), Size::new(820.0, 1180.0)];
 
 /// The widget `id` shows and lies wholly in the window.
 #[track_caller]
