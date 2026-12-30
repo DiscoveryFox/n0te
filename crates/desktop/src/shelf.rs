@@ -785,6 +785,7 @@ fn drop_target<'a>(b: button::Button<'a, Message>, menu: Option<Target>, drop: D
 pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> {
     let s = &app.shelf;
     let searching = !s.query.trim().is_empty();
+    let tight = app.window.width < TIGHT_LIBRARY;
     let mut left = column![];
     // Where we are: Start › Uni › WS26, the folder shown at its end (1.0). Each part leads
     // there; while a notebook is dragged the parts grow into big targets ("Start": no folder).
@@ -832,10 +833,12 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         _ => {
             // A long name is cut at the end (it squeezed "+ Ordner" into a tall empty pill).
             let room = if into.is_some() { NEW_FOLDER_ROOM } else { 0.0 };
+            // (Half a small screen: the heading smaller, "Alle Notizbücher" stays whole.)
+            let size = if tight { 22.0 } else { 30.0 };
             let name: Element<'_, Message> = if !searching && s.pick == Pick::Home {
-                crate::looks::title(&fit(&title, 60), 30.0)
+                crate::looks::title(&fit(&title, 60), size)
             } else {
-                theme::heading(&fit(&title, 60), 30.0).wrapping(text::Wrapping::None).into()
+                theme::heading(&fit(&title, 60), size).wrapping(text::Wrapping::None).into()
             };
             let name = container(name).clip(true);
             heading = heading.push(widgets::leave_room_right(name, room));
@@ -864,16 +867,17 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             widgets::tip(container(ui::view_btn(g, on).on_press(sm(Msg::ListView(id == "list")))).id(iced::widget::Id::new(id)), label)
         };
         let picking = s.selected.is_some();
+        if !tight {
+            controls = controls.push(search_field(&s.query, Length::Fixed(230.0))).push(Space::new().width(10));
+        }
         controls = controls
-            .push(search_field(&s.query))
-            .push(Space::new().width(10))
             .push(ui::small_choice(tr("Zuletzt"), s.sort == Sort::Recent).on_press(sm(Msg::Sort(Sort::Recent))))
             .push(Space::new().width(4))
             .push(ui::small_choice("Name", s.sort == Sort::Name).on_press(sm(Msg::Sort(Sort::Name))))
             .push(Space::new().width(8))
             .push(view(Glyph::Grid, !list, "grid"))
             .push(view(Glyph::List, list, "list"))
-            .push(Space::new().width(6))
+            .push(Space::new().width(if tight { Length::Fill } else { Length::Fixed(6.0) }))
             .push(ui::btn(&if picking { theme::word("done") } else { theme::word("select") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
     // 0.52.0: video downloads still going (or done) after their notebook closed: the ring.
@@ -881,7 +885,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         controls = controls.push(Space::new().width(8)).push(ring);
     }
     // (Flowing onto more rows where even that is too narrow.)
-    let head: Element<'_, Message> = if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
+    let head: Element<'_, Message> = if tight && !app.entries.is_empty() {
+        // The search over the whole width, the rest in one line below it.
+        column![bar, search_field(&s.query, Length::Fill), controls].spacing(12).into()
+    } else if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
 
@@ -943,6 +950,9 @@ const NEW_FOLDER_ROOM: f32 = 130.0;
 /// Narrower than this (logical px) the library's search and order go below its heading.
 pub const NARROW_LIBRARY: f32 = 1100.0;
 
+/// Narrower than this (half a small screen) the search takes a line of its own.
+const TIGHT_LIBRARY: f32 = 600.0;
+
 /// Narrower than this (a window snapped to half a 2-in-1's screen, an iPad upright) the sidebar
 /// folds away: ☰ brings it out over the notebooks (as on Android, LibraryOrg.NARROW_DP).
 pub const NARROW_SIDEBAR: f32 = 840.0;
@@ -974,14 +984,14 @@ pub fn side_button_id() -> iced::widget::Id {
 
 /// The search field (SearchBox): a loupe, what is typed, ✕ to empty it (Esc does too; Ctrl+F
 /// gets there).
-fn search_field(query: &str) -> Element<'_, Message> {
+fn search_field(query: &str, width: Length) -> Element<'_, Message> {
     let input = text_input(&theme::word("search"), query)
         .id(search_id())
         .on_input(|q| sm(Msg::Query(q)))
         .padding(Padding { top: 9.0, bottom: 9.0, left: 37.0, right: 30.0 })
         .size(14)
         .style(theme::field);
-    let mut layers = stack![widgets::on_escape(input, sm(Msg::ClearQuery)), container(ui::glyph(Glyph::Search, theme::p().muted, 17.0)).padding(Padding { left: 12.0, ..Padding::ZERO }).center_y(Length::Fill)].width(Length::Fixed(230.0));
+    let mut layers = stack![widgets::on_escape(input, sm(Msg::ClearQuery)), container(ui::glyph(Glyph::Search, theme::p().muted, 17.0)).padding(Padding { left: 12.0, ..Padding::ZERO }).center_y(Length::Fill)].width(width);
     if !query.is_empty() {
         let clear = widgets::tip(button(ui::glyph(Glyph::Close, theme::p().muted, 13.0)).padding(4).on_press(sm(Msg::ClearQuery)).style(quiet_style(6.0)), tr("Suche leeren (Esc)"));
         layers = layers.push(container(clear).padding(Padding { right: 8.0, ..Padding::ZERO }).align_right(Length::Fill).center_y(Length::Fill));
