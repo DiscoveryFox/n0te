@@ -566,8 +566,8 @@ class LibraryActivity : ComponentActivity() {
         }
         // A toast goes by itself: longer when it can be taken back.
         androidx.compose.runtime.LaunchedEffect(toast) { val t = toast ?: return@LaunchedEffect; kotlinx.coroutines.delay(if (t.before != null) 6_000 else 3_500); if (toast == t) toast = null }
-        // A cloud was just connected (at the first start): the recovery code, offered once.
-        if (news == null) CodeOffer.account(CloudUi.status)?.let { id ->
+        // A cloud was just connected (at the first start): the recovery code, offered once, after any other question.
+        if (news == null && !askName && crash == null) CodeOffer.account(CloudUi.status)?.let { id ->
             AskDialog(CodeOffer.TITLE, CodeOffer.TEXT, close = { CodeOffer.later(id) }) {
                 Btn("Nicht jetzt", BtnKind.QUIET) { CodeOffer.later(id) }
                 Btn("Einrichten", BtnKind.PRIMARY) {

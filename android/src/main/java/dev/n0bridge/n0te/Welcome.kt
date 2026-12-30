@@ -304,8 +304,8 @@ private fun Choose(activity: Activity, id: String, label: String, metered: Boole
         if (devices.size > 1 && old != null) SettingRow("Welches Gerät war das") {
             RowSelect(devices.map { it.device to "${it.name} · ${whenText(it.at)}" }, old.device) { Welcome.whole = it; Welcome.then = null }
         }
-        if (old != null && old.older.isNotEmpty()) SettingRow("Welcher Stand", sub = "Ist im neuesten etwas kaputt, nimm einen älteren. Notizbücher kommen immer im neuesten Stand") {
-            RowSelect(listOf("" to "Der neueste · ${whenText(old.at)}") + old.older.map { "${it.first}" to whenText(it.first) }, Welcome.then?.toString() ?: "") { Welcome.then = it.toLongOrNull() }
+        if (old != null && old.older.isNotEmpty()) SettingRow("Welcher Stand", sub = "Ein älterer, falls im neuesten etwas fehlt") {
+            RowSelect(listOf("" to "Der neueste") + old.older.map { "${it.first}" to whenText(it.first) }, Welcome.then?.toString() ?: "") { Welcome.then = it.toLongOrNull() }
         }
     }
     devices.firstOrNull { it.device == Welcome.whole }?.let {
