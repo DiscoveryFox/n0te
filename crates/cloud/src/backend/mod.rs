@@ -87,6 +87,8 @@ pub struct Mem {
     pub fail_gets_every: AtomicU32,
     /// Every put takes this long (ms): a slow connection.
     pub put_delay_ms: AtomicU32,
+    /// There is room for this many bytes (0 = no end).
+    pub room: std::sync::atomic::AtomicU64,
     puts: AtomicU32,
     gets: AtomicU32,
     /// Counts of operations (tests check that nothing is uploaded twice).
@@ -156,6 +158,10 @@ impl Backend for Mem {
         split(path)?;
         if Self::fault(&self.puts, &self.fail_puts_every) {
             return Err(Error::Net("simulierter Schreibfehler".into()));
+        }
+        let room = self.room.load(Ordering::Relaxed);
+        if room > 0 && self.total_bytes() + data.len() as u64 > room {
+            return Err(Error::Full("simuliert: kein Platz mehr".into()));
         }
         let delay = self.put_delay_ms.load(Ordering::Relaxed);
         if delay > 0 {

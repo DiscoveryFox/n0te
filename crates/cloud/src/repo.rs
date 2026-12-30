@@ -505,6 +505,13 @@ pub struct DocRef {
     pub o: String,
     pub v: String,
     pub n: u64,
+    /// When it was changed there (ms since 1970; 0: written by an older n0te).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub m: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -781,6 +788,8 @@ pub struct Repo {
     /// Ask the provider before uploading an object this device has no memory of (it may be
     /// there already): a device new to an existing vault, until its first upload is through.
     check_existing: std::sync::atomic::AtomicBool,
+    /// What the device's older states may take ([`whole::OLD_MAX`]; tests set less).
+    pub older_max: u64,
 }
 
 /// Whether the library has a blob (a file of some size: hashing every PDF on each pull would be
@@ -793,6 +802,17 @@ fn stamp(path: &Path) -> Option<String> {
     let m = std::fs::metadata(path).ok()?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     Some(format!("{}-{t}", m.len()))
+}
+
+/// The time in a [`stamp`], ms since 1970.
+fn stamp_ms(s: &str) -> u64 {
+    s.rsplit_once('-').and_then(|(_, t)| t.parse::<u128>().ok()).map_or(0, |ns| (ns / 1_000_000) as u64)
+}
+
+/// The cloud can't be reached or doesn't let us in, as against something in it being damaged:
+/// what it holds isn't known then, and must not be taken for less.
+fn out_of_reach(e: &Error) -> bool {
+    matches!(e, Error::Net(_) | Error::Auth(_) | Error::Protocol(_))
 }
 
 impl Repo {
@@ -811,6 +831,7 @@ impl Repo {
             state_path,
             state: Mutex::new(state),
             check_existing: std::sync::atomic::AtomicBool::new(false),
+            older_max: whole::OLD_MAX,
         }
     }
 
@@ -888,13 +909,13 @@ impl Repo {
         if let Some(m) = memo.filter(|m| m.stamp == st)
             && self.still_there(&m.o)?
         {
-            return Ok(Some(DocRef { o: m.o, v: m.v, n: m.n }));
+            return Ok(Some(DocRef { o: m.o, v: m.v, n: m.n, m: stamp_ms(&st) }));
         }
         let Ok(bytes) = std::fs::read(path) else { return Ok(None) };
         let Some(v) = n0te_core::store::snapshot_version(&bytes) else { return Ok(None) };
         let o = self.key.object_id(&bytes);
         self.put_object(&o, &bytes, report)?;
-        let r = DocRef { o, v: b64(&v), n: bytes.len() as u64 };
+        let r = DocRef { o, v: b64(&v), n: bytes.len() as u64, m: stamp_ms(&st) };
         self.state.lock().unwrap().files.insert(memo_key.to_string(), FileMemo { stamp: st, o: r.o.clone(), v: r.v.clone(), n: r.n });
         Ok(Some(r))
     }
@@ -1049,6 +1070,7 @@ impl Repo {
                     Err(err) => bad.push(format!("{}: {err}", e.name)),
                 },
                 Ok(None) => bad.push(format!("{}: gelistet, aber nicht lesbar", e.name)),
+                Err(err) if out_of_reach(&err) => return Err(err),
                 Err(err) => bad.push(format!("{}: {err}", e.name)),
             }
         }
@@ -1059,12 +1081,18 @@ impl Repo {
     /// has at least at the head's version.
     fn merge_nb(&self, lib: &Library, head: &Head, id: &str, nh: &NbHead, blobs: bool, memo: bool, report: &mut PullReport) -> Result<Changed> {
         let mut ch = Changed { notebook: id.to_string(), index: false, sheets: Vec::new() };
+        // (An older n0te didn't write when: at the latest when that device last uploaded.)
+        let when = |d: &DocRef| if d.m > 0 { d.m } else { head.at * 1000 };
         let have = lib.notebook_version(id);
         if have.as_deref().is_none_or(|h| !n0te_core::versions::includes(h, &unb64(&nh.index.v))) {
             let b = self.fetch(&nh.index.o)?;
             report.fetched += 1;
             report.bytes += b.len() as u64;
+            let before = lib.times(id, None);
             ch.index = lib.merge_notebook(id, &b)?;
+            if ch.index {
+                lib.came(id, None, before, when(&nh.index));
+            }
             if memo {
                 self.adopt(&format!("{id}/index"), &lib.index_file(id)?, || lib.notebook_version(id), &nh.index);
             }
@@ -1077,7 +1105,9 @@ impl Repo {
             let b = self.fetch(&d.o)?;
             report.fetched += 1;
             report.bytes += b.len() as u64;
+            let before = lib.times(id, Some(sid));
             if lib.merge_sheet(id, sid, &b)? {
+                lib.came(id, Some(sid), before, when(d));
                 ch.sheets.push(sid.clone());
             }
             if memo {
@@ -1411,11 +1441,21 @@ impl Repo {
                         let mut ch = Changed { notebook: id.clone(), index: false, sheets: Vec::new() };
                         let index = std::fs::read(scratch.index_file(&id)?)?;
                         let existed = lib.notebook_version(&id).is_some();
+                        let ms = |t: Option<std::time::SystemTime>| t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+                        let before = lib.times(&id, None);
                         ch.index |= lib.merge_notebook(&id, &index)?;
+                        // One that was gone comes back with its times; one that is here changes now.
+                        if !existed {
+                            lib.came(&id, None, before, ms(scratch.times(&id, None).file));
+                        }
                         let sheets = scratch.sheet_ids_on_disk(&id)?;
                         for sid in &sheets {
                             let b = std::fs::read(scratch.sheet_file(&id, sid)?)?;
+                            let before = lib.times(&id, Some(sid));
                             if lib.merge_sheet(&id, sid, &b)? {
+                                if !existed {
+                                    lib.came(&id, Some(sid), before, ms(scratch.times(&id, Some(sid)).file));
+                                }
                                 ch.sheets.push(sid.clone());
                             }
                         }

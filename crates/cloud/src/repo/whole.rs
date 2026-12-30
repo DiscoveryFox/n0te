@@ -7,11 +7,13 @@
 //! ```text
 //! state/<device>.<id>   sealed: a piece of up to 8 MB; id = keyed hash of the contents
 //! state/<device>.all    sealed: which files there are and where in the pieces they lie
+//! state/<device>.<at>.old   sealed: the same of an earlier state
 //! ```
 //!
 //! In a folder of its own, not in `objects/`: the clean-up of an older n0te deletes objects it
-//! doesn't know. Only the newest state is kept (backups have the notebooks and configurations of
-//! earlier days). Whoever can open the vault can become this device and, with the friends' keys,
+//! doesn't know. Beside the newest state a few older ones stay ([`kept`]), as long as what only
+//! they need is no more than [`OLD_MAX`]; they share all pieces that didn't change. A 1.0.0-alpha.3
+//! reads the newest and deletes the older ones of a device it runs on. Whoever can open the vault can become this device and, with the friends' keys,
 //! speak as this person.
 //!
 //! **Never in it: `device`, `device.sync`, `device.cloud`**, the ids this library's writers use in
@@ -25,7 +27,11 @@ use super::*;
 
 pub const DIR: &str = "state";
 const ALL: &str = "all";
+const OLD: &str = "old";
 const PIECE: usize = 8 << 20;
+/// What the older states of a device may take beside the newest one.
+pub const OLD_MAX: u64 = 500 << 20;
+const DAY: u64 = 86_400;
 /// Files from this size on have pieces of their own, which are remembered.
 const BIG: u64 = 1 << 20;
 /// The library's own files, beside the app's folders.
@@ -61,6 +67,28 @@ fn plain_name(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':', '\0'])
 }
 
+/// A list's device and, of an earlier state, its time.
+fn list_of(name: &str) -> Option<(&str, Option<u64>)> {
+    let (device, rest) = name.split_once('.')?;
+    match rest.split_once('.') {
+        None => (rest == ALL).then_some((device, None)),
+        Some((at, OLD)) => Some((device, Some(at.parse().ok()?))),
+        Some(_) => None,
+    }
+}
+
+/// Which of the states from `ats` stay beside the one of `now`: the first of the last 24 hours, one
+/// a day old, one a few days old, one a week or two old (or, if the device wasn't used, the last
+/// before that). `back`: the one that was replaced when the device came back, for a week.
+fn kept(ats: &[u64], now: u64, back: u64) -> Vec<u64> {
+    let age = |at: &&u64| now.saturating_sub(**at);
+    let span = |from: u64, to: u64| ats.iter().filter(move |at| (from..to).contains(&age(at)));
+    let mut out: Vec<u64> = [span(0, DAY).min(), span(DAY, 2 * DAY).min(), span(2 * DAY, 7 * DAY).min(), span(7 * DAY, u64::MAX).max(), span(0, 7 * DAY).find(|at| **at == back)].into_iter().flatten().copied().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Part {
     o: String,
@@ -90,6 +118,15 @@ struct Whole {
     notebooks: Vec<String>,
 }
 
+impl Whole {
+    fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+    fn pieces(&self) -> HashSet<String> {
+        self.files.iter().flat_map(|f| &f.parts).map(|p| p.o.clone()).collect()
+    }
+}
+
 /// What waits for the next start.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Ready {
@@ -105,6 +142,15 @@ pub struct WholeInfo {
     pub model: String,
     pub at: u64,
     pub bytes: u64,
+    /// Earlier states, the newest first.
+    #[serde(default)]
+    pub older: Vec<State>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct State {
+    pub at: u64,
+    pub bytes: u64,
 }
 
 /// What this device remembers of its last upload.
@@ -115,6 +161,12 @@ struct Memo {
     /// All files with size and time.
     stamp: String,
     big: BTreeMap<String, (String, Vec<Part>)>,
+    /// The pieces of the older states.
+    #[serde(default)]
+    old: BTreeMap<u64, HashSet<String>>,
+    /// The state that was the newest when this device came to it (see [`kept`]).
+    #[serde(default)]
+    back: u64,
 }
 
 struct Found {
@@ -198,6 +250,14 @@ impl Repo {
     /// Uploads this device's state if it changed; false: it was up to date. `go` false stops it
     /// ([`Error::Cancelled`]); the next time goes on with what is missing.
     pub fn push_whole(&self, lib: &Library, setup: &Setup, blobs: bool, now: u64, go: &dyn Fn() -> bool) -> Result<bool> {
+        match self.push_whole_once(lib, setup, blobs, now, go) {
+            // The state of today is worth more than those of before.
+            Err(Error::Full(e)) => if self.drop_older().unwrap_or(false) { self.push_whole_once(lib, setup, blobs, now, go) } else { Err(Error::Full(e)) },
+            r => r,
+        }
+    }
+
+    fn push_whole_once(&self, lib: &Library, setup: &Setup, blobs: bool, now: u64, go: &dyn Fn() -> bool) -> Result<bool> {
         let mut memo: Memo = std::fs::read(self.memo_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         if memo.key != self.key.id() {
             memo = Memo { key: self.key.id(), ..Default::default() };
@@ -233,7 +293,8 @@ impl Repo {
         }
 
         let mine = format!("{}.", self.device);
-        let mut there: HashSet<String> = self.backend.list(DIR)?.into_iter().map(|e| e.name).filter(|n| n.starts_with(&mine)).collect();
+        let sizes: HashMap<String, u64> = self.backend.list(DIR)?.into_iter().filter(|e| e.name.starts_with(&mine)).map(|e| (e.name, e.size)).collect();
+        let mut there: HashSet<String> = sizes.keys().cloned().collect();
         let had = there.clone();
         let mut items: Vec<Item> = Vec::new();
         let mut put = |data: &[u8]| -> Result<String> {
@@ -308,52 +369,160 @@ impl Repo {
             keep(&memo);
             return Err(e);
         }
-        let named: HashSet<String> = items.iter().flat_map(|i| &i.parts).map(|p| format!("{mine}{}", p.o)).collect();
-        let names: HashSet<String> = files.iter().map(Found::name).collect();
         let w = Whole { format: FORMAT, device: self.device.clone(), name: self.name.clone(), model: setup.model.clone(), at: now, files: items, notebooks };
-        self.backend.put(&manifest, &self.key.seal(&serde_json::to_vec(&w).expect("serializable")))?;
-        memo.stamp = all;
+        let names: HashSet<String> = files.iter().map(Found::name).collect();
         memo.big.retain(|k, _| names.contains(k));
+        // What was the newest until now may stay as an older one. (Damaged: it goes.)
+        let sealed = self.backend.get(&manifest)?;
+        let last = sealed.as_ref().and_then(|b| self.open_whole(b).ok()).filter(|l| l.at != now);
+        if memo.stamp.is_empty() {
+            memo.back = last.as_ref().map_or(0, |l| l.at);
+        }
+        let mut old = std::mem::take(&mut memo.old);
+        let mut before: BTreeMap<u64, HashSet<String>> = BTreeMap::new();
+        for at in had.iter().filter_map(|n| list_of(n)?.1) {
+            let pieces = match old.remove(&at) {
+                Some(p) => p,
+                None => match self.whole_at(&self.device, Some(at)) {
+                    Ok(w) => w.pieces(),
+                    Err(e) if out_of_reach(&e) => {
+                        keep(&memo);
+                        return Err(e);
+                    }
+                    Err(_) => continue,
+                },
+            };
+            before.insert(at, pieces);
+        }
+        if let Some(l) = &last {
+            before.entry(l.at).or_insert_with(|| l.pieces());
+        }
+        let stay = kept(&before.keys().copied().collect::<Vec<_>>(), now, memo.back);
+        before.retain(|at, _| stay.contains(at));
+        let mut named = w.pieces();
+        // Too much that only they need (a long video that is gone): the oldest go first.
+        loop {
+            let extra: HashSet<&String> = before.values().flatten().filter(|o| !named.contains(*o)).collect();
+            if extra.iter().filter_map(|o| sizes.get(&format!("{mine}{o}"))).sum::<u64>() <= self.older_max || before.pop_first().is_none() {
+                break;
+            }
+        }
+        let list = |at: u64| format!("{mine}{at}.{OLD}");
+        if let (Some(l), Some(b)) = (&last, &sealed)
+            && before.contains_key(&l.at)
+            && !had.contains(&list(l.at))
+        {
+            self.backend.put(&format!("{DIR}/{}", list(l.at)), b)?;
+        }
+        self.backend.put(&manifest, &self.key.seal(&serde_json::to_vec(&w).expect("serializable")))?;
+        named.extend(before.values().flatten().cloned());
+        let stay: HashSet<String> = named.iter().map(|o| format!("{mine}{o}")).chain(before.keys().map(|at| list(*at))).chain([format!("{mine}{ALL}")]).collect();
+        memo.stamp = all;
+        memo.old = before;
         keep(&memo);
-        // Only now what the new list doesn't need.
-        for n in there.iter().filter(|n| !named.contains(*n) && **n != format!("{mine}{ALL}")) {
+        // Only now what no list needs; lists before their pieces.
+        let mut gone: Vec<&String> = there.iter().filter(|n| !stay.contains(*n)).collect();
+        gone.sort_by_key(|n| list_of(n).is_none());
+        for n in gone {
             self.backend.delete(&format!("{DIR}/{n}"))?;
         }
-        n0te_platform::diag::log("cloud", format!("Gerät gesichert: {} Dateien, {} Teile", w.files.len(), named.len()));
+        n0te_platform::diag::log("cloud", format!("Gerät gesichert: {} Dateien, {} Teile", w.files.len(), stay.len()));
         Ok(true)
     }
 
-    /// Takes this device's state out of the cloud (the user doesn't want it there).
+    /// Makes room: this device's older states go. False: there were none.
+    pub fn drop_older(&self) -> Result<bool> {
+        let names: Vec<String> = self.backend.list(DIR)?.into_iter().map(|e| e.name).collect();
+        let ats: Vec<u64> = names.iter().filter_map(|n| list_of(n)).filter(|(d, _)| *d == self.device).filter_map(|(_, at)| at).collect();
+        if ats.is_empty() {
+            return Ok(false);
+        }
+        let named = self.whole_at(&self.device, None)?.pieces();
+        let mut pieces = HashSet::new();
+        for at in &ats {
+            match self.whole_at(&self.device, Some(*at)) {
+                Ok(w) => pieces.extend(w.pieces()),
+                Err(e) if out_of_reach(&e) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        for at in &ats {
+            self.backend.delete(&format!("{DIR}/{}.{at}.{OLD}", self.device))?;
+        }
+        for o in pieces.iter().filter(|o| !named.contains(*o)) {
+            self.backend.delete(&format!("{DIR}/{}.{o}", self.device))?;
+        }
+        n0te_platform::diag::log("cloud", format!("Cloud voll: {} ältere Stände des Geräts gelöscht", ats.len()));
+        Ok(true)
+    }
+
+    /// Takes this device's states out of the cloud (the user doesn't want them there).
     pub fn drop_whole(&self) -> Result<()> {
         let mine = format!("{}.", self.device);
-        // The list first: what is left without it is nothing.
-        self.backend.delete(&format!("{DIR}/{mine}{ALL}"))?;
-        for e in self.backend.list(DIR)?.into_iter().filter(|e| e.name.starts_with(&mine)) {
-            self.backend.delete(&format!("{DIR}/{}", e.name))?;
+        // The lists first: what is left without them is nothing.
+        let mut names: Vec<String> = self.backend.list(DIR)?.into_iter().map(|e| e.name).filter(|n| n.starts_with(&mine)).collect();
+        names.sort_by_key(|n| list_of(n).is_none());
+        for n in names {
+            self.backend.delete(&format!("{DIR}/{n}"))?;
         }
         let _ = std::fs::remove_file(self.memo_path());
         Ok(())
     }
 
-    fn whole(&self, device: &str) -> Result<Whole> {
-        let b = self.backend.get(&format!("{DIR}/{}.{ALL}", safe_device(device)))?.ok_or_else(|| Error::Invalid("Von diesem Gerät ist nichts gesichert".into()))?;
-        let w: Whole = serde_json::from_slice(&self.key.open(&b)?).map_err(|e| Error::Damaged(format!("Gerät: {e}")))?;
+    fn open_whole(&self, sealed: &[u8]) -> Result<Whole> {
+        let w: Whole = serde_json::from_slice(&self.key.open(sealed)?).map_err(|e| Error::Damaged(format!("Gerät: {e}")))?;
         if w.format > FORMAT {
             return Err(Error::Invalid("Das Gerät wurde mit einer neueren n0te-Version gesichert".into()));
         }
         Ok(w)
     }
 
-    /// The devices whose state is here (one that can't be read is left out).
-    pub fn wholes(&self) -> Result<Vec<WholeInfo>> {
-        let names: Vec<String> = self.backend.list(DIR)?.into_iter().filter_map(|e| e.name.strip_suffix(&format!(".{ALL}")).map(String::from)).collect();
-        Ok(names.iter().filter_map(|d| self.whole(d).ok()).map(|w| WholeInfo { bytes: w.files.iter().map(|f| f.size).sum(), device: w.device, name: w.name, model: w.model, at: w.at }).collect())
+    /// The newest state of `device` (`at`: an earlier one).
+    fn whole_at(&self, device: &str, at: Option<u64>) -> Result<Whole> {
+        let end = at.map_or(ALL.to_string(), |at| format!("{at}.{OLD}"));
+        let b = self.backend.get(&format!("{DIR}/{}.{end}", safe_device(device)))?;
+        self.open_whole(&b.ok_or_else(|| Error::Invalid("Dieser Stand des Geräts ist nicht mehr da".into()))?)
     }
 
-    /// Fetches the state of `device` beside the library; it takes its place at the next start
-    /// ([`put_in_place`]). Interrupted, it goes on with what is missing. `tell(done, all)`: bytes.
-    pub fn fetch_whole(&self, root: &Path, device: &str, tell: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        let w = self.whole(device)?;
+    /// The devices whose state is here (what is damaged is left out; if the newest one is, the
+    /// next one stands for the device).
+    pub fn wholes(&self) -> Result<Vec<WholeInfo>> {
+        let mut by: BTreeMap<String, Vec<(Option<u64>, Whole)>> = BTreeMap::new();
+        for e in self.backend.list(DIR)? {
+            let Some((device, at)) = list_of(&e.name) else { continue };
+            match self.whole_at(device, at) {
+                Ok(w) => by.entry(device.to_string()).or_default().push((at, w)),
+                Err(e) if out_of_reach(&e) => return Err(e),
+                Err(e) => n0te_platform::diag::error("cloud", format!("Stand eines Geräts: {e}")),
+            }
+        }
+        Ok(by
+            .into_values()
+            .map(|mut l| {
+                // The newest list first; a copy of it (the upload stopped in between) isn't another one.
+                l.sort_by_key(|(at, w)| (at.is_some(), std::cmp::Reverse(w.at)));
+                let older = l[1..].iter().filter(|(_, w)| w.at != l[0].1.at).map(|(_, w)| State { at: w.at, bytes: w.bytes() }).collect();
+                let w = l.remove(0).1;
+                WholeInfo { bytes: w.bytes(), device: w.device, name: w.name, model: w.model, at: w.at, older }
+            })
+            .collect())
+    }
+
+    /// Fetches the state of `device` beside the library (`at`: an older one); it takes its place at
+    /// the next start ([`put_in_place`]). Interrupted, it goes on with what is missing.
+    /// `tell(done, all)`: bytes.
+    pub fn fetch_whole(&self, root: &Path, device: &str, at: Option<u64>, tell: &mut dyn FnMut(u64, u64)) -> Result<()> {
+        let w = match (self.whole_at(device, None), at) {
+            (Ok(w), None) => w,
+            (Ok(w), Some(at)) if at == w.at => w,
+            (Err(e), _) if out_of_reach(&e) => return Err(e),
+            (_, Some(at)) => self.whole_at(device, Some(at))?,
+            // The newest is damaged: the next one, as listed.
+            (Err(e), None) => {
+                let at = self.wholes()?.into_iter().find(|w| w.device == safe_device(device)).ok_or(e)?.at;
+                self.whole_at(device, Some(at))?
+            }
+        };
         let dir = incoming(root);
         let mark = blake3::hash(&serde_json::to_vec(&w).expect("serializable")).to_hex().to_string();
         if std::fs::read_to_string(dir.join("from")).ok().as_deref() != Some(&mark) {
@@ -362,7 +531,7 @@ impl Repo {
             std::fs::write(dir.join("from"), &mark)?;
         }
         let dirs = read_setup(root).unwrap_or_default().dirs;
-        let (all, mut done) = (w.files.iter().map(|f| f.size).sum(), 0);
+        let (all, mut done) = (w.bytes(), 0);
         let mut last: (String, Vec<u8>) = Default::default();
         for f in &w.files {
             tell(done, all);
@@ -376,9 +545,20 @@ impl Repo {
                 continue;
             }
             std::fs::create_dir_all(to.parent().expect("parent"))?;
-            let half = dir.join("half");
-            let mut out = std::fs::File::create(&half)?;
+            // A long file goes on with the piece that is missing.
+            let half = dir.join(format!("half-{}", blake3::hash(format!("{}/{}", f.dir, f.path).as_bytes()).to_hex()));
+            let mut out = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&half)?;
+            let (have, mut from, mut skip) = (out.metadata()?.len(), 0, 0);
             for p in &f.parts {
+                if from + p.n as u64 > have {
+                    break;
+                }
+                (from, skip) = (from + p.n as u64, skip + 1);
+            }
+            out.set_len(from)?;
+            std::io::Seek::seek(&mut out, std::io::SeekFrom::End(0))?;
+            done += from;
+            for p in &f.parts[skip..] {
                 if last.0 != p.o {
                     let sealed = self.backend.get(&format!("{DIR}/{}.{}", safe_device(device), p.o))?.ok_or_else(|| Error::Damaged(format!("{} fehlt in der Cloud", f.path)))?;
                     let plain = self.key.open(&sealed)?;
@@ -389,6 +569,10 @@ impl Repo {
                 }
                 let bytes = p.at.checked_add(p.n).and_then(|end| last.1.get(p.at..end)).ok_or_else(|| Error::Damaged(f.path.clone()))?;
                 std::io::Write::write_all(&mut out, bytes)?;
+                // (What is there after a crash is what was written.)
+                if f.parts.len() > 1 {
+                    out.sync_data()?;
+                }
                 done += p.n as u64;
                 tell(done, all);
             }
@@ -455,6 +639,7 @@ pub fn put_in_place(root: &Path) -> Result<bool> {
             lib.trash_notebook(&id)?;
         }
     }
+    written_then(&lib);
     let path = root.join("cloud").join("cloud.json");
     if let Some(mut s) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<crate::settings::Settings>(&b).ok()) {
         for a in s.accounts.iter_mut().filter(|a| a.setup) {
@@ -469,55 +654,77 @@ pub fn put_in_place(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Part of a re-key: seals the devices' states again, each with its new list before the old pieces
-/// go. What isn't sealed with the old key is done already.
+/// Uploaded by an older n0te, which didn't write when a page was changed, notebooks came with the
+/// whole second their device last uploaded: when each was changed on the device that comes back is
+/// in `changes/`.
+fn written_then(lib: &Library) {
+    let ms = |t: Option<std::time::SystemTime>| t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    for id in lib.notebook_ids().unwrap_or_default() {
+        let docs: Vec<Option<String>> = std::iter::once(None).chain(lib.sheet_ids_on_disk(&id).unwrap_or_default().into_iter().map(Some)).collect();
+        let came: HashSet<u64> = docs.iter().map(|d| ms(lib.times(&id, d.as_deref()).file)).collect();
+        let changed = lib.change_stamp(&id) / 1_000_000;
+        if came.len() == 1 && came.iter().all(|c| c % 1000 == 0 && changed < *c) {
+            docs.iter().for_each(|d| lib.came(&id, d.as_deref(), Default::default(), changed));
+        }
+    }
+}
+
+/// Part of a re-key: seals the devices' states again, the older ones too, each device's pieces
+/// first, then its lists, then the old pieces go. What isn't sealed with the old key is done already.
 pub(super) fn reseal(backend: &dyn Backend, old: &Key, new: &Key, go: &dyn Fn() -> bool) -> Result<()> {
     let names: Vec<String> = backend.list(DIR)?.into_iter().map(|e| e.name).collect();
-    for n in names.iter().filter(|n| n.ends_with(&format!(".{ALL}"))) {
-        let Some(b) = backend.get(&format!("{DIR}/{n}"))? else { continue };
-        let Some(mut w) = old.open(&b).ok().and_then(|p| serde_json::from_slice::<Whole>(&p).ok()) else { continue };
-        let device = n.strip_suffix(ALL).expect("ends so");
-        let mut map: HashMap<String, Option<String>> = HashMap::new();
-        for o in w.files.iter().flat_map(|f| &f.parts).map(|p| p.o.clone()) {
-            if map.contains_key(&o) {
+    let lists: Vec<&String> = names.iter().filter(|n| list_of(n).is_some()).collect();
+    let read = |key: &Key, b: Option<Vec<u8>>| b.and_then(|b| key.open(&b).ok()).and_then(|p| serde_json::from_slice::<Whole>(&p).ok());
+    // Old piece → new one (None: it is gone). The states of a device share them.
+    let mut map: HashMap<String, Option<String>> = HashMap::new();
+    let mut writing: HashSet<String> = HashSet::new();
+    for n in &lists {
+        let (device, _) = list_of(n).expect("a list");
+        let path = format!("{DIR}/{n}");
+        let Some(b) = backend.get(&path)? else { continue };
+        let Some(mut w) = read(old, Some(b.clone())) else { continue };
+        let of = |o: &str| format!("{device}.{o}");
+        for o in w.files.iter().flat_map(|f| &f.parts).map(|p| &p.o) {
+            if map.contains_key(&of(o)) {
                 continue;
             }
             if !go() {
                 return Err(Error::Cancelled);
             }
-            let plain = backend.get(&format!("{DIR}/{device}{o}"))?.and_then(|b| old.open(&b).ok());
+            let plain = backend.get(&format!("{DIR}/{}", of(o)))?.and_then(|b| old.open(&b).ok());
             let to = match plain {
                 Some(p) => {
                     let to = new.object_id(&p);
-                    if !names.contains(&format!("{device}{to}")) {
-                        backend.put(&format!("{DIR}/{device}{to}"), &new.seal(&p))?;
+                    if !names.contains(&of(&to)) {
+                        backend.put(&format!("{DIR}/{}", of(&to)), &new.seal(&p))?;
                     }
                     Some(to)
                 }
                 None => None,
             };
-            map.insert(o, to);
+            map.insert(of(o), to);
         }
         // (A file with a piece that is gone can't come back anyway.)
-        w.files.retain(|f| f.parts.iter().all(|p| map[&p.o].is_some()));
-        w.files.iter_mut().flat_map(|f| &mut f.parts).for_each(|p| p.o = map[&p.o].clone().expect("kept"));
+        w.files.retain(|f| f.parts.iter().all(|p| map[&of(&p.o)].is_some()));
+        w.files.iter_mut().flat_map(|f| &mut f.parts).for_each(|p| p.o = map[&of(&p.o)].clone().expect("kept"));
         // (The device wrote a new one meanwhile: that one counts.)
-        if backend.get(&format!("{DIR}/{n}"))?.as_ref() != Some(&b) {
+        if backend.get(&path)?.as_ref() != Some(&b) {
+            writing.insert(format!("{device}."));
             continue;
         }
-        backend.put(&format!("{DIR}/{n}"), &new.seal(&serde_json::to_vec(&w).expect("serializable")))?;
-        for o in map.keys() {
-            backend.delete(&format!("{DIR}/{device}{o}"))?;
-        }
+        backend.put(&path, &new.seal(&serde_json::to_vec(&w).expect("serializable")))?;
+    }
+    for o in map.keys().filter(|o| !writing.iter().any(|d| o.starts_with(d))) {
+        backend.delete(&format!("{DIR}/{o}"))?;
     }
     // Pieces no list names (an upload or an earlier run that was interrupted): what the old key
     // opens goes.
     let mut named = HashSet::new();
-    for e in backend.list(DIR)?.into_iter().filter(|e| e.name.ends_with(&format!(".{ALL}"))) {
-        let w = backend.get(&format!("{DIR}/{}", e.name))?.and_then(|b| new.open(&b).ok()).and_then(|p| serde_json::from_slice::<Whole>(&p).ok());
-        let device = e.name.strip_suffix(ALL).expect("ends so");
-        named.insert(e.name.clone());
-        named.extend(w.iter().flat_map(|w| &w.files).flat_map(|f| &f.parts).map(|p| format!("{device}{}", p.o)));
+    for n in backend.list(DIR)?.into_iter().map(|e| e.name) {
+        let Some((device, _)) = list_of(&n) else { continue };
+        let w = read(new, backend.get(&format!("{DIR}/{n}"))?);
+        named.extend(w.iter().flat_map(|w| &w.files).flat_map(|f| &f.parts).map(|p| format!("{device}.{}", p.o)));
+        named.insert(n);
     }
     for n in names.iter().filter(|n| !named.contains(*n)) {
         let path = format!("{DIR}/{n}");
@@ -526,4 +733,31 @@ pub(super) fn reseal(backend: &dyn Backend, old: &Key, new: &Key, go: &dyn Fn() 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_states_are_few_and_reach_back() {
+        // Saved every hour for sixty days.
+        let mut have: Vec<u64> = Vec::new();
+        for h in 0..24 * 60 {
+            let now = 1_000_000 + h * 3600;
+            have = kept(&have, now, 0);
+            assert!(have.len() <= 4, "{have:?}");
+            if h > 24 * 15 {
+                let ages: Vec<f64> = have.iter().map(|at| (now - at) as f64 / DAY as f64).collect();
+                assert!(ages.iter().any(|a| (7.0..=14.1).contains(a)) && ages.iter().any(|a| (1.0..=7.0).contains(a)) && ages.iter().any(|a| *a < 1.0), "{ages:?}");
+            }
+            have.push(now);
+        }
+        // Not used for months: the last one from then stays; one that was replaced by coming back does for a week.
+        assert_eq!(kept(&[DAY, 2 * DAY], 200 * DAY, 0), [2 * DAY]);
+        assert_eq!(kept(&[100 * DAY, 100 * DAY + 60], 100 * DAY + 90, 100 * DAY + 60), [100 * DAY, 100 * DAY + 60]);
+        assert_eq!(kept(&[100 * DAY, 100 * DAY + 60], 108 * DAY, 100 * DAY), [100 * DAY + 60]);
+        // A clock that was ahead.
+        assert_eq!(kept(&[500 * DAY, 400 * DAY], 100 * DAY, 0), [400 * DAY]);
+    }
 }

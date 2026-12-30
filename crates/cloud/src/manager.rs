@@ -108,7 +108,8 @@ enum Job {
     /// The first start: the notebooks of all devices come (or not), then the account works as usual.
     /// `whole`: this device takes the place of that one (its key, pairings, friends …), at the
     /// app's next start; the account waits until then.
-    Setup { id: String, files: bool, whole: Option<String> },
+    /// (`at`: as it was then).
+    Setup { id: String, files: bool, whole: Option<String>, at: Option<u64> },
     /// Protection on: everything sealed again with a new key (see `repo::Rekey`).
     Rekey(String),
 }
@@ -477,6 +478,7 @@ impl Cloud {
         self.update(id, |a| {
             a.vault = vf.id.clone();
             a.key = key.to_b64();
+            a.suggest_code &= !vf.protected();
             if !code_ok {
                 a.recovery.clear();
                 a.recovery_unconfirmed = false;
@@ -614,7 +616,7 @@ impl Cloud {
                     }
                     self.set_live(&id, |l| l.busy = "Lädt hoch …".into());
                     let generation = self.change_gen.load(Ordering::Relaxed);
-                    repo.push(&self.lib, acc.blobs, now)?;
+                    self.push(&repo, &acc, now)?;
                     self.set_live(&id, |l| {
                         l.pushed_gen = generation;
                         l.pushed_once = true;
@@ -664,7 +666,7 @@ impl Cloud {
                         RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt{partly}"),
                     })
                 }
-                Job::Setup { id, files, whole } => {
+                Job::Setup { id, files, whole, at } => {
                     if whole.is_none() {
                         repo::whole::forget(&self.root);
                     }
@@ -691,7 +693,7 @@ impl Cloud {
                         // other one's head, and what is missing in it would be gone.
                         if let Some(device) = whole {
                             let mut shown = u64::MAX;
-                            repo.fetch_whole(&self.root, &device, &mut |done, all| {
+                            repo.fetch_whole(&self.root, &device, at, &mut |done, all| {
                                 let pct = (done * 100).checked_div(all).unwrap_or(100);
                                 if shown != pct {
                                     shown = pct;
@@ -862,7 +864,7 @@ impl Cloud {
                 // Uploading also serves backups (they freeze the heads), so it runs for either.
                 if (acc.sync || acc.backup) && due_push {
                     self.set_live(&acc.id, |l| l.busy = "Lädt hoch …".into());
-                    repo.push(&self.lib, acc.blobs, now)?;
+                    self.push(&repo, acc, now)?;
                     self.set_live(&acc.id, |l| {
                         l.pushed_gen = generation;
                         l.pushed_once = true;
@@ -919,6 +921,15 @@ impl Cloud {
                 Err(e) => self.fail(&acc.id, &e, now),
             }
         }
+    }
+
+    /// Uploads the notebooks. The cloud is full: older states of the device make room for them.
+    fn push(&self, repo: &Repo, acc: &Account, now: u64) -> Result<()> {
+        match repo.push(&self.lib, acc.blobs, now) {
+            Err(Error::Full(_)) if repo.drop_older().unwrap_or(false) => repo.push(&self.lib, acc.blobs, now),
+            r => r,
+        }?;
+        Ok(())
     }
 
     // --- everything else of this device ----------------------------------------------------
@@ -1028,6 +1039,7 @@ impl Cloud {
                 let mut a = Account::new(id.clone(), kind, label);
                 a.token = Some(tok);
                 a.setup = setup;
+                a.suggest_code = true;
                 self.settings.lock().unwrap().accounts.push(a);
                 self.save();
                 id
@@ -1077,6 +1089,7 @@ impl Cloud {
                 // Attaching settles where the vault is (folder_vault), on every device alike.
                 a.chosen = chosen_s;
                 a.bookmark = bookmark.to_string();
+                a.suggest_code = true;
                 self.settings.lock().unwrap().accounts.push(a);
                 self.save();
                 id
@@ -1266,6 +1279,9 @@ impl Cloud {
                     // read, this device's own idea.
                     "protected": l.protected.unwrap_or(!a.recovery.is_empty() || (a.key.is_empty() && !a.vault.is_empty())),
                     "recovery_unconfirmed": a.recovery_unconfirmed,
+                    // Connected here just now, and whoever has the account can read it: the app
+                    // offers the recovery code, once ("code-later" or switching it on ends it).
+                    "suggest_code": a.suggest_code && !a.setup && l.protected == Some(false) && a.rekey.is_none(),
                     // Switching protection on: "confirm" (the new code is shown, waiting for the
                     // user to have saved it), "running" (sealing everything again), else "".
                     "protecting": match &a.rekey {
@@ -1361,6 +1377,13 @@ impl Cloud {
                 let c = repo.config_of(a(2), Some(a(3)).filter(|f| !f.is_empty()))?;
                 Ok(serde_json::to_value(c).expect("serializable"))
             }
+            // The recovery code was offered, and the user doesn't want it now.
+            "code-later" => {
+                self.account(a(1))?;
+                self.update(a(1), |x| x.suggest_code = false);
+                self.emit(CloudEvent::Status);
+                done()
+            }
             // Opening the account failed (no network): again.
             "retry" => {
                 self.account(a(1))?;
@@ -1398,7 +1421,11 @@ impl Cloud {
                 if whole.is_some() && !files {
                     return Err(Error::Invalid("Ein Gerät lässt sich nur zusammen mit den Notizbüchern ersetzen".into()));
                 }
-                self.queue(Job::Setup { id: a(1).to_string(), files, whole });
+                let at = match a(4) {
+                    "" => None,
+                    t => Some(t.parse().map_err(|_| Error::Invalid(format!("Stand: {t}")))?),
+                };
+                self.queue(Job::Setup { id: a(1).to_string(), files, whole, at });
                 Ok(json!({"queued": true}))
             }
             "cancel-login" => {
@@ -1508,6 +1535,7 @@ impl Cloud {
                                 p.confirmed = true;
                             }
                             x.rekey = Some(p);
+                            x.suggest_code = false;
                         });
                         if !step {
                             self.queue(Job::Rekey(id.to_string()));

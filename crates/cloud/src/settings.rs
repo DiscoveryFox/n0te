@@ -123,6 +123,9 @@ pub struct Account {
     /// The user still has to confirm they saved the recovery code.
     #[serde(default)]
     pub recovery_unconfirmed: bool,
+    /// Signed in on this device, and the recovery code wasn't offered yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suggest_code: bool,
 
     #[serde(default = "yes")]
     pub sync: bool,
@@ -226,6 +229,7 @@ impl Account {
             key: String::new(),
             recovery: String::new(),
             recovery_unconfirmed: false,
+            suggest_code: false,
             sync: true,
             backup: true,
             every_h: 24,

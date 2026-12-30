@@ -186,6 +186,41 @@ impl Library {
         Ok(())
     }
 
+    /// When a document's file and its notebook's folder last changed, before something is merged
+    /// into it (see [`Library::came`]).
+    pub fn times(&self, id: &str, sheet: Option<&str>) -> Times {
+        let at = |p: Result<PathBuf>| p.ok().and_then(|p| fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        let file = match sheet {
+            Some(s) => self.sheet_path(id, s),
+            None => self.nb_dir(id).map(|d| d.join("index.loro")),
+        };
+        Times { file: at(file), dir: at(self.nb_dir(id)) }
+    }
+
+    /// A document that came from the cloud was changed when it was written (`changed`, ms since
+    /// 1970; 0: not known), not when it came: its file and the notebook's folder say so ("vor 3
+    /// Tagen"). Never earlier than what was here `before`, never later than now.
+    pub fn came(&self, id: &str, sheet: Option<&str>, before: Times, changed: u64) {
+        if changed == 0 {
+            return;
+        }
+        let set = || -> Result<()> {
+            let _lock = self.lock(id)?;
+            let t = std::time::SystemTime::now().min(std::time::UNIX_EPOCH + std::time::Duration::from_millis(changed));
+            let path = match sheet {
+                Some(s) => self.sheet_path(id, s)?,
+                None => self.nb_dir(id)?.join("index.loro"),
+            };
+            // (What holds a file for unchanged goes by its time: never the same one again.)
+            let file = before.file.map_or(t, |b| t.max(b + std::time::Duration::from_millis(1)));
+            fs::File::options().write(true).open(path)?.set_modified(file)?;
+            set_dir_modified(&self.nb_dir(id)?, before.dir.map_or(t, |b| b.max(t)))?;
+            Ok(())
+        };
+        // (Only what is shown would be wrong.)
+        let _ = set();
+    }
+
     /// The pages changed last, across all notebooks (here or merged from another device),
     /// newest first: notebook id, sheet id, when (ms since 1970). At most `limit`.
     pub fn recent_sheets(&self, limit: usize) -> Result<Vec<(String, String, i64)>> {
@@ -764,6 +799,28 @@ fn check_name(s: &str) -> Result<()> {
 
 fn not_found(e: std::io::Error, what: &str) -> Error {
     if e.kind() == std::io::ErrorKind::NotFound { Error::NotFound(what.to_string()) } else { e.into() }
+}
+
+/// See [`Library::times`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Times {
+    pub file: Option<std::time::SystemTime>,
+    pub dir: Option<std::time::SystemTime>,
+}
+
+/// Sets a folder's modification time (organising a notebook isn't writing in it, and one from the
+/// cloud was written earlier). Windows opens a folder only with backup semantics, and setting its
+/// time needs the right to write its attributes (a plain read-only open is refused there).
+pub fn set_dir_modified(dir: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS.
+        fs::OpenOptions::new().access_mode(0x0100).custom_flags(0x0200_0000).open(dir)?
+    };
+    #[cfg(not(windows))]
+    let f = fs::File::open(dir)?;
+    f.set_modified(t)
 }
 
 /// Writes `data` to `path` via a temp file in the same directory + fsync + rename.
